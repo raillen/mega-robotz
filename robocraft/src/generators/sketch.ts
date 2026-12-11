@@ -56,7 +56,7 @@ export function rarityLevel(rarity: Rarity): number {
 export function familyBulk(familia: VisualFamily, peso: number): number {
   const base = MOTIFS[familia].bulk;
   const fromWeight = (Math.max(1, Math.min(5, peso)) - 3) * 0.05;
-  return Math.max(0.72, Math.min(1.25, base + fromWeight));
+  return Math.max(0.9, Math.min(1.25, base + fromWeight));
 }
 
 /** Lados de um cilindro no LOD do rascunho: 8 vira 6 e depois 4. Nunca menos de 4. */

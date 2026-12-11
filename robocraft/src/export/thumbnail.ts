@@ -1,4 +1,5 @@
-// Miniatura em software: rasterizador com z-buffer, câmera isométrica e sombreamento em 2 faixas (toon).
+// Miniatura em software: rasterizador com z-buffer, câmera isométrica e sombreamento suave (Gouraud por pixel)
+// com brilho especular forte, como plástico pintado do Medarot R (PS1).
 // Não usa WebGL, então roda em Node (CLI, testes) e serve para conferir a forma sem navegador.
 
 import { encodePngRgba } from '../core/encoding/png.ts';
@@ -83,10 +84,14 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
   const depth = new Float32Array(W * W).fill(Infinity);
   const color = new Uint8ClampedArray(W * W * 4);
 
-  // Brilho do acabamento: metálico ganha uma faixa clara onde a luz bate de frente.
-  const gloss = finish === 'metalico' ? 1.18 : finish === 'fosco' ? 1 : 1.08;
+  // Brilho do acabamento: plástico pintado com reflexo branco bem marcado (a leitura das referências do Medarot R).
+  const gloss = finish === 'metalico' ? { spec: 0.75, power: 40 } : finish === 'fosco' ? { spec: 0.16, power: 10 } : { spec: 0.5, power: 26 };
+  const half = normalize([light[0] - d[0], light[1] - d[1], light[2] - d[2]]);
+  const fill = normalize([-0.6, 0.2, -0.3]);
   for (const { mesh, offset, region, color: hex, scale: meshScale } of meshes) {
     const base = hexToRgb(hex);
+    // A junta (Tinpet) é metal cinza: brilho mais duro que a carcaça.
+    const g = region === 'junta' ? { spec: Math.max(gloss.spec, 0.55), power: 34 } : gloss;
     for (let t = 0; t < mesh.indices.length; t += 3) {
       const ia = mesh.indices[t] ?? 0;
       const ib = mesh.indices[t + 1] ?? 0;
@@ -110,16 +115,18 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
       const na = vertexNormal(ia);
       const nb = vertexNormal(ib);
       const nc = vertexNormal(ic);
-      // Toon por pixel: a normal é interpolada (formas arredondadas ganham degradê em faixas, não facetas).
-      const toon = (w0: number, w1: number, w2: number): number => {
-        if (region === 'emissivo') return 1;
+      // Luz por pixel com a normal interpolada: formas arredondadas ganham degradê contínuo e um reflexo.
+      const shade = (w0: number, w1: number, w2: number): readonly [number, number] => {
+        if (region === 'emissivo') return [1.08, 0];
         const n = normalize([
           na[0] * w0 + nb[0] * w1 + nc[0] * w2,
           na[1] * w0 + nb[1] * w1 + nc[1] * w2,
           na[2] * w0 + nb[2] * w1 + nc[2] * w2,
         ]);
-        const lambert = dot(n, light);
-        return lambert > 0.8 ? gloss : lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
+        const lambert = Math.max(0, dot(n, light));
+        const back = Math.max(0, dot(n, fill));
+        const spec = Math.pow(Math.max(0, dot(n, half)), g.power) * g.spec;
+        return [0.34 + 0.78 * lambert + 0.18 * back, spec * 255];
       };
       const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
       const x1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
@@ -139,10 +146,10 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
           const index = y * W + x;
           if (z >= (depth[index] ?? Infinity)) continue;
           depth[index] = z;
-          const shade = toon(w0, w1, w2);
-          color[index * 4] = Math.min(255, base[0] * shade);
-          color[index * 4 + 1] = Math.min(255, base[1] * shade);
-          color[index * 4 + 2] = Math.min(255, base[2] * shade);
+          const [k, spec] = shade(w0, w1, w2);
+          color[index * 4] = Math.min(255, base[0] * k + spec);
+          color[index * 4 + 1] = Math.min(255, base[1] * k + spec);
+          color[index * 4 + 2] = Math.min(255, base[2] * k + spec);
           color[index * 4 + 3] = 255;
         }
       }

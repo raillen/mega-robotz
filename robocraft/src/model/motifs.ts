@@ -69,7 +69,7 @@ export interface MotifTraits {
   /**
    * Cores de fábrica, como a cor de cada herói de um esquadrão de tokusatsu.
    * placa = cor dominante (a primeira leitura do robô), acento = segunda cor (coroa, peito em V, ombreira),
-   * junta = cor do Tinpet aparecendo, emissivo = olhos e núcleo.
+   * junta = cor do Tinpet aparecendo (cinza metálico, como nas referências do Medarot R), emissivo = olhos e núcleo.
    */
   readonly paleta: Palette;
 }
@@ -91,7 +91,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'asas_inseto',
     perna: 'fina',
-    paleta: { placa: '#A6D63F', acento: '#F4F6EE', junta: '#24282E', emissivo: '#FF5C5C' },
+    paleta: { placa: '#A6D63F', acento: '#F4F6EE', junta: '#8E959E', emissivo: '#FF5C5C' },
   },
   couraceiro: {
     familia: 'couraceiro',
@@ -109,7 +109,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'tanques',
     perna: 'blindada',
-    paleta: { placa: '#6B7787', acento: '#FF7A1A', junta: '#23272D', emissivo: '#FFD34D' },
+    paleta: { placa: '#6B7787', acento: '#FF7A1A', junta: '#7D858F', emissivo: '#FFD34D' },
   },
   besouro: {
     familia: 'besouro',
@@ -127,7 +127,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'elitro',
     perna: 'blindada',
-    paleta: { placa: '#F2C230', acento: '#E0482E', junta: '#24282E', emissivo: '#5CE6FF' },
+    paleta: { placa: '#F2C230', acento: '#E0482E', junta: '#8A919A', emissivo: '#5CE6FF' },
   },
   lucano: {
     familia: 'lucano',
@@ -145,7 +145,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'elitro',
     perna: 'fina',
-    paleta: { placa: '#2F62D6', acento: '#E3E8EE', junta: '#1F232A', emissivo: '#FFD34D' },
+    paleta: { placa: '#2F62D6', acento: '#E3E8EE', junta: '#858D98', emissivo: '#FFD34D' },
   },
   falcao: {
     familia: 'falcao',
@@ -163,7 +163,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: true,
     costas: 'asas_ave',
     perna: 'esporao',
-    paleta: { placa: '#EEF0F2', acento: '#E23B3B', junta: '#2A2F36', emissivo: '#4DE3FF' },
+    paleta: { placa: '#EEF0F2', acento: '#E23B3B', junta: '#949BA4', emissivo: '#4DE3FF' },
   },
   lobo: {
     familia: 'lobo',
@@ -181,7 +181,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: true,
     costas: 'cauda',
     perna: 'esporao',
-    paleta: { placa: '#7C8CA1', acento: '#E6ECF2', junta: '#22262D', emissivo: '#FF3B3B' },
+    paleta: { placa: '#7C8CA1', acento: '#E6ECF2', junta: '#7B828C', emissivo: '#FF3B3B' },
   },
   demonio: {
     familia: 'demonio',
@@ -199,7 +199,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'asas_morcego',
     perna: 'esporao',
-    paleta: { placa: '#5B4785', acento: '#C77DFF', junta: '#1E1B26', emissivo: '#FF4D7A' },
+    paleta: { placa: '#5B4785', acento: '#C77DFF', junta: '#7A7686', emissivo: '#FF4D7A' },
   },
   cavaleiro: {
     familia: 'cavaleiro',
@@ -217,7 +217,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: false,
     costas: 'capa',
     perna: 'blindada',
-    paleta: { placa: '#D5DBE2', acento: '#C8203A', junta: '#2A2F36', emissivo: '#FFC93D' },
+    paleta: { placa: '#D5DBE2', acento: '#C8203A', junta: '#8C939C', emissivo: '#FFC93D' },
   },
   hidra: {
     familia: 'hidra',
@@ -235,7 +235,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     aletaBraco: true,
     costas: 'cauda',
     perna: 'blindada',
-    paleta: { placa: '#1E8F77', acento: '#F0C04A', junta: '#1E2427', emissivo: '#FF8A3D' },
+    paleta: { placa: '#1E8F77', acento: '#F0C04A', junta: '#7F8A8A', emissivo: '#FF8A3D' },
   },
 };
 

@@ -53,7 +53,7 @@ test('LOD1 e LOD2 têm cada vez menos triângulos e mantêm os pontos obrigatór
   assert.deepEqual(ids(l2), ids(l0));
 });
 
-test('pior caso (peça mais pesada de cada encaixe, lendária) cabe no orçamento do robô (faixa N64 / Dreamcast do RetroCraft)', () => {
+test('pior caso (peça mais pesada de cada encaixe, lendária) não dispara o alerta de triângulos do robô', () => {
   const pecas = {} as Record<SlotId, PartRecipe>;
   for (const slot of SLOT_IDS) {
     let best: PartRecipe | undefined;

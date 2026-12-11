@@ -56,12 +56,12 @@ export interface Robot {
 }
 
 /**
- * Orçamento do robô inteiro no LOD0: teto da faixa "N64 / Dreamcast" do RetroCraft (até 5.500),
- * a faixa de silhueta esculpida. O LOD2 fica na faixa "PS1 Autêntico" (até 2.200).
+ * Alerta do robô inteiro no LOD0. Na versão 5 não é mais teto (o pedido foi "não se limite a quantidade de
+ * triângulos"): um robô de vitrine fica entre 15 e 30 mil. O número só acusa uma explosão por engano.
  */
-export const ROBOT_TRIANGLE_BUDGET = 5500;
-/** Orçamento do robô no LOD2: teto da faixa "PS1 Autêntico" do RetroCraft. */
-export const ROBOT_TRIANGLE_BUDGET_LOD2 = 2200;
+export const ROBOT_TRIANGLE_BUDGET = 80000;
+/** Teto do robô no LOD2 (câmera longe): faixa "PS1 Autêntico" do RetroCraft, com folga para os chanfros. */
+export const ROBOT_TRIANGLE_BUDGET_LOD2 = 2800;
 
 export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity, origem?: string): PartRecipe {
   return {
