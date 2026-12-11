@@ -1,6 +1,8 @@
-// A cena 3D. Só desenha o robô que o gerador montou: nenhuma regra de forma mora aqui.
-// Dois estilos: PBR (padrão), com materiais assados e luz de estúdio trazidos do VehicleCraft (pbr.ts),
-// e desenho, com cor chapada em 3 ou 4 faixas (toon) e contorno nas quinas. Os dois têm sombra redonda no chão.
+// A cena 3D do RoboCraft Studio:
+// - 5 shaders em tempo real (PBR Estúdio, Estilizado HQ, Anime / Cel, Retrô PS1, Holograma GLSL)
+// - Animações suaves e coreografadas de entrada ao sortear robô ou trocar peças individuais
+// - Sistema de partículas 3D (faíscas luminosas + anel de energia expansivo nas cores do robô)
+// - Detecção automática de software WebGL para pacing suave sem travar navegadores headless.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -8,12 +10,23 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Robot } from '../generators/robot.ts';
 import type { Finish } from '../model/appearance.ts';
 import { slotEnvelope } from '../model/chassis.ts';
-import { MATERIAL_REGIONS, type MaterialRegion, type MeshData } from '../model/contract.ts';
-import { bakeStudioEnvironment, PbrMaterials } from './pbr.ts';
+import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type SlotId, type Vec3 } from '../model/contract.ts';
+import {
+  computeSlotDiff,
+  createShockwave,
+  createSlotAnimations,
+  ParticlePool,
+  sampleSlotAnimation,
+  stepShockwave,
+  stepSlotAnimations,
+  triggerShockwave,
+  type SlotAnimation,
+} from './fx.ts';
+import { bakeStudioEnvironment, PbrMaterials, renderStyleMeta, type RenderStyle } from './pbr.ts';
 
+export type { RenderStyle };
 export type ViewName = 'frente' | 'lado' | 'iso';
 export type Theme = 'claro' | 'escuro';
-export type RenderStyle = 'pbr' | 'desenho';
 
 export interface ViewportOptions {
   readonly pontos: boolean;
@@ -32,6 +45,8 @@ export interface Viewport {
   readonly setTurntable: (on: boolean) => void;
   readonly turntable: () => boolean;
   readonly setTheme: (theme: Theme) => void;
+  readonly focusPoint: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => void;
+  readonly fxStats: () => { activeAnimations: number; activeParticles: number; shockwaveActive: boolean; style: RenderStyle };
 }
 
 const VIEW_DIRECTIONS: Readonly<Record<ViewName, readonly [number, number, number]>> = {
@@ -40,19 +55,10 @@ const VIEW_DIRECTIONS: Readonly<Record<ViewName, readonly [number, number, numbe
   iso: [1, 0.95, 1],
 };
 
-/** Faixas de luz por acabamento: fosco é suave, metálico tem um brilho forte no topo. */
-const RAMPS: Readonly<Record<Finish, readonly number[]>> = {
-  fosco: [120, 185, 235],
-  acetinado: [105, 175, 230, 255],
-  metalico: [80, 150, 215, 255, 255],
-};
-
-function makeRamp(levels: readonly number[]): THREE.DataTexture {
-  const texture = new THREE.DataTexture(new Uint8Array(levels), levels.length, 1, THREE.RedFormat);
-  texture.minFilter = THREE.NearestFilter;
-  texture.magFilter = THREE.NearestFilter;
-  texture.needsUpdate = true;
-  return texture;
+function detectSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+  return /swiftshader|llvmpipe|software|mesa|angle.*swiftshader/i.test(renderer);
 }
 
 function makeShadowTexture(): THREE.CanvasTexture {
@@ -81,13 +87,9 @@ function toGeometry(mesh: MeshData): THREE.BufferGeometry {
 }
 
 /** Largura do contorno em metros (casca invertida). */
-const OUTLINE_WIDTH = 0.007;
+const OUTLINE_WIDTH = 0.0062;
 
-/**
- * Contorno de desenho animado por casca invertida (o "inverted hull" do RetroCraft, ps1Material.ts):
- * a malha é inflada pela normal e desenhada só por trás. As normais são soldadas por posição para a casca
- * não abrir nas arestas vivas das peças pequenas, que ainda são caixas chapadas.
- */
+/** Contorno de desenho animado por casca invertida com normais soldadas por posição. */
 function outlineGeometry(mesh: MeshData): THREE.BufferGeometry {
   const count = mesh.positions.length / 3;
   const key = (i: number): string =>
@@ -113,27 +115,42 @@ function outlineGeometry(mesh: MeshData): THREE.BufferGeometry {
   return geometry;
 }
 
+/** Garante faíscas sempre luminosas e saturadas (nunca cinza/preto sobre o fundo claro!). */
+function hexToRgb01(hex: string): readonly [number, number, number] {
+  const c = new THREE.Color(hex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl);
+  const s = Math.max(0.76, hsl.s);
+  const l = Math.min(0.72, Math.max(0.5, hsl.l));
+  c.setHSL(hsl.h, s, l);
+  return [c.r, c.g, c.b];
+}
+
 function disposeGroup(group: THREE.Object3D): void {
   group.traverse((child) => {
     if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
       child.geometry.dispose();
       const mat = child.material as THREE.Material | THREE.Material[];
-      // Os materiais PBR ficam no cache e são reaproveitados no próximo robô.
       for (const m of Array.isArray(mat) ? mat : [mat]) if (!m.userData.cached) m.dispose();
     }
   });
   group.clear();
 }
 
-/** Cria a cena. Devolve null quando o navegador não tem WebGL (a interface mostra uma imagem no lugar). */
+/** Cria a cena 3D. Devolve null quando o navegador não tem WebGL. */
 export function createViewport(container: HTMLElement): Viewport | null {
+  // Detecta software WebGL antes de criar o renderer definitivo para ajustar antialias/pixelRatio sem mudar o visual.
+  const probeCanvas = document.createElement('canvas');
+  const probeGl = probeCanvas.getContext('webgl2') ?? probeCanvas.getContext('webgl');
+  const isSoftwareGl = probeGl ? detectSoftwareWebGL(probeGl) : false;
+
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer = new THREE.WebGLRenderer({ antialias: !isSoftwareGl, alpha: true, powerPreference: 'high-performance' });
   } catch {
     return null;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setClearColor(0x000000, 0);
   container.appendChild(renderer.domElement);
@@ -145,8 +162,8 @@ export function createViewport(container: HTMLElement): Viewport | null {
   controls.enableDamping = true;
   controls.dampingFactor = 0.12;
   controls.minZoom = 0.5;
-  controls.maxZoom = 4;
-  const target = new THREE.Vector3(0, 0.82, 0);
+  controls.maxZoom = 5;
+  const target = new THREE.Vector3(0, 0.86, 0);
 
   const hemi = new THREE.HemisphereLight('#ffffff', '#55606e', 1.5);
   scene.add(hemi);
@@ -156,38 +173,64 @@ export function createViewport(container: HTMLElement): Viewport | null {
   const rim = new THREE.DirectionalLight('#bfe8ff', 0.9);
   rim.position.set(-3, 2.5, -3);
   scene.add(rim);
-  const fill = new THREE.DirectionalLight('#eef4ff', 0.22);
+  const fill = new THREE.DirectionalLight('#eef4ff', 0.28);
   fill.position.set(-3.8, 1.9, 3.4);
   scene.add(fill);
 
-  // Ambiente de estúdio do VehicleCraft, usado só no estilo PBR (reflexos e luz indireta).
+  // Ambiente de estúdio PMREM (VehicleCraft) e biblioteca de 5 shaders.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const studioEnvironment = bakeStudioEnvironment(pmrem);
   pmrem.dispose();
-  const pbr = new PbrMaterials(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  const shaders = new PbrMaterials(isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
-  /** Luz e saída de cor de cada estilo: o PBR usa o tom de cinema ACES, o desenho fica sem tom. */
+  /** Iluminação e tone mapping calibrados por shader. */
   function applyStyle(style: RenderStyle): void {
     if (style === 'pbr') {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = 1.08;
       scene.environment = studioEnvironment;
-      hemi.intensity = 0.35;
-      key.intensity = 1.6;
+      hemi.intensity = 0.42;
+      key.intensity = 1.7;
       key.color.set('#fff8f0');
-      rim.intensity = 0.7;
+      rim.intensity = 0.82;
       fill.visible = true;
-    } else {
+    } else if (style === 'estilizado') {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+      scene.environment = studioEnvironment;
+      hemi.intensity = 0.65;
+      key.intensity = 1.95;
+      key.color.set('#ffffff');
+      rim.intensity = 1.05;
+      fill.visible = true;
+    } else if (style === 'desenho') {
       renderer.toneMapping = THREE.NoToneMapping;
       scene.environment = null;
       hemi.intensity = 1.5;
       key.intensity = 2.4;
       key.color.set('#ffffff');
-      rim.intensity = 0.9;
+      rim.intensity = 0.95;
+      fill.visible = false;
+    } else if (style === 'ps1') {
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 1.25;
+      key.intensity = 2.2;
+      key.color.set('#fff8eb');
+      rim.intensity = 0.7;
+      fill.visible = false;
+    } else {
+      // Holograma: ShaderMaterial próprio autoiluminado.
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 0.6;
+      key.intensity = 1.0;
+      rim.intensity = 0.6;
       fill.visible = false;
     }
   }
 
+  // ---------- Piso e plataforma ----------
   const floor = new THREE.Group();
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), new THREE.MeshBasicMaterial({ map: makeShadowTexture(), transparent: true, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
@@ -210,33 +253,129 @@ export function createViewport(container: HTMLElement): Viewport | null {
   const robotGroup = new THREE.Group();
   scene.add(robotGroup);
 
-  const ramps = { fosco: makeRamp(RAMPS.fosco), acetinado: makeRamp(RAMPS.acetinado), metalico: makeRamp(RAMPS.metalico) };
+  // ---------- Sistema de partículas 3D (faíscas estrela 4 pontas GLSL) e anel de energia ----------
+  const particlePool = new ParticlePool(180);
+  const particleGeo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(particlePool.positions, 3);
+  const colAttr = new THREE.BufferAttribute(particlePool.colors, 3);
+  const sizeAttr = new THREE.BufferAttribute(particlePool.sizes, 1);
+  const alphaAttr = new THREE.BufferAttribute(particlePool.alphas, 1);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  colAttr.setUsage(THREE.DynamicDrawUsage);
+  sizeAttr.setUsage(THREE.DynamicDrawUsage);
+  alphaAttr.setUsage(THREE.DynamicDrawUsage);
+  particleGeo.setAttribute('position', posAttr);
+  particleGeo.setAttribute('aColor', colAttr);
+  particleGeo.setAttribute('aSize', sizeAttr);
+  particleGeo.setAttribute('aAlpha', alphaAttr);
+
+  const particleUniforms = {
+    uBaseSize: { value: 18.0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+  };
+  const particleMat = new THREE.ShaderMaterial({
+    uniforms: particleUniforms,
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute float aSize;
+      attribute float aAlpha;
+      uniform float uBaseSize;
+      uniform float uPixelRatio;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vColor = aColor;
+        vAlpha = aAlpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = max(1.0, aSize * uBaseSize * uPixelRatio);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        if (vAlpha <= 0.01) discard;
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        float dist = length(p);
+        if (dist > 1.0) discard;
+        // Estrela de 4 pontas + núcleo incandescente branco nítido (zero manchas cinzas no tema claro!).
+        float star = exp(-abs(p.x) * 7.0) * exp(-abs(p.y) * 2.2) + exp(-abs(p.y) * 7.0) * exp(-abs(p.x) * 2.2);
+        float core = exp(-dist * dist * 10.0);
+        float halo = exp(-dist * dist * 3.4) * 0.55;
+        float shape = clamp(core + star * 0.65 + halo, 0.0, 1.0);
+        vec3 col = mix(vColor, vec3(1.0, 1.0, 0.98), clamp(core * 0.85, 0.0, 1.0));
+        float alpha = shape * vAlpha;
+        if (alpha <= 0.02) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+  });
+  const particlePoints = new THREE.Points(particleGeo, particleMat);
+  particlePoints.frustumCulled = false;
+  particlePoints.renderOrder = 15;
+  scene.add(particlePoints);
+
+  const shockwave = createShockwave();
+  const waveMat = new THREE.MeshBasicMaterial({
+    color: '#14b8a6',
+    transparent: true,
+    opacity: 0,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const waveMesh = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.45, 48), waveMat);
+  waveMesh.rotation.x = -Math.PI / 2;
+  waveMesh.visible = false;
+  waveMesh.renderOrder = 12;
+  scene.add(waveMesh);
+
+  // ---------- Estado ----------
   let options: ViewportOptions = { pontos: false, envelopes: false, contorno: false, estilo: 'pbr' };
   applyStyle(options.estilo);
   let current: Robot | null = null;
   let spinning = false;
   let outlineColor = '#0f172a';
-
-  function material(region: MaterialRegion, hex: string, finish: Finish): THREE.Material {
-    if (options.estilo === 'pbr') return pbr.get(region, hex, finish);
-    const color = new THREE.Color(hex);
-    if (region === 'emissivo') return new THREE.MeshBasicMaterial({ color });
-    // A junta usa a faixa do metálico: é sempre a parte mais "máquina" do robô.
-    return new THREE.MeshToonMaterial({ color, gradientMap: region === 'junta' ? ramps.metalico : ramps[finish] });
-  }
+  let prevPartHashes: Partial<Record<SlotId, string>> = {};
+  let activeAnims: SlotAnimation[] = [];
+  const slotNodes = new Map<SlotId, { group: THREE.Group; basePos: Vec3; baseScale: Vec3 }>();
 
   function addMesh(parent: THREE.Object3D, mesh: MeshData, region: MaterialRegion, hex: string, finish: Finish): void {
     const geometry = toGeometry(mesh);
-    const node = new THREE.Mesh(geometry, material(region, hex, finish));
+    const mat = shaders.get(region, hex, finish, options.estilo);
+    const node = new THREE.Mesh(geometry, mat);
     parent.add(node);
-    if (options.contorno && region !== 'emissivo') {
+    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma') {
       const hull = new THREE.Mesh(outlineGeometry(mesh), new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide }));
       parent.add(hull);
     }
   }
 
+  function applyAnimationsToNodes(): void {
+    for (const anim of activeAnims) {
+      const entry = slotNodes.get(anim.slot);
+      if (!entry) continue;
+      const sample = sampleSlotAnimation(anim);
+      entry.group.position.set(
+        entry.basePos[0] + sample.offset[0],
+        entry.basePos[1] + sample.offset[1],
+        entry.basePos[2] + sample.offset[2],
+      );
+      entry.group.scale.set(
+        entry.baseScale[0] * sample.scaleFactor,
+        entry.baseScale[1] * sample.scaleFactor,
+        entry.baseScale[2] * sample.scaleFactor,
+      );
+      entry.group.rotation.y = sample.rotY;
+    }
+  }
+
   function draw(): void {
     disposeGroup(robotGroup);
+    slotNodes.clear();
     const robot = current;
     if (!robot) return;
     const finish = robot.appearance.acabamento;
@@ -267,7 +406,81 @@ export function createViewport(container: HTMLElement): Viewport | null {
         group.add(box);
       }
       robotGroup.add(group);
+      slotNodes.set(placed.slot, { group, basePos: placed.socket, baseScale: placed.scale });
     }
+    applyAnimationsToNodes();
+  }
+
+  function triggerFxForRobot(robot: Robot): void {
+    const nextHashes = {} as Record<SlotId, string>;
+    for (const placed of robot.parts) nextHashes[placed.slot] = placed.part.hash;
+
+    const { mode, changed } = computeSlotDiff(prevPartHashes, nextHashes);
+    prevPartHashes = nextHashes;
+    if (mode === 'none') return;
+
+    activeAnims = createSlotAnimations(mode, changed);
+
+    // Cores dinâmicas das partículas puxadas diretamente da paleta emissiva e de destaque do robô!
+    const torso = robot.parts.find((p) => p.slot === 'tronco') ?? robot.parts[0];
+    const primaryHex = torso?.palette.emissivo ?? '#14b8a6';
+    const secondaryHex = torso?.palette.acento ?? '#f59e0b';
+    const primaryRgb = hexToRgb01(primaryHex);
+    const secondaryRgb = hexToRgb01(secondaryHex);
+
+    if (mode === 'assemble') {
+      // Explosão festiva de montagem completa: base + núcleo central + cabeça.
+      particlePool.burst({
+        origin: [0, 0.16, 0],
+        count: 52,
+        spread: 0.42,
+        speedMin: 0.9,
+        speedMax: 2.2,
+        primaryRgb,
+        secondaryRgb,
+        upwardBias: 0.75,
+      });
+      particlePool.burst({
+        origin: [0, 1.15, 0.05],
+        count: 68,
+        spread: 0.36,
+        speedMin: 0.85,
+        speedMax: 2.4,
+        primaryRgb,
+        secondaryRgb,
+        upwardBias: 0.45,
+      });
+      triggerShockwave(shockwave, [0, 0.015, 0], 1.55, primaryHex);
+    } else {
+      // Troca cirúrgica de peça: rajada de faíscas exatamente no encaixe trocado!
+      for (const slot of changed) {
+        const placed = robot.parts.find((p) => p.slot === slot);
+        if (!placed) continue;
+        const pRgb = hexToRgb01(placed.palette.emissivo);
+        const sRgb = hexToRgb01(placed.palette.acento);
+        const yMid =
+          slot.startsWith('perna')
+            ? Math.max(0.25, placed.socket[1] - 0.35)
+            : slot.startsWith('braco')
+              ? placed.socket[1] - 0.2
+              : placed.socket[1] + 0.12;
+        particlePool.burst({
+          origin: [placed.socket[0], yMid, placed.socket[2] + 0.04],
+          count: 42,
+          spread: 0.18,
+          speedMin: 0.7,
+          speedMax: 1.9,
+          primaryRgb: pRgb,
+          secondaryRgb: sRgb,
+          upwardBias: 0.4,
+        });
+        triggerShockwave(shockwave, [placed.socket[0], Math.max(0.02, yMid - 0.12), placed.socket[2]], 0.75, placed.palette.emissivo);
+      }
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    sizeAttr.needsUpdate = true;
+    alphaAttr.needsUpdate = true;
   }
 
   function setView(view: ViewName): void {
@@ -285,37 +498,104 @@ export function createViewport(container: HTMLElement): Viewport | null {
     const height = Math.max(1, container.clientHeight);
     renderer.setSize(width, height);
     const aspect = width / height;
-    // Em tela estreita o robô cabe pela largura; em tela larga, pela altura.
     const half = aspect < 1 ? frustum / aspect : frustum;
     camera.left = -half * aspect;
     camera.right = half * aspect;
     camera.top = half;
     camera.bottom = -half;
     camera.updateProjectionMatrix();
+    // Escala o tamanho das faíscas para manter leitura nítida em 390px e 1440px.
+    particleUniforms.uBaseSize.value = Math.max(11, Math.min(20, Math.min(width, height) * 0.022));
+    particleUniforms.uPixelRatio.value = renderer.getPixelRatio();
   }
 
   new ResizeObserver(resize).observe(container);
   resize();
   setView('iso');
 
-  const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
-    const dt = clock.getDelta();
+  // Loop de renderização com performance.now() (sem THREE.Clock depreciado) e pacing suave em software WebGL.
+  let lastTime = performance.now();
+  const startTime = lastTime;
+  let rafId = 0;
+  let timerId = 0;
+
+  function renderFrame(): void {
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    const elapsed = (now - startTime) / 1000;
+
+    shaders.update(elapsed);
+
     if (spinning) robotGroup.rotation.y += dt * 0.6;
+
+    if (activeAnims.length > 0) {
+      const remaining = stepSlotAnimations(activeAnims, dt);
+      applyAnimationsToNodes();
+      if (remaining === 0) activeAnims = [];
+    }
+
+    if (particlePool.activeCount > 0) {
+      particlePool.step(dt);
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      sizeAttr.needsUpdate = true;
+      alphaAttr.needsUpdate = true;
+    }
+
+    if (shockwave.active) {
+      const ws = stepShockwave(shockwave, dt);
+      waveMesh.visible = ws.active;
+      waveMesh.position.set(shockwave.origin[0], shockwave.origin[1], shockwave.origin[2]);
+      waveMesh.scale.set(ws.scale, ws.scale, 1);
+      waveMat.color.set(shockwave.colorHex);
+      waveMat.opacity = ws.opacity;
+    } else if (waveMesh.visible) {
+      waveMesh.visible = false;
+    }
+
     controls.update();
     renderer.render(scene, camera);
+  }
+
+  function scheduleNext(): void {
+    if (isSoftwareGl) {
+      // Pacing leve em software WebGL para manter interatividade e capturas fluidas.
+      timerId = window.setTimeout(() => {
+        rafId = window.requestAnimationFrame(loop);
+      }, 32);
+    } else {
+      rafId = window.requestAnimationFrame(loop);
+    }
+  }
+
+  function loop(): void {
+    renderFrame();
+    scheduleNext();
+  }
+  rafId = window.requestAnimationFrame(loop);
+
+  // Mantém limpeza limpa se a página for descartada.
+  window.addEventListener('beforeunload', () => {
+    window.cancelAnimationFrame(rafId);
+    window.clearTimeout(timerId);
+    shaders.dispose();
+    particleGeo.dispose();
+    particleMat.dispose();
   });
 
-  return {
+  const api: Viewport = {
     setRobot(robot) {
       current = robot;
+      triggerFxForRobot(robot);
       draw();
     },
     setOptions(patch) {
       const styleChanged = patch.estilo !== undefined && patch.estilo !== options.estilo;
       options = { ...options, ...patch };
-      // O desenho pede contorno: ao trocar de estilo, o contorno acompanha (e o botão continua livre).
-      if (styleChanged && patch.contorno === undefined) options = { ...options, contorno: options.estilo === 'desenho' };
+      if (styleChanged && patch.contorno === undefined) {
+        options = { ...options, contorno: renderStyleMeta(options.estilo).defaultOutline };
+      }
       if (styleChanged) applyStyle(options.estilo);
       draw();
     },
@@ -350,7 +630,29 @@ export function createViewport(container: HTMLElement): Viewport | null {
       floor.add(grid);
       ringMaterial.color.set(theme === 'escuro' ? '#475569' : '#94a3b8');
       hemi.groundColor.set(theme === 'escuro' ? '#2b3340' : '#55606e');
+      particleMat.blending = theme === 'escuro' ? THREE.AdditiveBlending : THREE.NormalBlending;
+      waveMat.blending = theme === 'escuro' ? THREE.AdditiveBlending : THREE.NormalBlending;
+      particleMat.needsUpdate = true;
+      waveMat.needsUpdate = true;
       draw();
     },
+    focusPoint(targetVec, offsetVec, zoomLevel = 2.6) {
+      robotGroup.rotation.y = 0;
+      controls.target.set(...targetVec);
+      camera.position.set(targetVec[0] + offsetVec[0], targetVec[1] + offsetVec[1], targetVec[2] + offsetVec[2]);
+      camera.zoom = zoomLevel;
+      camera.updateProjectionMatrix();
+      controls.update();
+    },
+    fxStats() {
+      return {
+        activeAnimations: activeAnims.length,
+        activeParticles: particlePool.activeCount,
+        shockwaveActive: shockwave.active,
+        style: options.estilo,
+      };
+    },
   };
+
+  return api;
 }

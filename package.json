@@ -1,0 +1,15 @@
+{
+  "name": "mega-robotz",
+  "private": true,
+  "workspaces": [
+    "robocraft"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=robocraft",
+    "build": "npm run build --workspace=robocraft",
+    "lint": "npm run typecheck --workspace=robocraft",
+    "typecheck": "npm run typecheck --workspace=robocraft",
+    "test": "npm run test --workspace=robocraft",
+    "bake": "npm run bake --workspace=robocraft"
+  }
+}

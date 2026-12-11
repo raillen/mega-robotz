@@ -31,7 +31,7 @@ import { createSketch, rarityLevel, type Lod } from './sketch.ts';
 import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
-export const GENERATOR_VERSION = 6;
+export const GENERATOR_VERSION = 7;
 
 /**
  * Alerta de triângulos por encaixe (LOD0). Na versão 5 deixou de ser teto: a forma lisa, de brinquedo moldado,

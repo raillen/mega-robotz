@@ -77,23 +77,71 @@ export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity
   };
 }
 
-/** Armação base: o que aparece entre as peças. Anel em cada encaixe, coluna, barra de ombros e de quadril. */
-export function buildFrame(chassis: ChassisSpec, sockets: Readonly<Record<SlotId, Vec3>> = chassis.sockets): MeshData {
+/** Armação base Tinpet: coluna reforçada, eixo de ombros com mancais, quadril articulado e suporte da mochila. */
+export function buildFrame(chassis: ChassisSpec, sockets: Readonly<Record<SlotId, Vec3>> = chassis.sockets, lod: 0 | 1 | 2 = 0): MeshData {
   const b = createMeshBuilder();
   const s = sockets;
-  // Coluna: do eixo do quadril até o pescoço, para a armação ser uma peça só em qualquer proporção.
-  pushBox(b, [0, (s.pernaEsquerda[1] + s.cabeca[1] + 0.015) / 2, -0.02], [0.05, s.cabeca[1] + 0.015 - s.pernaEsquerda[1], 0.05]);
-  // Eixo dos ombros: um cilindro de junta (lê como o Tinpet), não uma barra quadrada.
-  pushCylinder(b, { center: [0, s.bracoEsquerdo[1] - 0.02, -0.01], length: Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), radiusBottom: 0.022, radiusTop: 0.022, sides: 8, axis: 'x' });
-  // Braço da mochila: da coluna até o encaixe das costas (fica dentro do tronco).
-  pushBox(b, [0, s.acessorio[1], (s.acessorio[2] - 0.02) / 2], [0.04, 0.04, Math.abs(s.acessorio[2] + 0.02) + 0.02]);
-  pushBox(b, [0, s.pernaEsquerda[1] + 0.02, 0], [Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]) + 0.06, 0.04, 0.06]);
-  for (const slot of SLOT_IDS) {
-    // Os anéis da cabeça e do tronco ficam escondidos dentro do pescoço e do quadril: não gastam triângulos.
-    if (slot === 'cabeca' || slot === 'tronco') continue;
-    const p = s[slot];
-    const axis = slot.startsWith('braco') || slot.startsWith('perna') ? 'x' : slot === 'acessorio' ? 'z' : 'y';
-    pushCylinder(b, { center: p, length: 0.025, radiusBottom: 0.03, radiusTop: 0.03, sides: 6, axis, caps: false });
+  const segs = lod === 2 ? 4 : 8;
+  const spineBottom = s.pernaEsquerda[1] - 0.02;
+  const spineTop = s.cabeca[1] + 0.03;
+  // Coluna central robusta: liga o quadril ao pescoço sem jamais abrir vão em proporções extremas.
+  pushCylinder(b, {
+    center: [0, (spineBottom + spineTop) / 2, -0.015],
+    length: spineTop - spineBottom,
+    radiusBottom: 0.034,
+    radiusTop: 0.034,
+    sides: segs,
+  });
+  if (lod < 2) {
+    // Colar mecânico do pescoço (encaixe da cabeça).
+    pushCylinder(b, {
+      center: [0, s.cabeca[1] + 0.005, 0],
+      length: 0.045,
+      radiusBottom: 0.044,
+      radiusTop: 0.038,
+      sides: segs,
+    });
+  }
+
+  // Eixo dos ombros: barra dupla + mancais nas extremidades para os braços parecerem montados de verdade.
+  const shoulderSpan = Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]);
+  const shoulderY = s.bracoEsquerdo[1] - 0.02;
+  pushCylinder(b, {
+    center: [0, shoulderY, 0],
+    length: shoulderSpan + 0.05,
+    radiusBottom: 0.028,
+    radiusTop: 0.028,
+    sides: segs,
+    axis: 'x',
+  });
+  if (lod < 2) {
+    // Travessa traseira dos ombros conectando ao eixo central da coluna.
+    pushBox(b, [0, shoulderY, -0.012], [shoulderSpan * 0.78, 0.044, 0.04]);
+  }
+
+  // Suporte estrutural da mochila: liga a coluna ao encaixe das costas com folga em Z.
+  pushBox(b, [0, s.acessorio[1], (s.acessorio[2] - 0.015) / 2], [0.07, 0.06, Math.abs(s.acessorio[2] + 0.015) + 0.04]);
+
+  // Eixo do quadril + mancais esféricos das pernas.
+  const hipSpan = Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]);
+  const hipY = s.pernaEsquerda[1] - 0.01;
+  pushCylinder(b, {
+    center: [0, hipY, 0],
+    length: hipSpan + 0.05,
+    radiusBottom: 0.03,
+    radiusTop: 0.03,
+    sides: segs,
+    axis: 'x',
+  });
+  if (lod < 2) {
+    pushBox(b, [0, hipY + 0.025, -0.005], [hipSpan + 0.04, 0.055, 0.065]);
+    for (const slot of SLOT_IDS) {
+      if (slot === 'cabeca' || slot === 'tronco') continue;
+      const p = s[slot];
+      const axis = slot.startsWith('braco') || slot.startsWith('perna') ? 'x' : slot === 'acessorio' ? 'z' : 'y';
+      const r = slot.startsWith('braco') ? 0.038 : slot.startsWith('perna') ? 0.036 : 0.034;
+      pushCylinder(b, { center: p, length: 0.036, radiusBottom: r, radiusTop: r, sides: segs, axis });
+    }
   }
   return finalizeMesh(b);
 }
@@ -131,7 +179,7 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
       });
     }
   }
-  const frame = buildFrame(chassis, sockets);
+  const frame = buildFrame(chassis, sockets, options.lod ?? 0);
   const framePalette = partPalette(appearance, 'tronco', recipe.pecas.tronco.familia, headFamily);
   const tris = triangleCount(frame) + parts.reduce((sum, p) => sum + p.part.triangleCount, 0);
   const budget = (options.lod ?? 0) === 2 ? ROBOT_TRIANGLE_BUDGET_LOD2 : ROBOT_TRIANGLE_BUDGET;

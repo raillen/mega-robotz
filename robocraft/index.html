@@ -33,6 +33,10 @@
     </div>
 
     <div class="hud hud-bl">
+      <div class="menu-wrap shader-wrap" id="seletor-shader">
+        <button type="button" id="btn-shader" class="float-card shader-btn" aria-haspopup="menu" aria-expanded="false"></button>
+        <div id="menu-shader" class="menu menu-left float-card" role="menu" hidden></div>
+      </div>
       <div class="float-card toolbar" id="barra-camera" role="toolbar" aria-label="Câmera e camadas"></div>
     </div>
 
@@ -61,6 +65,7 @@
       <h3>Atalhos</h3>
       <dl class="shortcuts">
         <dt><kbd>R</kbd></dt><dd>Robô aleatório</dd>
+        <dt><kbd>S</kbd></dt><dd>Alternar shader</dd>
         <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd>
         <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Refazer</dd>
         <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Vista de frente, de lado e isométrica</dd>

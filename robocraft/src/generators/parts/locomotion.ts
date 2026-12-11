@@ -1,196 +1,343 @@
-// Locomoção: o que a peça de perna usa para andar. Nas referências do Medarot R a parte de baixo
-// muda tudo na silhueta: esteira de tanque (TND, Piggyback), rodas (DGI, KKG, Iron Horse),
-// propulsor flutuante (Airy Ram, ONF) e várias pernas de inseto (Gairot, BTA).
+// Locomoção: o que a peça de perna usa para andar. Inspirado nos clássicos de Medarot R:
+// esteira de tanque robusta (TND, Piggyback), rodas com garfo de choque (DGI, KKG),
+// propulsor flutuante em saia blindada (Airy Ram, ONF) e multipernas aracnídeas (Gairot, BTA).
 //
-// Cada lado do robô monta a sua metade: duas esteiras, duas rodas, dois propulsores, quatro pernas.
-// Tudo na convenção do lado esquerdo, dentro do envelope da perna, com o fundo em -0,95 m (o chão).
+// Tudo na convenção do lado esquerdo, dentro do envelope da perna (x ∈ [-0.085, 0.09], y ∈ [-0.95, 0.02], z ∈ [-0.13, 0.2]),
+// com o fundo exatamente em -0,95 m (chão) e 100% conectado (zero hastes finas ou detalhes soltos).
 
 import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { Vec3 } from '../../model/contract.ts';
-import { addPoint, attachCenter, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
+import { addPoint, attachCenter, frontZ, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
 import type { BodyBuildOptions } from './body.ts';
 
-const AXIS_X = 0.005;
+const AXIS_X = 0.004;
 const GROUND = -0.95;
 
-/** Quadril: junta esférica cinza que liga a peça ao chassi, igual em toda locomoção. */
+/** Quadril: junta esférica cinza robusta que liga a peça ao chassi, igual em toda locomoção. */
 function hip(sketch: PartSketch): void {
-  pushEllipsoid(sketch.regions.junta, { center: [AXIS_X, -0.035, 0], radii: [0.046, 0.046, 0.046] });
+  pushEllipsoid(sketch.regions.junta, { center: [AXIS_X, -0.032, 0], radii: [0.048, 0.048, 0.048] });
 }
 
-/** Esteira de tanque: um laço de lagarta (duas rodas motrizes e a faixa entre elas) com saia lateral. */
+/** Esteira de tanque: torre de suspensão blindada + casco de lagarta largo com rodas motrizes e para-lama esculpido. */
 export function buildTreads(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
   const level = rarityLevel(options.rarity);
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const r = sketch.regions;
   hip(sketch);
-  // Laço da lagarta: duas rodas nas pontas e uma faixa entre elas (forma de estádio vista de lado).
-  const height = 0.3 * rng.nextRange(0.96, 1.04);
+
+  // Casco de lagarta encorpado (26 cm de altura, comprimento total 31,5 cm dentro de [-0.124, 0.194])
+  // combinado com coxa blindada + torre de suspensão robusta — sem "perna de pau" fina!
+  const height = 0.26 * rng.nextRange(0.97, 1.03);
   const radius = height / 2;
-  const width = Math.min(0.14, 0.13 * bulk);
-  const zFront = 0.2 - radius - 0.004;
-  const zBack = -0.13 + radius + 0.004;
+  const width = Math.min(0.144, 0.134 * bulk);
+  const zFront = 0.192 - radius;
+  const zBack = -0.122 + radius;
+  const zMid = (zFront + zBack) / 2;
   const cy = GROUND + radius;
   const treadTop = GROUND + height;
-  // Suporte: coluna grossa com sanfona, do quadril até o casco da esteira.
-  const strutW = 0.1 * bulk;
-  const strutTop = -0.06;
-  const strutBottom = treadTop + 0.04;
-  pushCylinder(r.placa, { center: [AXIS_X, (strutTop + strutBottom) / 2, 0.02], length: strutTop - strutBottom, radiusBottom: strutW * 0.55, radiusTop: strutW * 0.45, sides: sides(sketch, 10) });
-  const bands = Math.max(2, Math.round((strutTop - strutBottom) / 0.09));
-  for (let i = 0; i < bands; i += 1) pushBand(r.junta, [AXIS_X, strutTop - 0.06 - i * ((strutTop - strutBottom - 0.08) / Math.max(1, bands - 1)), 0.02], strutW * 0.5 + 0.006, 0.016);
+
+  // Bloco blindado superior do quadril (coxa de tanque, -0.045 até -0.44)
+  const hipArmorW = Math.min(0.154, 0.138 * bulk);
+  pushFrustum(r.placa, {
+    center: [AXIS_X, -0.24, 0.016],
+    length: 0.39,
+    top: [hipArmorW * 0.86, 0.15],
+    bottom: [hipArmorW, 0.185],
+  });
+  // Colarinho de suspensão pesada ligando a coxa blindada ao casco da lagarta (sobrepõe fundo nos dois).
+  const suspTop = -0.42;
+  const suspBot = treadTop - 0.04;
+  pushFrustum(r.junta, {
+    center: [AXIS_X, (suspTop + suspBot) / 2, zMid],
+    length: suspTop - suspBot,
+    top: [width * 0.78, 0.165],
+    bottom: [width * 0.9, 0.21],
+  });
+  if (sketch.lod < 2) {
+    // Amortecedores hidráulicos laterais cravados entre a coxa blindada e o para-lama.
+    for (const dz of [-0.052, 0.052]) {
+      pushCylinder(r.acento, {
+        center: [AXIS_X + width * 0.38, (suspTop + suspBot) / 2, zMid + dz],
+        length: suspTop - suspBot + 0.04,
+        radiusBottom: 0.014,
+        radiusTop: 0.014,
+        sides: sides(sketch, 6),
+      });
+    }
+  }
+
+  // Lagarta: duas rodas motrizes nas pontas e faixa blindada entre elas.
   for (const z of [zFront, zBack]) {
     pushCylinder(r.junta, { center: [AXIS_X, cy, z], length: width, radiusBottom: radius, radiusTop: radius, sides: sides(sketch, 16), axis: 'x' });
   }
-  pushBox(r.junta, [AXIS_X, cy, (zFront + zBack) / 2], [width, height, zFront - zBack]);
-  // Rodas de apoio na face de fora e dentro, em cinza claro (o "Tinpet" da esteira).
+  pushBox(r.junta, [AXIS_X, cy, zMid], [width, height, Math.max(0.02, zFront - zBack)]);
+
+  // Rodas de apoio e cubos motrizes cravados nas laterais da lagarta.
   const wheels = sketch.lod >= 2 ? 2 : 4;
   for (let i = 0; i < wheels; i += 1) {
-    const z = zBack + ((zFront - zBack) * i) / (wheels - 1);
+    const z = zBack + ((zFront - zBack) * i) / Math.max(1, wheels - 1);
     for (const side of [-1, 1]) {
-      pushCylinder(r.acento, { center: [AXIS_X + side * (width / 2 + 0.003), cy, z], length: 0.008, radiusBottom: radius * 0.62, radiusTop: radius * 0.55, sides: sides(sketch, 12), axis: 'x' });
+      pushCylinder(r.acento, {
+        center: [AXIS_X + side * (width / 2 - 0.002), cy, z],
+        length: 0.016,
+        radiusBottom: radius * 0.58,
+        radiusTop: radius * 0.5,
+        sides: sides(sketch, 10),
+        axis: 'x',
+      });
+      if (sketch.lod === 0) {
+        pushCylinder(r.junta, {
+          center: [AXIS_X + side * (width / 2 + 0.003), cy, z],
+          length: 0.01,
+          radiusBottom: radius * 0.26,
+          radiusTop: radius * 0.24,
+          sides: sides(sketch, 8),
+          axis: 'x',
+        });
+      }
     }
   }
-  // Garras da lagarta: ranhuras no topo e embaixo (só de perto).
+
+  // Garras de tração da esteira no topo (LOD0), afundadas na banda.
   if (sketch.lod === 0) {
-    for (let i = 0; i < 7; i += 1) {
-      const z = zBack + ((zFront - zBack) * (i + 0.5)) / 7;
-      pushBox(r.placa, [AXIS_X, cy + radius - 0.004, z], [width * 0.96, 0.014, 0.018]);
+    for (let i = 0; i < 5; i += 1) {
+      const z = zBack + ((zFront - zBack) * (i + 0.5)) / 5;
+      pushBox(r.placa, [AXIS_X, cy + radius - 0.005, z], [width * 0.94, 0.016, 0.02]);
     }
   }
-  // Para-lama: casco por cima da esteira, na cor da peça, com faixa de destaque.
-  const fenderLen = zFront - zBack + radius * 1.1;
-  pushEllipsoid(r.placa, { center: [AXIS_X, cy + radius * 0.55, (zFront + zBack) / 2], radii: [width / 2 + 0.006, radius * 0.75, fenderLen / 2], dome: true, exponent: 0.55 });
-  pushBox(r.acento, [AXIS_X + width / 2 + 0.004, cy + radius * 0.62, (zFront + zBack) / 2], [0.008, 0.03, fenderLen * 0.7]);
-  // Farol na frente do para-lama.
-  pushCylinder(r.emissivo, { center: [AXIS_X, cy + radius * 0.75, (zFront + zBack) / 2 + fenderLen / 2 - 0.01], length: 0.012, radiusBottom: 0.022, radiusTop: 0.02, sides: sides(sketch, 10), axis: 'z' });
+
+  // Para-lama blindado de tanque cobrindo a parte superior da lagarta (estritamente dentro de [-0.124, 0.194]).
+  const fenderLen = Math.min(0.304, zFront - zBack + radius * 1.65);
+  const fenderY = cy + radius * 0.62;
+  pushEllipsoid(r.placa, {
+    center: [AXIS_X, fenderY, zMid],
+    radii: [Math.min(0.08, width / 2 + 0.006), radius * 0.72, fenderLen / 2],
+    dome: true,
+    exponent: 0.52,
+  });
+  // Faixa lateral blindada sondada na face externa do para-lama (zero vão!).
+  const fenderSideAt = attachCenter(
+    sketch,
+    [0.3, fenderY + 0.028, zMid],
+    [-1, 0, 0],
+    0.014,
+    [AXIS_X + width / 2, fenderY + 0.028, zMid],
+    0.72,
+    ['placa'],
+  );
+  pushBox(r.acento, [Math.min(0.079, fenderSideAt[0]), fenderSideAt[1], fenderSideAt[2]], [0.014, 0.028, fenderLen * 0.62]);
+
+  // Farol embutido na frente real do para-lama (sondado com frontZ para nunca flutuar!).
+  const lampY = fenderY + 0.036;
+  const lampZ = frontZ(sketch, AXIS_X, lampY, zMid + fenderLen / 2 - 0.02, ['placa']) - 0.006;
+  pushCylinder(r.junta, { center: [AXIS_X, lampY, Math.min(0.184, lampZ + 0.004)], length: 0.018, radiusBottom: 0.024, radiusTop: 0.022, sides: sides(sketch, 10), axis: 'z' });
+  pushCylinder(r.emissivo, { center: [AXIS_X, lampY, Math.min(0.191, lampZ + 0.01)], length: 0.012, radiusBottom: 0.017, radiusTop: 0.015, sides: sides(sketch, 10), axis: 'z' });
+
   if (level >= 2) {
-    for (const dz of [-0.05, 0.05]) pushEllipsoid(r.junta, { center: [AXIS_X + width / 2 + 0.006, cy + radius * 0.45, (zFront + zBack) / 2 + dz], radii: [0.008, 0.008, 0.008] });
+    for (const dz of [-0.045, 0.045]) {
+      const boltAt = attachCenter(sketch, [0.3, fenderY + 0.025, zMid + dz], [-1, 0, 0], 0.014, [AXIS_X + width / 2, fenderY + 0.025, zMid + dz], 0.7, ['placa', 'acento']);
+      pushEllipsoid(r.junta, { center: [Math.min(0.08, boltAt[0]), boltAt[1], boltAt[2]], radii: [0.008, 0.008, 0.008] });
+    }
   }
-  addPoint(sketch, 'joelho', [AXIS_X, -0.43, 0.02], [1, 0, 0], true);
-  addPoint(sketch, 'pe', [AXIS_X, GROUND, (zFront + zBack) / 2], [0, -1, 0]);
+  addPoint(sketch, 'joelho', [AXIS_X, -0.43, zMid], [1, 0, 0], true);
+  addPoint(sketch, 'pe', [AXIS_X, GROUND, zMid], [0, -1, 0]);
 }
 
-/** Roda: perna curta com garfo e uma roda grande no lugar do pé (patins, moto, monociclo). */
+/** Roda: perna blindada com garfo telescópico robusto, pinça de freio e roda grande com raios embutidos. */
 export function buildWheel(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
   const level = rarityLevel(options.rarity);
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const r = sketch.regions;
   hip(sketch);
-  // Coxa com casco, igual à perna de andar, para a roda ler como "perna" e não como carro.
-  const thighW = 0.104 * bulk;
-  pushCylinder(r.placa, { center: [AXIS_X, -0.22, 0], length: 0.28, radiusBottom: thighW * 0.43, radiusTop: thighW * 0.5, sides: sides(sketch, 10) });
-  pushEllipsoid(r.placa, { center: [AXIS_X, -0.16, 0.006], radii: [Math.min(0.08, thighW * 0.68), 0.1, Math.min(0.075, thighW * 0.7)], exponent: 0.66 });
+
+  // Coxa blindada conectada firmemente ao quadril e joelho.
+  const thighW = 0.106 * bulk;
+  pushCylinder(r.junta, { center: [AXIS_X, -0.22, 0], length: 0.36, radiusBottom: thighW * 0.38, radiusTop: thighW * 0.42, sides: sides(sketch, 10) });
+  pushCylinder(r.placa, { center: [AXIS_X, -0.21, 0.002], length: 0.28, radiusBottom: thighW * 0.46, radiusTop: thighW * 0.52, sides: sides(sketch, 10) });
+  pushEllipsoid(r.placa, { center: [AXIS_X, -0.165, 0.006], radii: [Math.min(0.08, thighW * 0.68), 0.102, Math.min(0.078, thighW * 0.7)], exponent: 0.64 });
+
   const kneeY = -0.4;
-  pushEllipsoid(r.junta, { center: [AXIS_X, kneeY, 0], radii: [0.044, 0.042, 0.044] });
-  pushEllipsoid(r.acento, { center: [AXIS_X, kneeY + 0.005, 0.04], radii: [0.04, 0.046, 0.02], exponent: 0.7 });
+  pushCylinder(r.junta, { center: [AXIS_X, kneeY, 0], length: thighW * 0.86, radiusBottom: 0.044, radiusTop: 0.044, sides: sides(sketch, 12), axis: 'x' });
+  pushEllipsoid(r.acento, { center: [AXIS_X, kneeY + 0.004, 0.032], radii: [0.042, 0.048, 0.026], exponent: 0.68 });
   addPoint(sketch, 'joelho', [AXIS_X, kneeY, 0], [1, 0, 0], true);
 
-  // Roda: pneu escuro, aro na cor da peça, cubo de destaque e raios.
-  const radius = Math.min(0.16, 0.15 * rng.nextRange(0.96, 1.04));
-  const width = 0.07 * Math.min(1.15, bulk);
-  const cz = 0.035;
+  // Roda larga e esportiva com aro recuado e raios DENTRO da largura da roda (nunca flutuando fora!).
+  const radius = Math.min(0.16, 0.152 * rng.nextRange(0.96, 1.04));
+  const width = Math.min(0.086, 0.076 * bulk);
+  const cz = 0.032;
   const cy = GROUND + radius;
-  // Garfo: duas hastes do joelho ao eixo, uma de cada lado do pneu.
-  for (const side of [-1, 1]) {
-    const x = AXIS_X + side * (width / 2 + 0.012);
-    pushBeam(r.placa, [AXIS_X + side * 0.02, kneeY - 0.03, 0.005], [x, cy, cz], [0.034, 0.03], [0.022, 0.026]);
-  }
-  pushCylinder(r.junta, { center: [AXIS_X, cy, cz], length: width, radiusBottom: radius, radiusTop: radius, sides: sides(sketch, 24), axis: 'x' });
-  for (const side of [-1, 1]) {
-    pushCylinder(r.placa, { center: [AXIS_X + side * (width / 2), cy, cz], length: 0.01, radiusBottom: radius * 0.72, radiusTop: radius * 0.66, sides: sides(sketch, 18), axis: 'x' });
-  }
-  pushCylinder(r.acento, { center: [AXIS_X, cy, cz], length: width + 0.04, radiusBottom: radius * 0.22, radiusTop: radius * 0.22, sides: sides(sketch, 12), axis: 'x' });
-  if (sketch.lod < 2) {
-    const spokes = 5;
-    for (let i = 0; i < spokes; i += 1) {
-      const a = (i / spokes) * Math.PI * 2;
-      const tip: Vec3 = [AXIS_X + width / 2 + 0.006, cy + Math.cos(a) * radius * 0.62, cz + Math.sin(a) * radius * 0.62];
-      pushBeam(r.acento, [AXIS_X + width / 2 + 0.006, cy, cz], tip, [0.016, 0.01], [0.012, 0.008]);
+
+  // Ponte/coroa do garfo abaixo do joelho ligando as duas hastes.
+  pushBox(r.junta, [AXIS_X, kneeY - 0.042, 0.012], [width + 0.056, 0.044, 0.058]);
+
+  // Carenagem blindada de panturrilha cobrindo o topo do garfo (elimina o visual de muleta fina!).
+  const shroudTop = kneeY - 0.036;
+  const shroudBot = cy + radius + 0.015;
+  if (shroudTop - shroudBot > 0.04) {
+    pushFrustum(r.placa, {
+      center: [AXIS_X, (shroudTop + shroudBot) / 2, 0.018],
+      length: shroudTop - shroudBot + 0.02,
+      top: [Math.min(0.146, width + 0.056), 0.095],
+      bottom: [Math.min(0.156, width + 0.068), 0.115],
+    });
+    if (sketch.lod === 0) {
+      pushBox(r.acento, [AXIS_X, (shroudTop + shroudBot) / 2, 0.068], [width * 0.62, (shroudTop - shroudBot) * 0.62, 0.022]);
     }
   }
-  // Para-lama curto em cima do pneu.
-  pushEllipsoid(r.placa, { center: [AXIS_X, cy + radius * 0.82, cz - 0.01], radii: [width / 2 + 0.008, 0.035, radius * 0.75], dome: true, exponent: 0.6 });
-  if (level >= 3) pushCylinder(r.emissivo, { center: [AXIS_X + width / 2 + 0.022, cy, cz], length: 0.006, radiusBottom: radius * 0.12, radiusTop: radius * 0.1, sides: sides(sketch, 10), axis: 'x' });
+
+  // Garfo duplo telescópico reforçado do joelho até o eixo da roda.
+  for (const side of [-1, 1]) {
+    const forkX = Math.max(-0.072, Math.min(0.076, AXIS_X + side * (width / 2 + 0.016)));
+    pushBeam(r.placa, [AXIS_X + side * (width * 0.36), kneeY - 0.03, 0.01], [forkX, cy, cz], [0.042, 0.048], [0.03, 0.038]);
+    if (sketch.lod === 0) {
+      pushEllipsoid(r.junta, { center: [forkX, cy, cz], radii: [0.016, 0.028, 0.028] });
+    }
+  }
+
+  // Pneu escuro + aros + cubo central atravessando todo o garfo.
+  pushCylinder(r.junta, { center: [AXIS_X, cy, cz], length: width, radiusBottom: radius, radiusTop: radius, sides: sides(sketch, 22), axis: 'x' });
+  for (const side of [-1, 1]) {
+    pushCylinder(r.placa, {
+      center: [AXIS_X + side * (width / 2 - 0.003), cy, cz],
+      length: 0.016,
+      radiusBottom: radius * 0.72,
+      radiusTop: radius * 0.66,
+      sides: sides(sketch, 16),
+      axis: 'x',
+    });
+  }
+  pushCylinder(r.acento, { center: [AXIS_X, cy, cz], length: width + 0.046, radiusBottom: radius * 0.24, radiusTop: radius * 0.24, sides: sides(sketch, 12), axis: 'x' });
+
+  // Raios cravados DENTRO da face do aro (width / 2 - 0.001) — perfeitamente ancorados ao cubo e ao aro!
+  if (sketch.lod < 2) {
+    const spokes = 5;
+    const spokeX = AXIS_X + width / 2 - 0.001;
+    for (let i = 0; i < spokes; i += 1) {
+      const a = (i / spokes) * Math.PI * 2;
+      const tip: Vec3 = [spokeX, cy + Math.cos(a) * radius * 0.64, cz + Math.sin(a) * radius * 0.64];
+      pushBeam(r.acento, [spokeX, cy, cz], tip, [0.016, 0.012], [0.012, 0.01]);
+    }
+  }
+
+  // Para-lama curvo conectado diretamente à coroa do garfo por uma haste central sólida!
+  const fenderTopY = cy + radius * 0.86;
+  pushEllipsoid(r.placa, { center: [AXIS_X, fenderTopY, cz - 0.008], radii: [width / 2 + 0.012, 0.038, radius * 0.8], dome: true, exponent: 0.58 });
+  pushBeam(r.junta, [AXIS_X, kneeY - 0.045, 0.012], [AXIS_X, fenderTopY + 0.012, cz - 0.01], [0.042, 0.032], [0.038, 0.028]);
+
+  if (level >= 3) {
+    pushCylinder(r.emissivo, { center: [Math.min(0.084, AXIS_X + width / 2 + 0.022), cy, cz], length: 0.01, radiusBottom: radius * 0.13, radiusTop: radius * 0.11, sides: sides(sketch, 10), axis: 'x' });
+  }
   addPoint(sketch, 'pe', [AXIS_X, GROUND, cz], [0, -1, 0]);
 }
 
-/** Propulsor flutuante: saia em três degraus que afina até um jato aceso perto do chão. */
+/** Propulsor flutuante: saia blindada em três degraus intertravados com aletas enraizadas e turbina acesa. */
 export function buildHover(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
   const level = rarityLevel(options.rarity);
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const r = sketch.regions;
   hip(sketch);
-  const w0 = Math.min(0.165, 0.15 * bulk * rng.nextRange(0.97, 1.03));
-  const d0 = Math.min(0.24, 0.22 * bulk);
-  // Três degraus de saia, cada um mais estreito, com um anel de junta entre eles (o "sanfonado").
-  // Cada degrau anda para dentro: as duas metades se juntam numa saia só, que termina em dois jatos colados.
+
+  const w0 = Math.min(0.162, 0.148 * bulk * rng.nextRange(0.97, 1.03));
+  const d0 = Math.min(0.242, 0.224 * bulk);
   const tiers: readonly [number, number, number, number, number][] = [
-    // Cada degrau entra 1 cm no de cima: no LOD baixo os anéis somem e os degraus têm de se tocar sozinhos.
-    [-0.05, -0.36, 1, 0.86, -0.004],
-    [-0.35, -0.62, 0.8, 0.62, -0.024],
-    [-0.61, -0.84, 0.56, 0.3, -0.042],
+    [-0.045, -0.365, 1, 0.86, -0.004],
+    [-0.345, -0.625, 0.82, 0.64, -0.022],
+    [-0.605, -0.84, 0.58, 0.34, -0.04],
   ];
-  const jetX = -0.052;
+  const jetX = -0.048;
   tiers.forEach(([top, bottom, ws, we, x], i) => {
     pushFrustum(i === 1 ? r.acento : r.placa, {
-      center: [x, (top + bottom) / 2, 0.035],
+      center: [x, (top + bottom) / 2, 0.032],
       length: top - bottom,
       top: [w0 * ws, d0 * ws],
       bottom: [w0 * we, d0 * we],
     });
-    if (i < 2) pushBand(r.junta, [x, bottom - 0.01, 0.035], (w0 * we) / 2 + 0.004, 0.02);
+    if (i < 2) {
+      pushBand(r.junta, [x, bottom + 0.008, 0.032], Math.min(0.082, (w0 * we) / 2 + 0.004), 0.024);
+    }
   });
-  // Bocal e chama: o fundo da peça é a chama acesa (o robô paira sobre ela).
-  // O bocal entra no último degrau e a chama entra no bocal: nada fica boiando.
-  pushCylinder(r.junta, { center: [jetX, -0.853, 0.035], length: 0.036, radiusBottom: w0 * 0.2, radiusTop: w0 * 0.15, sides: sides(sketch, 12) });
-  pushFrustum(r.emissivo, { center: [jetX, -0.909, 0.035], length: 0.082, top: [w0 * 0.34, w0 * 0.34], bottom: [0.02, 0.02] });
-  // Aletas laterais: dão direção à silhueta, como nas saias do Magicalcard e do Airy Ram.
-  pushBeam(r.acento, [AXIS_X + w0 * 0.3, -0.2, 0.035], [0.076, -0.5, 0.0], [0.05, 0.016], [0.012, 0.01]);
-  for (let i = 0; i < Math.min(level, 3); i += 1) {
-    // Rebites colados na frente real da saia (o loft arredonda a quina).
-    const x = AXIS_X + w0 * 0.3;
-    const y = -0.12 - i * 0.07;
-    pushEllipsoid(r.junta, { center: attachCenter(sketch, [x, y, 1], [0, 0, -1], 0.016, [x, y, 0.11], 0.5, ['placa']), radii: [0.008, 0.008, 0.008] });
+
+  // Bocal turbina profundamente encaixado no último degrau + chama de plasma até -0,95 m.
+  pushCylinder(r.junta, { center: [jetX, -0.848, 0.032], length: 0.056, radiusBottom: w0 * 0.24, radiusTop: w0 * 0.18, sides: sides(sketch, 12) });
+  pushFrustum(r.emissivo, { center: [jetX, -0.908, 0.032], length: 0.084, top: [w0 * 0.32, w0 * 0.32], bottom: [0.02, 0.02] });
+
+  // Aleta estabilizadora lateral: nasce DENTRO do degrau 1 e se apoia também no degrau 2 (nunca solta no ar!).
+  pushBeam(r.acento, [AXIS_X + w0 * 0.24, -0.22, 0.032], [Math.min(0.078, AXIS_X + w0 * 0.45), -0.47, 0.012], [0.052, 0.022], [0.016, 0.012]);
+  if (sketch.lod === 0) {
+    // Braço inferior que liga a ponta da aleta de volta ao degrau 2 (silhueta de asa delta fechada).
+    pushBeam(r.junta, [-0.012, -0.45, 0.025], [Math.min(0.072, AXIS_X + w0 * 0.42), -0.455, 0.015], [0.022, 0.016], [0.014, 0.012]);
   }
-  addPoint(sketch, 'joelho', [AXIS_X, -0.4, 0.035], [1, 0, 0], true);
-  addPoint(sketch, 'pe', [jetX, GROUND, 0.035], [0, -1, 0]);
+
+  for (let i = 0; i < Math.min(level, 3); i += 1) {
+    const x = AXIS_X + w0 * 0.24;
+    const y = -0.12 - i * 0.072;
+    const at = attachCenter(sketch, [x, y, 1], [0, 0, -1], 0.016, [x, y, 0.11], 0.68, ['placa']);
+    pushEllipsoid(r.junta, { center: at, radii: [0.009, 0.009, 0.009] });
+  }
+  addPoint(sketch, 'joelho', [AXIS_X, -0.4, 0.032], [1, 0, 0], true);
+  addPoint(sketch, 'pe', [jetX, GROUND, 0.032], [0, -1, 0]);
 }
 
-/** Várias pernas: um tórax de inseto no quadril e duas pernas articuladas por lado (quatro no robô). */
+/** Multipernas: saia blindada de transição + carapaça aracnídea baixa + 2 pernas anguladas em joelho dobrado por lado. */
 export function buildMultiLeg(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
   const level = rarityLevel(options.rarity);
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const r = sketch.regions;
   hip(sketch);
-  // Coluna do quadril até o abdome, e o abdome de inseto baixo, que segura as pernas.
-  pushCylinder(r.placa, { center: [AXIS_X, -0.27, 0.02], length: 0.44, radiusBottom: 0.04, radiusTop: 0.036, sides: sides(sketch, 10) });
-  pushBand(r.junta, [AXIS_X, -0.14, 0.02], 0.046, 0.016);
-  pushBand(r.junta, [AXIS_X, -0.26, 0.02], 0.046, 0.016);
-  pushBand(r.junta, [AXIS_X, -0.38, 0.02], 0.046, 0.016);
-  const bodyY = -0.56;
-  pushEllipsoid(r.placa, { center: [AXIS_X, bodyY, 0.035], radii: [0.085, 0.085, 0.155], exponent: 0.7 });
-  pushEllipsoid(r.acento, { center: [AXIS_X + 0.005, bodyY + 0.04, 0.035], radii: [0.07, 0.06, 0.12], dome: true, exponent: 0.8 });
-  const thick = 0.068 * bulk;
-  for (const [zHip, zFoot] of [[0.12, 0.168], [-0.05, -0.098]] as const) {
-    const jitter = rng.nextRange(-0.01, 0.01);
-    const shoulder: Vec3 = [AXIS_X + 0.045, bodyY - 0.02, zHip];
-    // Joelho acima do ombro, como pata de inseto: a perna sobe e depois desce até o chão.
-    const knee: Vec3 = [0.052, bodyY + 0.07 + jitter, zFoot + (zFoot > 0 ? -0.005 : 0.005)];
-    const foot: Vec3 = [0.05, GROUND + 0.026, zFoot];
-    pushEllipsoid(r.junta, { center: shoulder, radii: [0.032, 0.032, 0.032] });
-    pushBeam(r.placa, shoulder, knee, [thick, thick * 0.9], [thick * 0.85, thick * 0.8]);
-    pushEllipsoid(r.junta, { center: knee, radii: [0.03, 0.03, 0.03] });
-    pushBeam(r.placa, knee, [foot[0], foot[1] + 0.012, foot[2]], [thick * 0.95, thick * 0.9], [thick * 0.7, thick * 0.65]);
-    pushBand(r.acento, [(knee[0] + foot[0]) / 2, knee[1] - 0.1, (knee[2] + foot[2]) / 2], thick * 0.46, 0.022);
-    // Pé: ponta arredondada que toca o chão.
-    pushEllipsoid(r.acento, { center: foot, radii: [0.026, 0.026, 0.026], exponent: 0.8 });
+
+  // Saia blindada encorpada descendo do quadril até o casco aracnídeo (elimina visual de "pernas de banqueta").
+  pushFrustum(r.placa, {
+    center: [AXIS_X, -0.26, 0.02],
+    length: 0.42,
+    top: [Math.min(0.12, 0.102 * bulk), 0.125],
+    bottom: [Math.min(0.148, 0.132 * bulk), 0.172],
+  });
+  for (const y of [-0.16, -0.32, -0.45]) {
+    pushBand(r.junta, [AXIS_X, y, 0.02], Math.min(0.072, 0.064 * bulk), 0.02);
   }
-  if (level >= 2) pushBox(r.emissivo, [AXIS_X + 0.079, bodyY, 0.035], [0.006, 0.03, 0.12]);
-  addPoint(sketch, 'joelho', [0.052, bodyY + 0.07, 0.035], [1, 0, 0], true);
-  addPoint(sketch, 'pe', [AXIS_X, GROUND, 0.035], [0, -1, 0]);
+
+  // Tórax aracnídeo baixo e blindado (y = -0.56) para pernas compactas, musculosas e fortemente dobradas!
+  const bodyY = -0.56;
+  pushEllipsoid(r.placa, { center: [AXIS_X, bodyY, 0.032], radii: [0.076, 0.092, 0.138], exponent: 0.62 });
+  pushEllipsoid(r.acento, { center: [AXIS_X + 0.004, bodyY + 0.048, 0.032], radii: [0.062, 0.058, 0.108], dome: true, exponent: 0.72 });
+
+  // Duas pernas aracnídeas articuladas por lado: fêmur dispara para cima e para longe, tíbia robusta fecha em ângulo < > até o chão (-0,95 m).
+  const thick = Math.min(0.058, 0.052 * bulk);
+  const legSpecs: readonly { readonly zHip: number; readonly zKnee: number; readonly zFoot: number; readonly dirZ: number }[] = [
+    { zHip: 0.088, zKnee: 0.164, zFoot: 0.104, dirZ: 1 },
+    { zHip: -0.032, zKnee: -0.094, zFoot: -0.04, dirZ: -1 },
+  ];
+  for (const spec of legSpecs) {
+    const jitter = rng.nextRange(-0.006, 0.006);
+    const shoulder: Vec3 = [AXIS_X + 0.03, bodyY - 0.01, spec.zHip];
+    const knee: Vec3 = [0.055, bodyY + 0.125 + jitter, spec.zKnee];
+    const ankle: Vec3 = [0.042, GROUND + 0.095, spec.zFoot + spec.dirZ * 0.018];
+    const foot: Vec3 = [0.034, GROUND + 0.028, spec.zFoot];
+
+    // Coxa + fêmur elevado em ângulo acentuado + tambor de joelho aracnídeo + esporão protetor.
+    pushEllipsoid(r.junta, { center: shoulder, radii: [0.028, 0.028, 0.028] });
+    pushBeam(r.placa, shoulder, knee, [thick * 0.96, thick * 0.88], [thick * 0.86, thick * 0.82]);
+    pushEllipsoid(r.junta, { center: knee, radii: [0.026, 0.026, 0.026] });
+    if (sketch.lod === 0) {
+      pushBeam(r.acento, knee, [0.068, knee[1] + 0.052, Math.max(-0.118, Math.min(0.188, knee[2] + spec.dirZ * 0.01))], [0.024, 0.022], [0.005, 0.005]);
+    }
+    // Tíbia curta e encorpada descendo em diagonal forte até tornozelo + pata blindada no chão (-0,95 m).
+    pushBeam(r.placa, knee, ankle, [thick * 0.92, thick * 0.86], [thick * 0.66, thick * 0.62]);
+    const midShin: Vec3 = [(knee[0] + ankle[0]) / 2, (knee[1] + ankle[1]) / 2, (knee[2] + ankle[2]) / 2];
+    pushEllipsoid(r.acento, { center: midShin, radii: [thick * 0.44, 0.024, thick * 0.44] });
+    pushEllipsoid(r.junta, { center: ankle, radii: [0.022, 0.022, 0.022] });
+    pushBeam(r.acento, ankle, [foot[0], foot[1] + 0.008, foot[2]], [thick * 0.7, thick * 0.66], [0.046, 0.046]);
+    pushEllipsoid(r.acento, { center: foot, radii: [0.028, 0.028, 0.028], exponent: 0.76 });
+  }
+
+  if (level >= 2) {
+    const sideAt = attachCenter(sketch, [0.3, bodyY, 0.032], [-1, 0, 0], 0.01, [AXIS_X + 0.072, bodyY, 0.032], 0.7, ['placa']);
+    pushBox(r.emissivo, [Math.min(0.08, sideAt[0]), sideAt[1], sideAt[2]], [0.01, 0.028, 0.105]);
+  }
+  addPoint(sketch, 'joelho', [0.055, bodyY + 0.125, 0.032], [1, 0, 0], true);
+  addPoint(sketch, 'pe', [AXIS_X, GROUND, 0.032], [0, -1, 0]);
 }

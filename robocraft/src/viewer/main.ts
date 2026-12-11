@@ -1,17 +1,19 @@
-// RoboCraft Studio: liga o estado do estúdio (headless) à cena e ao painel.
-// Layout do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel de personalização à direita.
+// RoboCraft Studio: liga o estado do estúdio (headless) à cena, aos 5 shaders e ao painel.
+// Layout do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e painel de personalização à direita.
 
 import { exportRobotGlb } from '../export/glb.ts';
 import { robotThumbnailRgba } from '../export/thumbnail.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
+import type { Vec3, VisualFamily } from '../model/contract.ts';
 import { serializeRecipe, parseRecipe } from '../studio/recipe-io.ts';
 import { createStudio } from '../studio/studio.ts';
 import { icon } from './icons.ts';
 import { createPanel } from './panel.ts';
+import { RENDER_STYLES, renderStyleMeta, type RenderStyle } from './pbr.ts';
 import { createViewport, type Theme, type ViewName } from './viewport.ts';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -100,8 +102,70 @@ function applyTheme(): void {
   viewport?.setTheme(theme);
 }
 
+// ---------- Seletor de Shaders (VehicleCraft / RetroCraft) ----------
+const shaderButton = el('btn-shader');
+const shaderMenu = el('menu-shader');
+
+function setShaderMenu(openMenu: boolean): void {
+  shaderMenu.hidden = !openMenu;
+  shaderButton.setAttribute('aria-expanded', String(openMenu));
+  if (openMenu) shaderMenu.querySelector<HTMLButtonElement>('button.on, button')?.focus();
+}
+
+function renderShaderPicker(): void {
+  const active = viewport?.options().estilo ?? 'pbr';
+  const meta = renderStyleMeta(active);
+  shaderButton.innerHTML = `${icon('shader', 16)}<span class="shader-tag">${meta.shortLabel}</span>${icon('chevron', 14)}`;
+  shaderButton.title = `Shader: ${meta.label} (S)`;
+  shaderButton.setAttribute('aria-label', `Shader atual: ${meta.label}`);
+
+  const items = RENDER_STYLES.map((style) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitemradio');
+    btn.setAttribute('aria-checked', String(style.id === active));
+    btn.dataset['shader'] = style.id;
+    btn.className = style.id === active ? 'on' : '';
+    btn.innerHTML = `
+      <span class="shader-opt">
+        <strong>${style.label}</strong>
+        <small>${style.description}</small>
+      </span>
+      ${style.id === active ? icon('check', 16) : ''}`;
+    btn.addEventListener('click', () => {
+      setShader(style.id);
+      setShaderMenu(false);
+    });
+    return btn;
+  });
+  shaderMenu.replaceChildren(...items);
+}
+
+function setShader(style: RenderStyle, announce = false): void {
+  if (!viewport) return;
+  viewport.setOptions({ estilo: style });
+  renderShaderPicker();
+  renderToolbar();
+  if (announce) toast(`Shader: ${renderStyleMeta(style).label}`);
+}
+
+function cycleShader(): void {
+  const active = viewport?.options().estilo ?? 'pbr';
+  const index = RENDER_STYLES.findIndex((s) => s.id === active);
+  const next = RENDER_STYLES[(index + 1) % RENDER_STYLES.length] ?? RENDER_STYLES[0]!;
+  setShader(next.id, true);
+}
+
+shaderButton.addEventListener('click', () => setShaderMenu(shaderMenu.hidden !== false));
+shaderMenu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    setShaderMenu(false);
+    shaderButton.focus();
+  }
+});
+
 // ---------- Barra da câmera ----------
-type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'desenho' | 'contorno' | 'pontos' | 'envelopes';
+type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'contorno' | 'pontos' | 'envelopes';
 const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: string; toggle?: boolean; sepAfter?: boolean }[] = [
   { id: 'zoom-mais', icon: 'zoomIn', label: 'Aproximar' },
   { id: 'zoom-menos', icon: 'zoomOut', label: 'Afastar' },
@@ -110,7 +174,6 @@ const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: str
   { id: 'lado', icon: 'side', label: 'Vista de lado (2)' },
   { id: 'iso', icon: 'iso', label: 'Vista isométrica (3)', sepAfter: true },
   { id: 'girar', icon: 'rotate', label: 'Girar o robô (T)', toggle: true },
-  { id: 'desenho', icon: 'shader', label: 'Estilo desenho (sem PBR)', toggle: true },
   { id: 'contorno', icon: 'outline', label: 'Contorno nas quinas', toggle: true },
   { id: 'pontos', icon: 'points', label: 'Pontos de tiro e de impacto', toggle: true },
   { id: 'envelopes', icon: 'box', label: 'Caixas dos encaixes', toggle: true },
@@ -120,7 +183,6 @@ function toolState(id: ToolId): boolean {
   if (!viewport) return false;
   const o = viewport.options();
   if (id === 'girar') return viewport.turntable();
-  if (id === 'desenho') return o.estilo === 'desenho';
   if (id === 'contorno') return o.contorno;
   if (id === 'pontos') return o.pontos;
   if (id === 'envelopes') return o.envelopes;
@@ -134,7 +196,6 @@ function useTool(id: ToolId): void {
   else if (id === 'enquadrar') viewport.reframe();
   else if (id === 'frente' || id === 'lado' || id === 'iso') viewport.setView(id satisfies ViewName);
   else if (id === 'girar') viewport.setTurntable(!viewport.turntable());
-  else if (id === 'desenho') viewport.setOptions({ estilo: toolState('desenho') ? 'pbr' : 'desenho' });
   else viewport.setOptions({ [id]: !toolState(id) });
   renderToolbar();
 }
@@ -189,7 +250,7 @@ function slug(): string {
   const base = studio
     .state()
     .recipe.nome.normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .toLowerCase();
@@ -215,7 +276,9 @@ function setMenu(openMenu: boolean): void {
 }
 menuButton.addEventListener('click', () => setMenu(menu.hidden !== false));
 document.addEventListener('click', (event) => {
-  if (menu.hidden === false && !menu.contains(event.target as Node) && !menuButton.contains(event.target as Node)) setMenu(false);
+  const targetNode = event.target as Node;
+  if (menu.hidden === false && !menu.contains(targetNode) && !menuButton.contains(targetNode)) setMenu(false);
+  if (shaderMenu.hidden === false && !shaderMenu.contains(targetNode) && !shaderButton.contains(targetNode)) setShaderMenu(false);
 });
 menu.addEventListener('keydown', (event) => {
   const items = [...menu.querySelectorAll<HTMLButtonElement>('button')];
@@ -294,6 +357,8 @@ document.addEventListener('keydown', (event) => {
     return;
   } else if (key === 'r') {
     studio.dispatch({ type: 'robo.proximaSeed' });
+  } else if (key === 's') {
+    cycleShader();
   } else if (key === 't') {
     useTool('girar');
   } else if (key === '1' || key === '2' || key === '3') {
@@ -310,11 +375,24 @@ function refresh(): void {
   const robot = currentRobot();
   renderMetrics(robot);
   renderHistory();
+  renderShaderPicker();
   renderToolbar();
   panel.render();
   if (viewport) viewport.setRobot(robot);
   else drawFallback();
 }
+
+// Interface de inspeção para verificação automatizada (câmera, shaders, famílias e telemetria de FX).
+(window as unknown as Record<string, unknown>).__robocraftDebug = {
+  setShader: (style: RenderStyle) => setShader(style),
+  setFamily: (familia: VisualFamily) => studio.dispatch({ type: 'robo.familia', familia }),
+  setPart: (slot: keyof Robot['recipe']['pecas'], modelo: string) => studio.dispatch({ type: 'peca.trocar', slot, modelo }),
+  randomize: () => studio.dispatch({ type: 'robo.proximaSeed' }),
+  setView: (view: ViewName) => viewport?.setView(view),
+  focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
+  reframe: () => viewport?.reframe(),
+  fxStats: () => viewport?.fxStats() ?? null,
+};
 
 studio.subscribe(refresh);
 applyTheme();
