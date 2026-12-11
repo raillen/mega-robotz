@@ -91,24 +91,36 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
       const ia = mesh.indices[t] ?? 0;
       const ib = mesh.indices[t + 1] ?? 0;
       const ic = mesh.indices[t + 2] ?? 0;
-      const normal = normalize([
-        (mesh.normals[ia * 3] ?? 0) / meshScale[0],
-        (mesh.normals[ia * 3 + 1] ?? 0) / meshScale[1],
-        (mesh.normals[ia * 3 + 2] ?? 0) / meshScale[2],
-      ]);
-      if (dot(normal, d) >= 0) continue; // face de costas
+      const vertexNormal = (i: number): Vec3 =>
+        normalize([
+          (mesh.normals[i * 3] ?? 0) / meshScale[0],
+          (mesh.normals[i * 3 + 1] ?? 0) / meshScale[1],
+          (mesh.normals[i * 3 + 2] ?? 0) / meshScale[2],
+        ]);
       const world = (i: number): Vec3 => worldPoint(mesh, i, offset, meshScale);
-      const a = toScreen(world(ia));
-      const b = toScreen(world(ib));
-      const c = toScreen(world(ic));
-      let shade = 1;
-      if (region !== 'emissivo') {
-        const lambert = dot(normal, light);
-        shade = lambert > 0.8 ? gloss : lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
-      }
-      const r = Math.min(255, base[0] * shade);
-      const g = Math.min(255, base[1] * shade);
-      const bl = Math.min(255, base[2] * shade);
+      const wa = world(ia);
+      const wb = world(ib);
+      const wc = world(ic);
+      // Face de costas pela normal geométrica: com normais suaves, a do vértice não decide sozinha.
+      const faceNormal = cross([wb[0] - wa[0], wb[1] - wa[1], wb[2] - wa[2]], [wc[0] - wa[0], wc[1] - wa[1], wc[2] - wa[2]]);
+      if (dot(faceNormal, d) >= 0) continue;
+      const a = toScreen(wa);
+      const b = toScreen(wb);
+      const c = toScreen(wc);
+      const na = vertexNormal(ia);
+      const nb = vertexNormal(ib);
+      const nc = vertexNormal(ic);
+      // Toon por pixel: a normal é interpolada (formas arredondadas ganham degradê em faixas, não facetas).
+      const toon = (w0: number, w1: number, w2: number): number => {
+        if (region === 'emissivo') return 1;
+        const n = normalize([
+          na[0] * w0 + nb[0] * w1 + nc[0] * w2,
+          na[1] * w0 + nb[1] * w1 + nc[1] * w2,
+          na[2] * w0 + nb[2] * w1 + nc[2] * w2,
+        ]);
+        const lambert = dot(n, light);
+        return lambert > 0.8 ? gloss : lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
+      };
       const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
       const x1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
       const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1])));
@@ -127,9 +139,10 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
           const index = y * W + x;
           if (z >= (depth[index] ?? Infinity)) continue;
           depth[index] = z;
-          color[index * 4] = r;
-          color[index * 4 + 1] = g;
-          color[index * 4 + 2] = bl;
+          const shade = toon(w0, w1, w2);
+          color[index * 4] = Math.min(255, base[0] * shade);
+          color[index * 4 + 1] = Math.min(255, base[1] * shade);
+          color[index * 4 + 2] = Math.min(255, base[2] * shade);
           color[index * 4 + 3] = 255;
         }
       }

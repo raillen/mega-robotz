@@ -55,8 +55,13 @@ export interface Robot {
   readonly diagnostics: readonly Diagnostic[];
 }
 
-/** Orçamento do robô inteiro no LOD0: teto da faixa PS1 estilizada do RetroCraft (700 a 1.500). */
-export const ROBOT_TRIANGLE_BUDGET = 1500;
+/**
+ * Orçamento do robô inteiro no LOD0: teto da faixa "N64 / Dreamcast" do RetroCraft (até 5.500),
+ * a faixa de silhueta esculpida. O LOD2 fica na faixa "PS1 Autêntico" (até 2.200).
+ */
+export const ROBOT_TRIANGLE_BUDGET = 5500;
+/** Orçamento do robô no LOD2: teto da faixa "PS1 Autêntico" do RetroCraft. */
+export const ROBOT_TRIANGLE_BUDGET_LOD2 = 2200;
 
 export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity, origem?: string): PartRecipe {
   return {
@@ -125,11 +130,12 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
   const frame = buildFrame(chassis, sockets);
   const framePalette = partPalette(appearance, 'tronco', recipe.pecas.tronco.familia, headFamily);
   const tris = triangleCount(frame) + parts.reduce((sum, p) => sum + p.part.triangleCount, 0);
-  if (tris > ROBOT_TRIANGLE_BUDGET) {
+  const budget = (options.lod ?? 0) === 2 ? ROBOT_TRIANGLE_BUDGET_LOD2 : ROBOT_TRIANGLE_BUDGET;
+  if (tris > budget) {
     diagnostics.push({
       severity: 'aviso',
       code: 'robo_acima_do_orcamento',
-      message: `O robô tem ${tris} triângulos (limite ${ROBOT_TRIANGLE_BUDGET}).`,
+      message: `O robô tem ${tris} triângulos (limite ${budget}).`,
       hint: 'Use LOD ou menos detalhe de raridade.',
       path: 'robo.triangulos',
     });

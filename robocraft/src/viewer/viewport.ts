@@ -77,6 +77,39 @@ function toGeometry(mesh: MeshData): THREE.BufferGeometry {
   return geometry;
 }
 
+/** Largura do contorno em metros (casca invertida). */
+const OUTLINE_WIDTH = 0.007;
+
+/**
+ * Contorno de desenho animado por casca invertida (o "inverted hull" do RetroCraft, ps1Material.ts):
+ * a malha é inflada pela normal e desenhada só por trás. As normais são soldadas por posição para a casca
+ * não abrir nas arestas vivas das peças pequenas, que ainda são caixas chapadas.
+ */
+function outlineGeometry(mesh: MeshData): THREE.BufferGeometry {
+  const count = mesh.positions.length / 3;
+  const key = (i: number): string =>
+    `${Math.round((mesh.positions[i * 3] ?? 0) * 1e4)},${Math.round((mesh.positions[i * 3 + 1] ?? 0) * 1e4)},${Math.round((mesh.positions[i * 3 + 2] ?? 0) * 1e4)}`;
+  const sums = new Map<string, [number, number, number]>();
+  for (let i = 0; i < count; i += 1) {
+    const k = key(i);
+    const acc = sums.get(k) ?? [0, 0, 0];
+    acc[0] += mesh.normals[i * 3] ?? 0;
+    acc[1] += mesh.normals[i * 3 + 1] ?? 0;
+    acc[2] += mesh.normals[i * 3 + 2] ?? 0;
+    sums.set(k, acc);
+  }
+  const inflated = new Float32Array(mesh.positions.length);
+  for (let i = 0; i < count; i += 1) {
+    const n = sums.get(key(i)) ?? [0, 1, 0];
+    const len = Math.hypot(n[0], n[1], n[2]) || 1;
+    for (let c = 0; c < 3; c += 1) inflated[i * 3 + c] = (mesh.positions[i * 3 + c] ?? 0) + ((n[c] ?? 0) / len) * OUTLINE_WIDTH;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(inflated, 3));
+  geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  return geometry;
+}
+
 function disposeGroup(group: THREE.Object3D): void {
   group.traverse((child) => {
     if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
@@ -160,8 +193,8 @@ export function createViewport(container: HTMLElement): Viewport | null {
     const node = new THREE.Mesh(geometry, material(region, hex, finish));
     parent.add(node);
     if (options.contorno && region !== 'emissivo') {
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 38), new THREE.LineBasicMaterial({ color: outlineColor, transparent: true, opacity: 0.55 }));
-      parent.add(edges);
+      const hull = new THREE.Mesh(outlineGeometry(mesh), new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide }));
+      parent.add(hull);
     }
   }
 
