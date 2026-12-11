@@ -19,10 +19,11 @@ export interface PartSketch {
 export function createSketch(lod: Lod = 0): PartSketch {
   return {
     lod,
+    // Formas arredondadas (loft superelíptico vindo do RetroCraft). O emissivo fica chapado: brilho de aresta viva.
     regions: {
-      placa: createMeshBuilder(),
-      junta: createMeshBuilder(),
-      acento: createMeshBuilder(),
+      placa: createMeshBuilder({ round: true, lod }),
+      junta: createMeshBuilder({ round: true, lod }),
+      acento: createMeshBuilder({ round: true, lod, trim: true }),
       emissivo: createMeshBuilder(),
     },
     points: [],

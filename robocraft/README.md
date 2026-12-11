@@ -35,7 +35,11 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
   ![As 9 famílias, da esquerda para a direita na ordem da tabela](docs/familias.png)
 - **Raridade** muda só o detalhe (placas, faixas emissivas, ogivas), nunca a silhueta.
 - **Pontos nomeados** para animação e efeitos: `saida_disparo`, `ponta_lamina`, `ponto_impacto`, `tubo_missil_1…n`, `emissor`, `olho` (e `olho_2` na hidra), `nucleo`, `propulsor_1/2`, `cauda`, `pe`…
-- **LOD0 a LOD2**.
+- **Formas arredondadas** (desde a versão 4 do gerador): caixas, vigas e cilindros grandes viram cascos moldados, com cantos em quarto de círculo, seção de superelipse e normais suaves. Vem do loft do [RetroCraft](https://github.com/raillen/retrocraft) (`src/core/geometry/loft.ts`). Detalhes pequenos e o emissivo continuam chapados, com aresta viva.
+
+  ![Antes e depois: cada par mostra o mesmo robô chapado (LOD2) e arredondado (LOD0)](docs/formas.png)
+- **LOD0 a LOD2**, nas faixas de orçamento do RetroCraft: o LOD0 fica na faixa "N64 / Dreamcast" (até 5.500 triângulos) e o LOD2 volta às caixas chapadas, na faixa "PS1 Autêntico" (até 2.200).
+- **Contorno de desenho animado por casca invertida** no RoboCraft Studio, também vindo do RetroCraft.
 - **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`.
 - **Miniatura PNG isométrica** feita em software, sem navegador.
 - **RoboCraft Studio**, o editor no navegador, com o mesmo desenho do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel **Personalização** com quatro abas:
@@ -55,7 +59,7 @@ Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochi
 
 ```bash
 npm install
-npm test          # 35 testes
+npm test          # 39 testes
 npm run typecheck
 npm run bake      # gera exemplos em out/ (GLB, receita JSON, PNG, LOD)
 npm run dev       # RoboCraft Studio em http://127.0.0.1:3020
@@ -84,7 +88,7 @@ Tiradas das referências (lista de Medarots do Medarot Brave na Medapedia, conve
   "raridade": "rara",
   "modelo": "VSP-03-BD",
   "seed": "48213",
-  "versaoGerador": 3
+  "versaoGerador": 4
 }
 ```
 
@@ -96,7 +100,7 @@ Os números de batalha (dano, peso, alcance, munição) vêm da tabela autoral e
 | --- | --- |
 | `src/model` | Contrato de dados, chassi e envelopes, famílias de arma, tabela de modelos |
 | `src/generators` | Braço, armas, corpo, peça (validação) e robô (montagem e sorteio) |
-| `src/core` | PRNG determinístico e PNG (copiados do VehicleCraft), malhas low-poly |
+| `src/core` | PRNG determinístico e PNG (copiados do VehicleCraft), malhas low-poly e loft superelíptico (adaptado do RetroCraft) |
 | `src/export` | GLB e miniatura |
 | `src/studio` | Estado do editor sem DOM: comandos, desfazer e refazer, travas, abrir e salvar receita |
 | `src/viewer` | RoboCraft Studio (Vite + Three.js, CSS e ícones próprios, sem dependência nova) |
@@ -106,3 +110,5 @@ Os números de batalha (dano, peso, alcance, munição) vêm da tabela autoral e
 ## Origem
 
 O PRNG, o codificador PNG, o `tsconfig`, as regras de determinismo e o desenho da interface (layout, cores, abas, cartões de escolha, histórico por comandos) vêm do [VehicleCraft](https://github.com/raillen/vehiclecraft). As convenções estão em `AGENTS.md`.
+
+Do [RetroCraft](https://github.com/raillen/retrocraft) vêm o loft de anéis superelípticos com quadros por transporte paralelo e normais suaves (`src/core/geometry/loft.ts`), as faixas de orçamento por era (PS1, N64 / Dreamcast) e o contorno por casca invertida. O plano para trazer o resto está no `ROADMAP.md`.
