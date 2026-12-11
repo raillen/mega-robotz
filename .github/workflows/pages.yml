@@ -1,0 +1,60 @@
+# Publica o visualizador do RoboCraft no GitHub Pages.
+# Roda a cada push no main que mexa em robocraft/, ou à mão pela aba Actions.
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "robocraft/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Só uma publicação por vez; a mais nova cancela a anterior.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: robocraft
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: robocraft/package-lock.json
+
+      - run: npm ci
+
+      # Os testes rodam antes; se algum falhar, nada é publicado.
+      - run: npm test
+
+      # O vite.config.ts usa base './', então o site funciona em /mega-robotz/.
+      - run: npm run build
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: robocraft/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
