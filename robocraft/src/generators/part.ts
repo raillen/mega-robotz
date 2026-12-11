@@ -31,20 +31,21 @@ import { createSketch, rarityLevel, type Lod } from './sketch.ts';
 import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
-export const GENERATOR_VERSION = 4;
+export const GENERATOR_VERSION = 5;
 
 /**
- * Orçamento de triângulos por encaixe (LOD0). Subiu na versão 4: as formas arredondadas (loft do RetroCraft)
- * custam de 3 a 10 vezes uma caixa. O LOD2 continua chapado e cabe na faixa PS1.
+ * Alerta de triângulos por encaixe (LOD0). Na versão 5 deixou de ser teto: a forma lisa, de brinquedo moldado,
+ * vem antes da conta. O número só pega peça que explodiu por engano (10 a 20 vezes o normal). O teto de verdade
+ * ficou no LOD2, o que a câmera longe usa.
  */
 export const TRIANGLE_BUDGET: Readonly<Record<SlotId, number>> = {
-  cabeca: 600,
-  tronco: 880,
-  bracoDireito: 1000,
-  bracoEsquerdo: 1000,
-  pernaDireita: 880,
-  pernaEsquerda: 880,
-  acessorio: 480,
+  cabeca: 9000,
+  tronco: 12000,
+  bracoDireito: 14000,
+  bracoEsquerdo: 14000,
+  pernaDireita: 12000,
+  pernaEsquerda: 12000,
+  acessorio: 9000,
 };
 
 export interface PartResult {

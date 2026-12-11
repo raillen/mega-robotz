@@ -57,7 +57,15 @@ const REGION_LABELS: Readonly<Record<MaterialRegion, { nome: string; dica: strin
 
 const MODE_LABELS: Readonly<Record<PaletteMode, string>> = { por_peca: 'Por peça', unica: 'Cor única' };
 const FINISH_LABELS: Readonly<Record<Finish, string>> = { fosco: 'Fosco', acetinado: 'Acetinado', metalico: 'Metálico' };
-const PROPORTION_LABELS: Readonly<Record<ProportionKey, string>> = { altura: 'Altura', ombros: 'Ombros', membros: 'Membros', cabeca: 'Cabeça' };
+const PROPORTION_LABELS: Readonly<Record<ProportionKey, string>> = {
+  altura: 'Altura',
+  pernas: 'Pernas',
+  tronco: 'Tronco',
+  bracos: 'Braços',
+  cabeca: 'Cabeça',
+  ombros: 'Ombros',
+  membros: 'Grossura',
+};
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);

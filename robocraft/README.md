@@ -8,7 +8,7 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 
 ## O que já funciona
 
-- **Chassi** com 7 encaixes, duas armações (larga e esguia) e um envelope por encaixe. O robô tem 1,80 m e 5,8 cabeças de altura.
+- **Chassi** com 7 encaixes, duas armações (larga e esguia) e um envelope por encaixe. O robô padrão tem 1,80 m e 5,8 cabeças de altura, mas a altura é livre (veja Proporções).
 - **Braços com 6 famílias de arma**:
   - **Lâmina**: na mão (cutelo) ou no antebraço (ferrão).
   - **Impacto**: punho gigante, martelo ou broca no lugar da mão.
@@ -33,12 +33,22 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
   A tabela de traços está em `src/model/motifs.ts`. Mudar um traço é mudar uma linha.
 
   ![As 9 famílias, da esquerda para a direita na ordem da tabela](docs/familias.png)
+- **Proporções livres**: sete controles (altura, pernas, tronco, braços, cabeça, ombros e grossura) vão do brinquedo de 3 cabeças ao herói de 8. O corpo é montado a partir do chão, então os pés nunca saem do piso e a cabeça sempre fica em cima do tronco.
+
+  ![O mesmo besouro com seis proporções, do chibi ao herói](docs/proporcoes.png)
+
+- **Locomoção como peça de perna**, como em Medarot: além do bípede há esteira, rodas, propulsor flutuante e quatro patas, em 16 peças novas (8 pares). As duas pernas de um robô sorteado são sempre do mesmo modelo, e no editor qualquer perna encaixa em qualquer robô.
+
+  ![Esteira, rodas, propulsor flutuante e quatro patas](docs/locomocao.png)
+
 - **Raridade** muda só o detalhe (placas, faixas emissivas, ogivas), nunca a silhueta.
 - **Pontos nomeados** para animação e efeitos: `saida_disparo`, `ponta_lamina`, `ponto_impacto`, `tubo_missil_1…n`, `emissor`, `olho` (e `olho_2` na hidra), `nucleo`, `propulsor_1/2`, `cauda`, `pe`…
-- **Formas arredondadas** (desde a versão 4 do gerador): caixas, vigas e cilindros grandes viram cascos moldados, com cantos em quarto de círculo, seção de superelipse e normais suaves. Vem do loft do [RetroCraft](https://github.com/raillen/retrocraft) (`src/core/geometry/loft.ts`). Detalhes pequenos e o emissivo continuam chapados, com aresta viva.
+- **Formas arredondadas** (desde a versão 4 do gerador): caixas, vigas e cilindros grandes viram cascos moldados, com cantos em quarto de círculo, seção de superelipse e normais suaves. Vem do loft do [RetroCraft](https://github.com/raillen/retrocraft) (`src/core/geometry/loft.ts`). Desde a versão 5 só o detalhe mínimo (abaixo de 1,5 cm) fica chapado, e o robô ganha juntas em bola, ombros em cúpula, punhos e botas grandes, no estilo Medarot R.
 
-  ![Antes e depois: cada par mostra o mesmo robô chapado (LOD2) e arredondado (LOD0)](docs/formas.png)
-- **LOD0 a LOD2**, nas faixas de orçamento do RetroCraft: o LOD0 fica na faixa "N64 / Dreamcast" (até 5.500 triângulos) e o LOD2 volta às caixas chapadas, na faixa "PS1 Autêntico" (até 2.200).
+  ![Antes e depois da versão 5: os mesmos cinco robôs](docs/medarot-antes-depois.png)
+
+  ![Antes e depois: cada par mostra o mesmo robô no LOD2 (leve) e no LOD0 (completo)](docs/formas.png)
+- **LOD0 a LOD2**: desde a versão 5 o LOD0 não tem teto de triângulos (16 mil a 28 mil por robô), o LOD1 fica perto de 7 mil e o LOD2 continua leve, até 2.800, com chanfros baratos no lugar das cúpulas.
 - **Contorno de desenho animado por casca invertida** no RoboCraft Studio, também vindo do RetroCraft.
 - **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`.
 - **Miniatura PNG isométrica** feita em software, sem navegador.
@@ -46,7 +56,7 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
   - **Modelos**: um robô de fábrica por família e a seed.
   - **Peças**: cada encaixe escolhido por cartão com miniatura, raridade por peça, travar (o Aleatório não troca) e sortear só aquele encaixe. As pernas andam em par.
   - **Cores**: cor por peça ou cor única, pintura do robô inteiro ou de um encaixe só (placa, acento, junta e brilho), 9 paletas de fábrica, 7 paletas prontas, acabamento fosco, acetinado ou metálico, e cores aleatórias.
-  - **Corpo**: armação, proporções (altura, ombros, membros, cabeça) e raridade do robô inteiro.
+  - **Corpo**: armação, proporções (altura, pernas, tronco, braços, cabeça, ombros e grossura) e raridade do robô inteiro.
   - Desfazer e refazer, tema claro e escuro, vistas de frente, de lado e isométrica, robô girando, contorno nas quinas, LOD, e Arquivo para baixar GLB, PNG e receita ou abrir uma receita.
 - **Aparência na receita** (`aparencia`): cores, acabamento e proporções viajam com o robô, entram no hash e saem no GLB (um material por cor, escala por encaixe). A peça em si não muda, então o hash da peça e o drop continuam os mesmos.
 
@@ -111,4 +121,4 @@ Os números de batalha (dano, peso, alcance, munição) vêm da tabela autoral e
 
 O PRNG, o codificador PNG, o `tsconfig`, as regras de determinismo e o desenho da interface (layout, cores, abas, cartões de escolha, histórico por comandos) vêm do [VehicleCraft](https://github.com/raillen/vehiclecraft). As convenções estão em `AGENTS.md`.
 
-Do [RetroCraft](https://github.com/raillen/retrocraft) vêm o loft de anéis superelípticos com quadros por transporte paralelo e normais suaves (`src/core/geometry/loft.ts`), as faixas de orçamento por era (PS1, N64 / Dreamcast) e o contorno por casca invertida. O plano para trazer o resto está no `ROADMAP.md`.
+Do [RetroCraft](https://github.com/raillen/retrocraft) vêm o loft de anéis superelípticos com quadros por transporte paralelo e normais suaves (`src/core/geometry/loft.ts`), a faixa de orçamento "PS1" do LOD2 e o contorno por casca invertida. O plano para trazer o resto está no `ROADMAP.md`.

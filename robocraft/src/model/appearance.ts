@@ -17,19 +17,29 @@ export type PaletteMode = (typeof PALETTE_MODES)[number];
 export const FINISHES = ['fosco', 'acetinado', 'metalico'] as const;
 export type Finish = (typeof FINISHES)[number];
 
-export const PROPORTION_KEYS = ['altura', 'ombros', 'membros', 'cabeca'] as const;
+export const PROPORTION_KEYS = ['altura', 'pernas', 'tronco', 'bracos', 'cabeca', 'ombros', 'membros'] as const;
 export type ProportionKey = (typeof PROPORTION_KEYS)[number];
 export type Proportions = Readonly<Record<ProportionKey, number>>;
 
-/** Faixa de cada proporção. Fora dela, o robô deixa de ler como "o mesmo robô" e as peças se atravessam. */
+/**
+ * Faixa de cada proporção. A altura é livre de verdade: com pernas curtas e cabeça grande o robô vira
+ * um brinquedo de 3 cabeças; com pernas e tronco longos passa de 8. O corpo é empilhado do chão para cima,
+ * então nada flutua nem afunda, qualquer que seja a combinação.
+ *   altura  estica o corpo inteiro (pernas, tronco e braços), menos a cabeça
+ *   pernas  comprimento das pernas      tronco  comprimento do tronco      bracos  comprimento dos braços
+ *   cabeca  tamanho da cabeça           ombros  largura dos ombros         membros grossura de braços e pernas
+ */
 export const PROPORTION_RANGE: Readonly<Record<ProportionKey, readonly [number, number]>> = {
-  altura: [0.85, 1.15],
-  ombros: [0.85, 1.2],
-  membros: [0.8, 1.3],
-  cabeca: [0.85, 1.25],
+  altura: [0.6, 1.6],
+  pernas: [0.35, 1.6],
+  tronco: [0.6, 1.5],
+  bracos: [0.5, 1.6],
+  cabeca: [0.6, 2.2],
+  ombros: [0.75, 1.6],
+  membros: [0.6, 1.8],
 };
 
-export const DEFAULT_PROPORTIONS: Proportions = { altura: 1, ombros: 1, membros: 1, cabeca: 1 };
+export const DEFAULT_PROPORTIONS: Proportions = { altura: 1, pernas: 1, tronco: 1, bracos: 1, cabeca: 1, ombros: 1, membros: 1 };
 
 export interface Appearance {
   readonly modoCores: PaletteMode;
@@ -40,6 +50,9 @@ export interface Appearance {
   readonly acabamento: Finish;
   readonly proporcoes: Proportions;
 }
+
+/** Aparência como vem numa receita: tudo opcional, e uma receita antiga com só parte das proporções continua valendo. */
+export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes'>> & { readonly proporcoes?: Readonly<Partial<Proportions>> };
 
 export const DEFAULT_APPEARANCE: Appearance = {
   modoCores: 'por_peca',
@@ -83,7 +96,7 @@ function cleanPalette(input: unknown): Partial<Palette> {
 }
 
 /** Completa uma aparência parcial (vinda de JSON ou de receita antiga) com os valores padrão, já limpos. */
-export function resolveAppearance(input?: Partial<Appearance> | null): Appearance {
+export function resolveAppearance(input?: AppearanceInput | null): Appearance {
   if (!input) return DEFAULT_APPEARANCE;
   const modoCores = (PALETTE_MODES as readonly string[]).includes(input.modoCores ?? '') ? (input.modoCores as PaletteMode) : DEFAULT_APPEARANCE.modoCores;
   const acabamento = (FINISHES as readonly string[]).includes(input.acabamento ?? '') ? (input.acabamento as Finish) : DEFAULT_APPEARANCE.acabamento;
@@ -111,22 +124,61 @@ export function partScale(slot: SlotId, p: Proportions): Vec3 {
   const h = p.altura;
   switch (slot) {
     case 'cabeca':
-      return [p.cabeca, p.cabeca * h, p.cabeca];
+      return [p.cabeca, p.cabeca, p.cabeca];
     case 'tronco':
+      return [p.ombros, p.tronco * h, 1];
     case 'acessorio':
       return [p.ombros, h, 1];
     case 'bracoDireito':
     case 'bracoEsquerdo':
+      return [p.membros, p.bracos * h, p.membros];
     case 'pernaDireita':
     case 'pernaEsquerda':
-      return [p.membros, h, p.membros];
+      return [p.membros, p.pernas * h, p.membros];
   }
 }
 
-/** Posição do encaixe depois das proporções: a altura sobe tudo, os ombros afastam os braços. */
+// Medidas da armação de referência (armação larga, tudo em 100%), usadas para empilhar o corpo.
+const HIP_Y = 0.95;
+const TORSO_BASE_ABOVE_HIP = 0.03;
+
+/**
+ * Posição do encaixe depois das proporções. O corpo é empilhado do chão para cima: as pernas tocam
+ * o chão, o tronco nasce no quadril e braços, cabeça e costas sobem com o tronco. Os ombros se afastam
+ * com a largura pedida e, se a cabeça crescer, o bastante para a cabeça caber entre eles.
+ */
 export function scaledSocket(slot: SlotId, socket: Vec3, p: Proportions): Vec3 {
-  const x = slot === 'bracoDireito' || slot === 'bracoEsquerdo' ? socket[0] * p.ombros : socket[0];
-  return [x, socket[1] * p.altura, socket[2]];
+  const h = p.altura;
+  const hip = HIP_Y * p.pernas * h;
+  const torsoBase = hip + TORSO_BASE_ABOVE_HIP * h;
+  const torsoScale = p.tronco * h;
+  const reference = HIP_Y + TORSO_BASE_ABOVE_HIP;
+  switch (slot) {
+    case 'pernaDireita':
+    case 'pernaEsquerda':
+      return [socket[0], hip, socket[2]];
+    case 'tronco':
+      return [socket[0], torsoBase, socket[2]];
+    case 'bracoDireito':
+    case 'bracoEsquerdo': {
+      const side = Math.sign(socket[0]);
+      const width = Math.abs(socket[0]) * p.ombros;
+      // A cabeça tem meia largura de 0,16 m e a ombreira avança 0,1 m para dentro: os dois não se cruzam.
+      const minWidth = Math.abs(socket[0]) + 0.16 * Math.max(0, p.cabeca - 1);
+      return [side * Math.max(width, minWidth), torsoBase + (socket[1] - reference) * torsoScale, socket[2]];
+    }
+    case 'cabeca':
+    case 'acessorio':
+      return [socket[0], torsoBase + (socket[1] - reference) * torsoScale, socket[2]];
+  }
+}
+
+/** Altura total do robô (do chão ao topo do crânio, sem coroa) e quantas cabeças cabem nela. */
+export function robotStature(p: Proportions, sockets: Readonly<Record<SlotId, Vec3>>, headHeight: number): { readonly height: number; readonly heads: number } {
+  const neck = scaledSocket('cabeca', sockets.cabeca, p)[1];
+  const head = headHeight * p.cabeca;
+  const height = neck + head;
+  return { height, heads: height / head };
 }
 
 /** Brilho e metalicidade de cada acabamento, por região (a junta é sempre um pouco metálica). */

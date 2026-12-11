@@ -53,7 +53,7 @@ test('LOD1 e LOD2 têm cada vez menos triângulos e mantêm os pontos obrigatór
   assert.deepEqual(ids(l2), ids(l0));
 });
 
-test('pior caso (peça mais pesada de cada encaixe, lendária) cabe no orçamento do robô (faixa N64 / Dreamcast do RetroCraft)', () => {
+test('pior caso (peça mais pesada de cada encaixe, lendária) não dispara o alerta de triângulos do robô', () => {
   const pecas = {} as Record<SlotId, PartRecipe>;
   for (const slot of SLOT_IDS) {
     let best: PartRecipe | undefined;
@@ -71,7 +71,7 @@ test('pior caso (peça mais pesada de cada encaixe, lendária) cabe no orçament
   }
   const robot = buildRobot({ nome: 'Pior caso', chassi: 'larga', pecas });
   assert.ok(robot.triangleCount <= ROBOT_TRIANGLE_BUDGET, `${robot.triangleCount} triângulos`);
-  assert.equal(PART_MODELS.length, 89);
+  assert.equal(PART_MODELS.length, 105);
 });
 
 test('miniatura isométrica: PNG válido, com robô no meio e fundo transparente nos cantos', () => {

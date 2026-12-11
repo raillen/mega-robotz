@@ -93,7 +93,7 @@ export function slotEnvelopeWorld(slot: SlotId, chassis: ChassisSpec): Bounds {
 }
 
 /**
- * Altura da cabeça (do pescoço ao topo do crânio), usada na regra de proporção: 5,5 a 6 cabeças, mais alto que chibi.
+ * Altura da cabeça (do pescoço ao topo do crânio), usada na regra de proporção: o robô padrão tem 5,5 a 6 cabeças; com as proporções livres vai de 3 a 8.
  * Chifre, orelhas e crista ficam acima dessa linha e não entram na conta, como nos heróis de tokusatsu.
  */
 export const HEAD_HEIGHT = 0.31;
