@@ -247,8 +247,10 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
   const level = rarityLevel(options.rarity);
   const bulk = softBulk(familyBulk(model.familia, model.peso));
 
-  pushBox(sketch.regions.junta, [0, 0.05, 0], [0.2, 0.1, 0.14]);
-  pushBox(sketch.regions.junta, [0, 0.16, -0.01], [0.12, 0.12, 0.1]);
+  // Quadril blindado (cor da placa): fecha o vão escuro entre o peito e as coxas, como a "saia" dos heróis.
+  pushFrustum(sketch.regions.placa, { center: [0, 0.05, 0.005], length: 0.1, bottom: [0.2 * Math.min(1.1, bulk), 0.15], top: [0.24 * Math.min(1.1, bulk), 0.17] });
+  // Abdômen: o Tinpet aparecendo entre o quadril e o peito.
+  pushBox(sketch.regions.junta, [0, 0.15, -0.01], [0.13, 0.11, 0.11]);
 
   const chestBottom = 0.2;
   const chestTop = 0.47;
@@ -265,7 +267,8 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     const t = (y - chestBottom) / (chestTop - chestBottom);
     return (chestD * (0.85 + 0.15 * t)) / 2;
   };
-  pushFrustum(sketch.regions.placa, { center: [0, 0.14, 0.01], length: 0.08, bottom: [0.14, 0.12], top: [0.16, 0.13] });
+  // Placa da virilha na segunda cor: quebra o branco e marca o centro do corpo.
+  pushFrustum(sketch.regions.acento, { center: [0, 0.055, 0.085], length: 0.08, bottom: [0.05, 0.012], top: [0.09, 0.012] });
   pushFrustum(sketch.regions.acento, {
     center: [0, chestTop + 0.015, -0.005],
     length: 0.03,
@@ -323,10 +326,10 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
 
   pushCylinder(sketch.regions.junta, { center: [axisX, -0.03, 0], length: 0.09, radiusBottom: 0.04, radiusTop: 0.04, sides: sides(sketch, 6), axis: 'x' });
 
-  const thighW = 0.1 * bulk * rng.nextRange(0.95, 1.05);
+  const thighW = 0.122 * bulk * rng.nextRange(0.95, 1.05);
   pushFrustum(sketch.regions.placa, {
-    center: [axisX, -0.25, 0],
-    length: 0.34,
+    center: [axisX, -0.24, 0],
+    length: 0.36,
     bottom: [thighW * 0.8, thighW * 0.85],
     top: [thighW, thighW * 1.05],
   });
@@ -343,7 +346,7 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
 
   const shinTop = -0.49;
   const shinBottom = -0.86;
-  const shinW = (slim ? 0.08 : 0.11) * bulk;
+  const shinW = (slim ? 0.098 : 0.125) * bulk;
   pushFrustum(sketch.regions.placa, {
     center: [axisX, (shinTop + shinBottom) / 2, slim ? -0.005 : 0.005],
     length: shinTop - shinBottom,
@@ -360,9 +363,9 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
     pushBox(sketch.regions.emissivo, [axisX, -0.3, thighW * 0.52 + 0.003], [0.012, 0.12, 0.006]);
   }
 
-  pushBox(sketch.regions.junta, [axisX, -0.88, 0.01], [0.06, 0.04, 0.07]);
-  const footLength = slim ? 0.22 : 0.26;
-  const footW = Math.min(0.13, (slim ? 0.08 : 0.11) * bulk);
+  pushBox(sketch.regions.junta, [axisX, -0.88, 0.01], [0.07, 0.04, 0.08]);
+  const footLength = slim ? 0.25 : 0.29;
+  const footW = Math.min(0.14, (slim ? 0.1 : 0.125) * bulk);
   pushFrustum(sketch.regions.placa, {
     center: [axisX, -0.925, 0.04],
     length: 0.05,

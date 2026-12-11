@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { encodePngRgba } from '../core/encoding/png.ts';
-import { exportPartGlb, exportRobotGlb, DEFAULT_PALETTE } from '../export/glb.ts';
+import { exportPartGlb, exportRobotGlb } from '../export/glb.ts';
 import { partThumbnailPng, robotThumbnailPng, robotThumbnailRgba } from '../export/thumbnail.ts';
 import { generatePart } from '../generators/part.ts';
 import { buildRobot, recipeFromModel, rollRobot, type RobotRecipe } from '../generators/robot.ts';
@@ -29,7 +29,7 @@ function fixed(nome: string, chassi: 'larga' | 'esguia', ids: Record<SlotId, str
 
 // Um robô de vitrine por motivo (família), com a arma de assinatura no braço direito, e três selvagens.
 const SHOWCASE_RARITY: readonly Rarity[] = ['comum', 'avancada', 'rara', 'epica', 'lendaria'];
-const showcase: { recipe: RobotRecipe; accent: string }[] = VISUAL_FAMILIES.map((familia, i) => {
+const showcase: { recipe: RobotRecipe }[] = VISUAL_FAMILIES.map((familia, i) => {
   const pick = (slot: SlotId, index = 0): string => {
     const options = modelsFor(slot).filter((m) => m.familia === familia);
     const model = options[index % options.length];
@@ -47,11 +47,11 @@ const showcase: { recipe: RobotRecipe; accent: string }[] = VISUAL_FAMILIES.map(
     acessorio: pick('acessorio'),
   };
   const rarity = SHOWCASE_RARITY[i % SHOWCASE_RARITY.length] ?? 'rara';
-  return { recipe: fixed(m.nome, m.esguio ? 'esguia' : 'larga', ids, rarity, `${baseSeed}-${familia}`), accent: m.acento };
+  return { recipe: fixed(m.nome, m.esguio ? 'esguia' : 'larga', ids, rarity, `${baseSeed}-${familia}`) };
 });
 for (let i = 1; i <= 3; i += 1) {
   const recipe = rollRobot(`${baseSeed}-selvagem-${i}`, i % 2 === 0 ? 'esguia' : 'larga', `Selvagem ${i}`);
-  showcase.push({ recipe, accent: MOTIFS[recipe.pecas.cabeca.familia].acento });
+  showcase.push({ recipe });
 }
 
 mkdirSync(join(OUT, 'robos'), { recursive: true });
@@ -61,18 +61,17 @@ const SHEET_CELL = 256;
 const sheet = new Uint8ClampedArray(SHEET_CELL * showcase.length * SHEET_CELL * 4);
 const background: [number, number, number, number] = [30, 33, 38, 255];
 
-showcase.forEach(({ recipe, accent }, index) => {
-  const palette = { ...DEFAULT_PALETTE, acento: accent };
+showcase.forEach(({ recipe }, index) => {
   const slug = recipe.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-');
   const robot = buildRobot(recipe);
   for (const d of robot.diagnostics) console.warn(`[${d.severity}] ${d.path}: ${d.message} ${d.hint}`);
-  writeFileSync(join(OUT, 'robos', `${slug}.glb`), exportRobotGlb(robot, palette));
+  writeFileSync(join(OUT, 'robos', `${slug}.glb`), exportRobotGlb(robot));
   writeFileSync(join(OUT, 'robos', `${slug}.json`), JSON.stringify(recipe, null, 2));
-  writeFileSync(join(OUT, 'robos', `${slug}.png`), robotThumbnailPng(robot, { palette, size: 384 }));
+  writeFileSync(join(OUT, 'robos', `${slug}.png`), robotThumbnailPng(robot, { size: 384 }));
   for (const lod of [1, 2] as const) {
-    writeFileSync(join(OUT, 'robos', `${slug}.lod${lod}.glb`), exportRobotGlb(buildRobot(recipe, { lod }), palette));
+    writeFileSync(join(OUT, 'robos', `${slug}.lod${lod}.glb`), exportRobotGlb(buildRobot(recipe, { lod })));
   }
-  const cell = robotThumbnailRgba(robot, { palette, size: SHEET_CELL, background });
+  const cell = robotThumbnailRgba(robot, { size: SHEET_CELL, background });
   for (let y = 0; y < SHEET_CELL; y += 1) {
     sheet.set(cell.subarray(y * SHEET_CELL * 4, (y + 1) * SHEET_CELL * 4), (y * SHEET_CELL * showcase.length + index * SHEET_CELL) * 4);
   }

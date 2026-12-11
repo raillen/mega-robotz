@@ -61,10 +61,11 @@ const ENVELOPES_LEFT: Record<SlotId, Bounds> = {
   cabeca: { min: [-0.16, 0, -0.18], max: [0.16, 0.44, 0.22] },
   tronco: { min: [-0.18, 0, -0.14], max: [0.18, 0.5, 0.15] },
   // Acima do ombro sobra espaço para ombreira pesada e espinhos: em X o braço já está longe da cabeça.
-  bracoDireito: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.2] },
-  bracoEsquerdo: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.2] },
-  pernaDireita: { min: [-0.07, -0.95, -0.13], max: [0.08, 0.02, 0.2] },
-  pernaEsquerda: { min: [-0.07, -0.95, -0.13], max: [0.08, 0.02, 0.2] },
+  bracoDireito: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.22] },
+  bracoEsquerdo: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.22] },
+  // Coxa e canela mais grossas (versão 3 do gerador): a perna vai até 0,09 para fora, ainda longe do braço.
+  pernaDireita: { min: [-0.085, -0.95, -0.13], max: [0.09, 0.02, 0.2] },
+  pernaEsquerda: { min: [-0.085, -0.95, -0.13], max: [0.09, 0.02, 0.2] },
   // As costas ficam atrás de tudo (z < -0,16 no robô), então podem descer e ir para trás: cauda, capa, asas.
   acessorio: { min: [-0.3, -0.9, -0.48], max: [0.3, 0.18, 0] },
 };

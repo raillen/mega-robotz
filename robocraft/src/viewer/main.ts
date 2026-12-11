@@ -1,34 +1,17 @@
-// Visualizador: monta o robô com o gerador headless e só desenha. Nenhuma regra de forma mora aqui.
+// RoboCraft Studio: liga o estado do estúdio (headless) à cena e ao painel.
+// Layout do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel de personalização à direita.
 
-import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-
-import { ARCHETYPE_ACCENTS, DEFAULT_PALETTE, exportRobotGlb, type Palette } from '../export/glb.ts';
-import { buildRobot, recipeFromModel, rollRobot, type Robot, type RobotRecipe } from '../generators/robot.ts';
-import { generateNextDeterministicSeed } from '../core/random/prng.ts';
-import { findModel, modelsFor } from '../model/catalog.ts';
-import { CHASSIS, slotEnvelope } from '../model/chassis.ts';
-import { CHASSIS_IDS, MATERIAL_REGIONS, RARITIES, SLOT_IDS, type ChassisId, type MeshData, type Rarity, type SlotId } from '../model/contract.ts';
-import { WEAPON_SPECS } from '../model/weapons.ts';
+import { exportRobotGlb } from '../export/glb.ts';
+import { robotThumbnailRgba } from '../export/thumbnail.ts';
+import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
+import { serializeRecipe, parseRecipe } from '../studio/recipe-io.ts';
+import { createStudio } from '../studio/studio.ts';
+import { icon } from './icons.ts';
+import { createPanel } from './panel.ts';
+import { createViewport, type Theme, type ViewName } from './viewport.ts';
 
-const SLOT_LABELS: Record<SlotId, string> = {
-  cabeca: 'Cabeça',
-  tronco: 'Tronco',
-  bracoDireito: 'Braço direito',
-  bracoEsquerdo: 'Braço esquerdo',
-  pernaDireita: 'Perna direita',
-  pernaEsquerda: 'Perna esquerda',
-  acessorio: 'Acessório',
-};
-
-const RARITY_LABELS: Record<Rarity, string> = {
-  comum: 'Comum',
-  avancada: 'Avançada',
-  rara: 'Rara',
-  epica: 'Épica',
-  lendaria: 'Lendária',
-};
+const VERSION = '0.2.0';
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -36,184 +19,160 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
+function fill(id: string, html: string): void {
+  el(id).innerHTML = html;
+}
+
+// ---------- Avisos rápidos (toast) ----------
+let toastTimer = 0;
+function toast(message: string): void {
+  const box = el('toast');
+  box.textContent = message;
+  box.classList.add('show');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => box.classList.remove('show'), 2600);
+}
+
 // ---------- Estado ----------
-let recipe: RobotRecipe = rollRobot('48213');
-let robot: Robot = buildRobot(recipe);
-let accent: string = DEFAULT_PALETTE.acento;
+const studio = createStudio('48213');
 let lod: Lod = 0;
 
+// ---------- Tema ----------
+const THEME_KEY = 'robocraft.tema';
+const savedTheme = localStorage.getItem(THEME_KEY);
+let theme: Theme = savedTheme === 'claro' || savedTheme === 'escuro' ? savedTheme : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'escuro' : 'claro';
+
 // ---------- Cena ----------
-const container = el<HTMLElement>('cena');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-container.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-scene.background = new THREE.Color('#1e2126');
-const frustum = 1.4;
-const camera = new THREE.OrthographicCamera(-frustum, frustum, frustum, -frustum, 0.01, 50);
-// Câmera isométrica: frente-direita, de cima (mesma da miniatura).
-camera.position.set(4, 3.9, 4);
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 0.9, 0);
-controls.update();
-
-scene.add(new THREE.HemisphereLight('#ffffff', '#3a3f48', 1.4));
-const sun = new THREE.DirectionalLight('#ffffff', 2.2);
-sun.position.set(2, 5, 3);
-scene.add(sun);
-const grid = new THREE.GridHelper(4, 4, '#4a505a', '#33373e');
-scene.add(grid);
-
-const robotGroup = new THREE.Group();
-scene.add(robotGroup);
-
-const toonRamp = (() => {
-  const data = new Uint8Array([90, 170, 255]);
-  const texture = new THREE.DataTexture(data, 3, 1, THREE.RedFormat);
-  texture.minFilter = THREE.NearestFilter;
-  texture.magFilter = THREE.NearestFilter;
-  texture.needsUpdate = true;
-  return texture;
-})();
-
-function palette(): Palette {
-  return { ...DEFAULT_PALETTE, acento: accent };
+const viewport = createViewport(el('cena'));
+if (!viewport) {
+  el('cena').classList.add('sem-webgl');
+  el('cena').innerHTML = `<div class="fallback"><img id="fallback-img" alt="Miniatura do robô" width="360" height="360" /><p>Este navegador não abriu o WebGL. Você ainda pode personalizar o robô: a imagem acompanha as mudanças.</p></div>`;
 }
 
-function material(region: (typeof MATERIAL_REGIONS)[number]): THREE.Material {
-  const color = new THREE.Color(palette()[region]);
-  if (region === 'emissivo') return new THREE.MeshBasicMaterial({ color });
-  return new THREE.MeshToonMaterial({ color, gradientMap: toonRamp });
+function rgbaToCanvas(rgba: Uint8ClampedArray, size: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  canvas.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(rgba), size, size), 0, 0);
+  return canvas;
 }
 
-function toGeometry(mesh: MeshData): THREE.BufferGeometry {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(mesh.normals, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(mesh.uvs, 2));
-  geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
-  return geometry;
+function drawFallback(): void {
+  const img = document.getElementById('fallback-img') as HTMLImageElement | null;
+  if (img) img.src = rgbaToCanvas(robotThumbnailRgba(studio.robot(), { size: 360 }), 360).toDataURL('image/png');
 }
 
-function disposeGroup(group: THREE.Object3D): void {
-  group.traverse((child) => {
-    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
-      child.geometry.dispose();
-      const mat = child.material as THREE.Material | THREE.Material[];
-      for (const m of Array.isArray(mat) ? mat : [mat]) m.dispose();
-    }
-  });
-  group.clear();
+function currentRobot(): Robot {
+  return lod === 0 ? studio.robot() : buildRobot(studio.state().recipe, { lod });
 }
 
-function drawRobot(): void {
-  disposeGroup(robotGroup);
-  const addMesh = (mesh: MeshData, region: (typeof MATERIAL_REGIONS)[number], parent: THREE.Object3D): void => {
-    parent.add(new THREE.Mesh(toGeometry(mesh), material(region)));
-  };
-  const frameGroup = new THREE.Group();
-  addMesh(robot.frame, 'junta', frameGroup);
-  robotGroup.add(frameGroup);
+// ---------- Cartões do topo ----------
+fill('marca-ajuda', icon('help', 16));
+fill('marca-icone', icon('robot', 18));
+fill('btn-desfazer', icon('undo', 18));
+fill('btn-refazer', icon('redo', 18));
+el('versao').textContent = `ALPHA ${VERSION}`;
 
-  const showPoints = el<HTMLInputElement>('pontos').checked;
-  const showEnvelopes = el<HTMLInputElement>('envelopes').checked;
-  for (const placed of robot.parts) {
-    const group = new THREE.Group();
-    group.position.set(...placed.socket);
-    group.name = `encaixe:${placed.slot}`;
-    for (const region of MATERIAL_REGIONS) {
-      const mesh = placed.part.regions[region];
-      if (mesh) addMesh(mesh, region, group);
+function renderMetrics(robot: Robot): void {
+  const pct = Math.min(100, Math.round((robot.triangleCount / ROBOT_TRIANGLE_BUDGET) * 100));
+  const errors = robot.diagnostics.filter((d) => d.severity === 'erro').length;
+  const warnings = robot.diagnostics.length - errors;
+  const status = errors ? `${errors} erro(s)` : warnings ? `${warnings} aviso(s)` : 'tudo certo';
+  el('metricas').innerHTML = `
+    <div class="metric"><span class="metric-label">${icon('triangle', 14)} Triângulos</span><strong class="mono">${robot.triangleCount} / ${ROBOT_TRIANGLE_BUDGET}</strong></div>
+    <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="${ROBOT_TRIANGLE_BUDGET}" aria-valuenow="${robot.triangleCount}" aria-label="Triângulos usados"><span style="width:${pct}%"></span></div>
+    <div class="metric"><span class="metric-label">${icon('hash', 14)} Hash</span><strong class="mono">${robot.hash}</strong></div>
+    <div class="metric"><span class="metric-label">${icon('check', 14)} Checagens</span><strong class="${errors ? 'bad' : warnings ? 'warn' : 'good'}">${status}</strong></div>`;
+  el('metricas').title = robot.diagnostics.map((d) => `${d.message} ${d.hint}`).join('\n');
+}
+
+function renderHistory(): void {
+  el<HTMLButtonElement>('btn-desfazer').disabled = !studio.canUndo();
+  el<HTMLButtonElement>('btn-refazer').disabled = !studio.canRedo();
+}
+
+function applyTheme(): void {
+  document.documentElement.dataset['tema'] = theme;
+  const label = theme === 'escuro' ? 'Usar tema claro' : 'Usar tema escuro';
+  fill('btn-tema', icon(theme === 'escuro' ? 'sun' : 'moon', 18));
+  el('btn-tema').setAttribute('aria-label', label);
+  el('btn-tema').title = label;
+  viewport?.setTheme(theme);
+}
+
+// ---------- Barra da câmera ----------
+type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'contorno' | 'pontos' | 'envelopes';
+const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: string; toggle?: boolean; sepAfter?: boolean }[] = [
+  { id: 'zoom-mais', icon: 'zoomIn', label: 'Aproximar' },
+  { id: 'zoom-menos', icon: 'zoomOut', label: 'Afastar' },
+  { id: 'enquadrar', icon: 'frame', label: 'Enquadrar o robô', sepAfter: true },
+  { id: 'frente', icon: 'front', label: 'Vista de frente (1)' },
+  { id: 'lado', icon: 'side', label: 'Vista de lado (2)' },
+  { id: 'iso', icon: 'iso', label: 'Vista isométrica (3)', sepAfter: true },
+  { id: 'girar', icon: 'rotate', label: 'Girar o robô (T)', toggle: true },
+  { id: 'contorno', icon: 'outline', label: 'Contorno nas quinas', toggle: true },
+  { id: 'pontos', icon: 'points', label: 'Pontos de tiro e de impacto', toggle: true },
+  { id: 'envelopes', icon: 'box', label: 'Caixas dos encaixes', toggle: true },
+];
+
+function toolState(id: ToolId): boolean {
+  if (!viewport) return false;
+  const o = viewport.options();
+  if (id === 'girar') return viewport.turntable();
+  if (id === 'contorno') return o.contorno;
+  if (id === 'pontos') return o.pontos;
+  if (id === 'envelopes') return o.envelopes;
+  return false;
+}
+
+function useTool(id: ToolId): void {
+  if (!viewport) return;
+  if (id === 'zoom-mais') viewport.zoom(1.2);
+  else if (id === 'zoom-menos') viewport.zoom(1 / 1.2);
+  else if (id === 'enquadrar') viewport.reframe();
+  else if (id === 'frente' || id === 'lado' || id === 'iso') viewport.setView(id satisfies ViewName);
+  else if (id === 'girar') viewport.setTurntable(!viewport.turntable());
+  else viewport.setOptions({ [id]: !toolState(id) });
+  renderToolbar();
+}
+
+function renderToolbar(): void {
+  const bar = el('barra-camera');
+  const nodes: Node[] = [];
+  for (const tool of TOOLS) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-btn';
+    button.innerHTML = icon(tool.icon, 18);
+    button.title = tool.label;
+    button.setAttribute('aria-label', tool.label);
+    if (tool.toggle) {
+      const on = toolState(tool.id);
+      button.setAttribute('aria-pressed', String(on));
+      button.classList.toggle('on', on);
     }
-    if (showPoints) {
-      for (const point of placed.part.points) {
-        const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.012), new THREE.MeshBasicMaterial({ color: '#ff4fd8' }));
-        marker.position.set(...point.position);
-        group.add(marker);
-        const arrow = new THREE.ArrowHelper(new THREE.Vector3(...point.direction), new THREE.Vector3(...point.position), 0.06, '#ff4fd8', 0.02, 0.012);
-        group.add(arrow);
-      }
-    }
-    if (showEnvelopes) {
-      const env = slotEnvelope(placed.slot, robot.chassis);
-      const size = new THREE.Vector3(env.max[0] - env.min[0], env.max[1] - env.min[1], env.max[2] - env.min[2]);
-      const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z)), new THREE.LineBasicMaterial({ color: '#2fd6ff' }));
-      box.position.set((env.min[0] + env.max[0]) / 2, (env.min[1] + env.max[1]) / 2, (env.min[2] + env.max[2]) / 2);
-      group.add(box);
-    }
-    robotGroup.add(group);
+    button.addEventListener('click', () => useTool(tool.id));
+    nodes.push(button);
+    if (tool.sepAfter) nodes.push(Object.assign(document.createElement('span'), { className: 'sep' }));
   }
-}
-
-// ---------- Painel ----------
-function fillSelect(select: HTMLSelectElement, options: readonly { value: string; label: string }[], value: string): void {
-  select.replaceChildren(...options.map((o) => new Option(o.label, o.value, false, o.value === value)));
-}
-
-function partLabel(id: string): string {
-  const model = findModel(id);
-  if (!model) return id;
-  const weapon = model.categoria === 'nenhuma' ? '' : ` · ${WEAPON_SPECS[model.categoria].label}`;
-  return `${model.nome}${weapon} (${model.id})`;
-}
-
-function renderPartControls(): void {
-  const host = el<HTMLDivElement>('pecas');
-  host.replaceChildren();
-  for (const slot of SLOT_IDS) {
-    const label = document.createElement('label');
-    label.textContent = SLOT_LABELS[slot];
-    const select = document.createElement('select');
-    fillSelect(select, modelsFor(slot).map((m) => ({ value: m.id, label: partLabel(m.id) })), recipe.pecas[slot].modelo);
-    select.addEventListener('change', () => {
-      const model = findModel(select.value);
-      if (!model) return;
-      const current = recipe.pecas[slot];
-      recipe = { ...recipe, pecas: { ...recipe.pecas, [slot]: recipeFromModel(model, current.seed, current.raridade) } };
-      rebuild();
+  nodes.push(Object.assign(document.createElement('span'), { className: 'sep' }));
+  for (const n of [0, 1, 2] as const) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `lod-btn${lod === n ? ' on' : ''}`;
+    button.textContent = `LOD${n}`;
+    button.title = `Nível de detalhe ${n} (${n === 0 ? 'perto' : n === 1 ? 'médio' : 'longe'})`;
+    button.setAttribute('aria-pressed', String(lod === n));
+    button.addEventListener('click', () => {
+      lod = n;
+      refresh();
     });
-    label.appendChild(select);
-    const info = document.createElement('span');
-    info.className = 'slot';
-    const model = findModel(recipe.pecas[slot].modelo);
-    if (model && model.categoria !== 'nenhuma') {
-      const spec = WEAPON_SPECS[model.categoria];
-      info.textContent = `Alcance ${spec.range[0]}–${spec.range[1]} · ${RARITY_LABELS[recipe.pecas[slot].raridade]} · ${spec.gridRule}`;
-    } else {
-      info.textContent = RARITY_LABELS[recipe.pecas[slot].raridade];
-    }
-    label.appendChild(info);
-    host.appendChild(label);
+    nodes.push(button);
   }
+  bar.replaceChildren(...nodes);
 }
 
-function renderSummary(): void {
-  const lines = [
-    `<strong>${recipe.nome}</strong> · ${robot.chassis.label}`,
-    `${robot.triangleCount} triângulos · hash ${robot.hash}`,
-  ];
-  el<HTMLDivElement>('resumo').innerHTML = lines.join('<br />');
-  const list = el<HTMLUListElement>('diagnosticos');
-  list.replaceChildren(
-    ...robot.diagnostics.map((d) => {
-      const li = document.createElement('li');
-      li.className = d.severity;
-      li.textContent = `${d.message} ${d.hint}`;
-      return li;
-    }),
-  );
-}
-
-function rebuild(): void {
-  robot = buildRobot(recipe, { lod });
-  el<HTMLSelectElement>('chassi').value = recipe.chassi;
-  renderPartControls();
-  renderSummary();
-  drawRobot();
-}
-
+// ---------- Doca de ações ----------
 function download(name: string, data: BlobPart, type: string): void {
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a');
@@ -223,68 +182,137 @@ function download(name: string, data: BlobPart, type: string): void {
   URL.revokeObjectURL(url);
 }
 
-fillSelect(el('chassi'), CHASSIS_IDS.map((id) => ({ value: id, label: CHASSIS[id].label })), recipe.chassi);
-fillSelect(el('raridade'), [{ value: '', label: 'Manter a de cada peça' }, ...RARITIES.map((r) => ({ value: r, label: RARITY_LABELS[r] }))], '');
-fillSelect(
-  el('arquetipo'),
-  Object.entries(ARCHETYPE_ACCENTS).map(([key, hex]) => ({ value: hex, label: key.replace('_', '-') })),
-  accent,
+function slug(): string {
+  const base = studio
+    .state()
+    .recipe.nome.normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
+  return base || 'robo';
+}
+
+fill('btn-aleatorio', `${icon('dice', 18)}<span>Aleatório</span>`);
+fill('btn-arquivo', `${icon('file', 18)}<span>Arquivo</span>${icon('chevron', 14)}`);
+fill(
+  'menu-arquivo',
+  `<button type="button" role="menuitem" data-acao="glb">${icon('download', 16)} Baixar modelo 3D (.glb)</button>
+  <button type="button" role="menuitem" data-acao="png">${icon('download', 16)} Baixar imagem (.png)</button>
+  <button type="button" role="menuitem" data-acao="receita">${icon('download', 16)} Baixar receita (.json)</button>
+  <button type="button" role="menuitem" data-acao="abrir">${icon('upload', 16)} Abrir receita…</button>`,
 );
 
-el<HTMLButtonElement>('sortear').addEventListener('click', () => {
-  recipe = rollRobot(el<HTMLInputElement>('seed').value.trim() || '0', recipe.chassi);
-  rebuild();
+const menu = el('menu-arquivo');
+const menuButton = el('btn-arquivo');
+function setMenu(openMenu: boolean): void {
+  menu.hidden = !openMenu;
+  menuButton.setAttribute('aria-expanded', String(openMenu));
+  if (openMenu) menu.querySelector<HTMLButtonElement>('button')?.focus();
+}
+menuButton.addEventListener('click', () => setMenu(menu.hidden !== false));
+document.addEventListener('click', (event) => {
+  if (menu.hidden === false && !menu.contains(event.target as Node) && !menuButton.contains(event.target as Node)) setMenu(false);
 });
-el<HTMLButtonElement>('proxima').addEventListener('click', () => {
-  const input = el<HTMLInputElement>('seed');
-  input.value = generateNextDeterministicSeed(input.value, 1);
-  recipe = rollRobot(input.value, recipe.chassi);
-  rebuild();
+menu.addEventListener('keydown', (event) => {
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('button')];
+  const index = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (event.key === 'Escape') {
+    setMenu(false);
+    menuButton.focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+  }
 });
-el<HTMLSelectElement>('chassi').addEventListener('change', (event) => {
-  recipe = { ...recipe, chassi: (event.target as HTMLSelectElement).value as ChassisId };
-  rebuild();
-});
-el<HTMLSelectElement>('raridade').addEventListener('change', (event) => {
-  const value = (event.target as HTMLSelectElement).value as Rarity | '';
-  if (!value) return;
-  const pecas = { ...recipe.pecas };
-  for (const slot of SLOT_IDS) pecas[slot] = { ...pecas[slot], raridade: value };
-  recipe = { ...recipe, pecas };
-  rebuild();
-});
-el<HTMLSelectElement>('arquetipo').addEventListener('change', (event) => {
-  accent = (event.target as HTMLSelectElement).value;
-  drawRobot();
-});
-el<HTMLSelectElement>('lod').addEventListener('change', (event) => {
-  lod = Number((event.target as HTMLSelectElement).value) as Lod;
-  rebuild();
-});
-el<HTMLInputElement>('pontos').addEventListener('change', drawRobot);
-el<HTMLInputElement>('envelopes').addEventListener('change', drawRobot);
-el<HTMLButtonElement>('glb').addEventListener('click', () => {
-  download(`${recipe.nome.replace(/\s+/g, '-').toLowerCase()}.glb`, exportRobotGlb(robot, palette()) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
-});
-el<HTMLButtonElement>('receita').addEventListener('click', () => {
-  download('receita.json', JSON.stringify(recipe, null, 2), 'application/json');
+for (const item of menu.querySelectorAll<HTMLButtonElement>('button')) {
+  item.addEventListener('click', () => {
+    setMenu(false);
+    const action = item.dataset['acao'];
+    if (action === 'glb') {
+      download(`${slug()}.glb`, exportRobotGlb(currentRobot()) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
+      toast('Modelo 3D baixado.');
+    } else if (action === 'png') {
+      rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512 }), 512).toBlob((blob) => {
+        if (blob) download(`${slug()}.png`, blob, 'image/png');
+      });
+      toast('Imagem baixada.');
+    } else if (action === 'receita') {
+      download(`${slug()}.json`, serializeRecipe(studio.state().recipe), 'application/json');
+      toast('Receita baixada.');
+    } else if (action === 'abrir') {
+      el<HTMLInputElement>('arquivo-receita').click();
+    }
+  });
+}
+el<HTMLInputElement>('arquivo-receita').addEventListener('change', async (event) => {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const text = await file.text();
+  const parsed = parseRecipe(text);
+  if (!parsed.recipe) {
+    toast(parsed.errors[0] ?? 'Não consegui abrir essa receita.');
+    return;
+  }
+  studio.dispatch({ type: 'receita.carregar', json: text });
+  toast(parsed.warnings[0] ?? `Receita "${parsed.recipe.nome}" aberta.`);
 });
 
-function resize(): void {
-  const width = container.clientWidth;
-  const height = container.clientHeight;
-  renderer.setSize(width, height);
-  const aspect = width / Math.max(1, height);
-  camera.left = -frustum * aspect;
-  camera.right = frustum * aspect;
-  camera.top = frustum;
-  camera.bottom = -frustum;
-  camera.updateProjectionMatrix();
-}
-window.addEventListener('resize', resize);
-resize();
-rebuild();
-renderer.setAnimationLoop(() => {
-  controls.update();
-  renderer.render(scene, camera);
+el('btn-aleatorio').addEventListener('click', () => studio.dispatch({ type: 'robo.proximaSeed' }));
+el('btn-desfazer').addEventListener('click', () => studio.undo());
+el('btn-refazer').addEventListener('click', () => studio.redo());
+el('btn-tema').addEventListener('click', () => {
+  theme = theme === 'escuro' ? 'claro' : 'escuro';
+  localStorage.setItem(THEME_KEY, theme);
+  applyTheme();
 });
+
+// ---------- Sobre e atalhos ----------
+const about = el<HTMLDialogElement>('sobre');
+fill('sobre-fechar', icon('close', 18));
+el('marca-ajuda').addEventListener('click', () => about.showModal());
+el('sobre-fechar').addEventListener('click', () => about.close());
+
+document.addEventListener('keydown', (event) => {
+  const target = event.target as HTMLElement;
+  if (target.matches('input, textarea, select') || about.open) return;
+  const mod = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+  if (mod && key === 'z') {
+    event.preventDefault();
+    if (event.shiftKey) studio.redo();
+    else studio.undo();
+  } else if (mod && key === 'y') {
+    event.preventDefault();
+    studio.redo();
+  } else if (mod || event.altKey) {
+    return;
+  } else if (key === 'r') {
+    studio.dispatch({ type: 'robo.proximaSeed' });
+  } else if (key === 't') {
+    useTool('girar');
+  } else if (key === '1' || key === '2' || key === '3') {
+    useTool((['frente', 'lado', 'iso'] as const)[Number(key) - 1] ?? 'iso');
+  } else if (event.key === '?') {
+    about.showModal();
+  }
+});
+
+// ---------- Painel e atualização ----------
+const panel = createPanel(el('personalizacao'), studio, toast);
+
+function refresh(): void {
+  const robot = currentRobot();
+  renderMetrics(robot);
+  renderHistory();
+  renderToolbar();
+  panel.render();
+  if (viewport) viewport.setRobot(robot);
+  else drawFallback();
+}
+
+studio.subscribe(refresh);
+applyTheme();
+refresh();

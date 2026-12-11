@@ -76,7 +76,7 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
   // Braço.
   const upperTop = -0.06;
   const upperBottom = -0.29;
-  const upperW = 0.075 * bulk * jitter();
+  const upperW = 0.088 * bulk * jitter();
   pushFrustum(sketch.regions.placa, {
     center: [axisX, (upperTop + upperBottom) / 2, 0],
     length: upperTop - upperBottom,
@@ -99,8 +99,8 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
   // Antebraço: o motivo diz se afunila no pulso (rápido) ou alarga (pesado).
   const forearmTopY = -0.36;
   const forearmBottomY = -0.6;
-  const forearmW = 0.09 * bulk * jitter();
-  const forearmD = 0.1 * bulk;
+  const forearmW = 0.104 * bulk * jitter();
+  const forearmD = 0.114 * bulk;
   const forearmCenterZ = 0.01;
   const wristScale = m.antebraco === 'afunila' ? 0.78 : 1.08;
   pushFrustum(sketch.regions.placa, {
@@ -133,7 +133,7 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
   const wristY = forearmBottomY - 0.005;
   const handEndY = wristY - 0.09;
   if (!options.replaceHand) {
-    pushBox(sketch.regions.junta, [axisX, (wristY + handEndY) / 2, forearmCenterZ + 0.005], [0.055, wristY - handEndY, 0.07]);
+    pushBox(sketch.regions.junta, [axisX, (wristY + handEndY) / 2, forearmCenterZ + 0.005], [0.068, wristY - handEndY, 0.085]);
     addPoint(sketch, 'mao', [axisX, handEndY, forearmCenterZ], [0, -1, 0]);
   }
 

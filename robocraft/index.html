@@ -3,50 +3,72 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RoboCraft · gerador de robôs modulares</title>
+    <meta name="description" content="Monte e personalize robôs modulares de 7 peças, com armas no estilo Medabots." />
+    <title>RoboCraft Studio</title>
     <link rel="stylesheet" href="./src/viewer/style.css" />
   </head>
   <body>
-    <aside id="painel">
+    <main id="cena" aria-label="Robô em 3D. Arraste para girar, role para aproximar."></main>
+
+    <div class="hud hud-tl">
+      <div class="float-card brand">
+        <div class="brand-mark" id="marca-icone" aria-hidden="true"></div>
+        <div class="brand-text">
+          <strong>RoboCraft Studio</strong>
+          <span id="versao" class="pill">ALPHA</span>
+        </div>
+        <button type="button" id="marca-ajuda" class="icon-btn" aria-label="Sobre e atalhos" title="Sobre e atalhos"></button>
+      </div>
+      <div class="float-card metrics" id="metricas" aria-live="polite"></div>
+    </div>
+
+    <div class="hud hud-tr">
+      <div class="float-card pill-group" role="group" aria-label="Histórico">
+        <button type="button" id="btn-desfazer" class="icon-btn" aria-label="Desfazer (Ctrl+Z)" title="Desfazer (Ctrl+Z)"></button>
+        <button type="button" id="btn-refazer" class="icon-btn" aria-label="Refazer (Ctrl+Shift+Z)" title="Refazer (Ctrl+Shift+Z)"></button>
+      </div>
+      <div class="float-card pill-group">
+        <button type="button" id="btn-tema" class="icon-btn"></button>
+      </div>
+    </div>
+
+    <div class="hud hud-bl">
+      <div class="float-card toolbar" id="barra-camera" role="toolbar" aria-label="Câmera e camadas"></div>
+    </div>
+
+    <div class="hud hud-br">
+      <div class="float-card dock">
+        <button type="button" id="btn-aleatorio" class="btn primary" title="Robô aleatório (R)"></button>
+        <div class="menu-wrap">
+          <button type="button" id="btn-arquivo" class="btn" aria-haspopup="menu" aria-expanded="false"></button>
+          <div id="menu-arquivo" class="menu float-card" role="menu" hidden></div>
+        </div>
+      </div>
+    </div>
+
+    <aside id="personalizacao" class="float-card panel" aria-label="Personalização"></aside>
+
+    <input type="file" id="arquivo-receita" accept="application/json,.json" hidden />
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <dialog id="sobre" class="modal" aria-labelledby="sobre-titulo">
       <header>
-        <h1>RoboCraft</h1>
-        <p>Robôs de 7 peças, armas no estilo Medabots.</p>
+        <h2 id="sobre-titulo">RoboCraft Studio</h2>
+        <button type="button" id="sobre-fechar" class="icon-btn" aria-label="Fechar"></button>
       </header>
-      <section class="card">
-        <h2>Robô</h2>
-        <label>Seed <input id="seed" value="48213" spellcheck="false" /></label>
-        <div class="linha">
-          <button id="sortear">Sortear robô</button>
-          <button id="proxima">Próxima seed</button>
-        </div>
-        <label>Armação <select id="chassi"></select></label>
-        <label>Raridade <select id="raridade"></select></label>
-        <label>Cor do arquétipo <select id="arquetipo"></select></label>
-      </section>
-      <section class="card">
-        <h2>Peças</h2>
-        <div id="pecas"></div>
-      </section>
-      <section class="card">
-        <h2>Vista</h2>
-        <label>Nível de detalhe <select id="lod"><option value="0">LOD0 (perto)</option><option value="1">LOD1</option><option value="2">LOD2 (longe)</option></select></label>
-        <label class="check"><input type="checkbox" id="pontos" checked /> Mostrar pontos nomeados</label>
-        <label class="check"><input type="checkbox" id="envelopes" /> Mostrar envelopes dos encaixes</label>
-      </section>
-      <section class="card">
-        <h2>Exportar</h2>
-        <div class="linha">
-          <button id="glb">Baixar GLB</button>
-          <button id="receita">Baixar receita</button>
-        </div>
-      </section>
-      <section class="card">
-        <h2>Resumo</h2>
-        <div id="resumo"></div>
-        <ul id="diagnosticos"></ul>
-      </section>
-    </aside>
-    <main id="cena"></main>
+      <p>Robôs de 7 peças gerados por código: a mesma seed sempre dá o mesmo robô. Cada peça vem de uma família (vespa, besouro, lobo…) e traz a própria arma no estilo Medabots.</p>
+      <p>Tudo o que você muda aqui (peças, cores, acabamento, proporções) fica na receita. Baixe a receita para abrir o mesmo robô depois, ou o modelo .glb para usar em outro programa.</p>
+      <h3>Atalhos</h3>
+      <dl class="shortcuts">
+        <dt><kbd>R</kbd></dt><dd>Robô aleatório</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Refazer</dd>
+        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Vista de frente, de lado e isométrica</dd>
+        <dt><kbd>T</kbd></dt><dd>Girar o robô</dd>
+        <dt><kbd>?</kbd></dt><dd>Esta janela</dd>
+      </dl>
+    </dialog>
+
     <script type="module" src="./src/viewer/main.ts"></script>
   </body>
 </html>

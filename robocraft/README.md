@@ -38,6 +38,15 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 - **LOD0 a LOD2**.
 - **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`.
 - **Miniatura PNG isométrica** feita em software, sem navegador.
+- **RoboCraft Studio**, o editor no navegador, com o mesmo desenho do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel **Personalização** com quatro abas:
+  - **Modelos**: um robô de fábrica por família e a seed.
+  - **Peças**: cada encaixe escolhido por cartão com miniatura, raridade por peça, travar (o Aleatório não troca) e sortear só aquele encaixe. As pernas andam em par.
+  - **Cores**: cor por peça ou cor única, pintura do robô inteiro ou de um encaixe só (placa, acento, junta e brilho), 9 paletas de fábrica, 7 paletas prontas, acabamento fosco, acetinado ou metálico, e cores aleatórias.
+  - **Corpo**: armação, proporções (altura, ombros, membros, cabeça) e raridade do robô inteiro.
+  - Desfazer e refazer, tema claro e escuro, vistas de frente, de lado e isométrica, robô girando, contorno nas quinas, LOD, e Arquivo para baixar GLB, PNG e receita ou abrir uma receita.
+- **Aparência na receita** (`aparencia`): cores, acabamento e proporções viajam com o robô, entram no hash e saem no GLB (um material por cor, escala por encaixe). A peça em si não muda, então o hash da peça e o drop continuam os mesmos.
+
+  ![O mesmo besouro com cores de fábrica, paleta neon, ouro metálico, alto e magro, baixo e forte, e um robô misto com cor única](docs/personalizacao.png)
 - **Diagnósticos em pt-BR** em vez de exceções: família sem gerador, montagem inválida, peça fora do envelope, acima do orçamento.
 
 Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochila. Pedir uma dessas devolve um diagnóstico.
@@ -46,10 +55,10 @@ Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochi
 
 ```bash
 npm install
-npm test          # 15 testes
+npm test          # 35 testes
 npm run typecheck
 npm run bake      # gera exemplos em out/ (GLB, receita JSON, PNG, LOD)
-npm run dev       # visualizador em http://127.0.0.1:3020
+npm run dev       # RoboCraft Studio em http://127.0.0.1:3020
 ```
 
 `npm run bake -- minha-seed` muda a seed dos exemplos.
@@ -75,7 +84,7 @@ Tiradas das referências (lista de Medarots do Medarot Brave na Medapedia, conve
   "raridade": "rara",
   "modelo": "VSP-03-BD",
   "seed": "48213",
-  "versaoGerador": 1
+  "versaoGerador": 3
 }
 ```
 
@@ -89,10 +98,11 @@ Os números de batalha (dano, peso, alcance, munição) vêm da tabela autoral e
 | `src/generators` | Braço, armas, corpo, peça (validação) e robô (montagem e sorteio) |
 | `src/core` | PRNG determinístico e PNG (copiados do VehicleCraft), malhas low-poly |
 | `src/export` | GLB e miniatura |
-| `src/viewer` | Visualizador Vite + Three.js |
+| `src/studio` | Estado do editor sem DOM: comandos, desfazer e refazer, travas, abrir e salvar receita |
+| `src/viewer` | RoboCraft Studio (Vite + Three.js, CSS e ícones próprios, sem dependência nova) |
 | `src/cli` | `bake` |
-| `tests` | Envelope, pontos, determinismo, orçamento, GLB, LOD e miniatura |
+| `tests` | Envelope, pontos, determinismo, orçamento, GLB, LOD, miniatura, aparência e comandos do estúdio |
 
 ## Origem
 
-O PRNG, o codificador PNG, o `tsconfig` e as regras de determinismo vêm do [VehicleCraft](https://github.com/raillen/vehiclecraft). As convenções estão em `AGENTS.md`.
+O PRNG, o codificador PNG, o `tsconfig`, as regras de determinismo e o desenho da interface (layout, cores, abas, cartões de escolha, histórico por comandos) vêm do [VehicleCraft](https://github.com/raillen/vehiclecraft). As convenções estão em `AGENTS.md`.

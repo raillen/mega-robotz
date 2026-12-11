@@ -43,6 +43,9 @@ export type Rarity = (typeof RARITIES)[number];
 export const MATERIAL_REGIONS = ['placa', 'junta', 'acento', 'emissivo'] as const;
 export type MaterialRegion = (typeof MATERIAL_REGIONS)[number];
 
+/** Uma cor (#RRGGBB) por região de material. */
+export type Palette = Readonly<Record<MaterialRegion, string>>;
+
 /**
  * Famílias visuais: cada uma é um MOTIVO (bicho, mito ou arquétipo) que dá identidade ao robô.
  * A tabela de traços de cada família está em src/model/motifs.ts.
