@@ -7,7 +7,7 @@
 
 import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { Vec3 } from '../../model/contract.ts';
-import { addPoint, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
+import { addPoint, attachCenter, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
 import type { BodyBuildOptions } from './body.ts';
 
 const AXIS_X = 0.005;
@@ -129,9 +129,10 @@ export function buildHover(sketch: PartSketch, options: BodyBuildOptions): void 
   // Três degraus de saia, cada um mais estreito, com um anel de junta entre eles (o "sanfonado").
   // Cada degrau anda para dentro: as duas metades se juntam numa saia só, que termina em dois jatos colados.
   const tiers: readonly [number, number, number, number, number][] = [
+    // Cada degrau entra 1 cm no de cima: no LOD baixo os anéis somem e os degraus têm de se tocar sozinhos.
     [-0.05, -0.36, 1, 0.86, -0.004],
-    [-0.38, -0.62, 0.8, 0.62, -0.024],
-    [-0.64, -0.84, 0.56, 0.3, -0.042],
+    [-0.35, -0.62, 0.8, 0.62, -0.024],
+    [-0.61, -0.84, 0.56, 0.3, -0.042],
   ];
   const jetX = -0.052;
   tiers.forEach(([top, bottom, ws, we, x], i) => {
@@ -144,12 +145,16 @@ export function buildHover(sketch: PartSketch, options: BodyBuildOptions): void 
     if (i < 2) pushBand(r.junta, [x, bottom - 0.01, 0.035], (w0 * we) / 2 + 0.004, 0.02);
   });
   // Bocal e chama: o fundo da peça é a chama acesa (o robô paira sobre ela).
-  pushCylinder(r.junta, { center: [jetX, -0.86, 0.035], length: 0.03, radiusBottom: w0 * 0.2, radiusTop: w0 * 0.15, sides: sides(sketch, 12) });
-  pushFrustum(r.emissivo, { center: [jetX, -0.91, 0.035], length: 0.08, top: [w0 * 0.34, w0 * 0.34], bottom: [0.02, 0.02] });
+  // O bocal entra no último degrau e a chama entra no bocal: nada fica boiando.
+  pushCylinder(r.junta, { center: [jetX, -0.853, 0.035], length: 0.036, radiusBottom: w0 * 0.2, radiusTop: w0 * 0.15, sides: sides(sketch, 12) });
+  pushFrustum(r.emissivo, { center: [jetX, -0.909, 0.035], length: 0.082, top: [w0 * 0.34, w0 * 0.34], bottom: [0.02, 0.02] });
   // Aletas laterais: dão direção à silhueta, como nas saias do Magicalcard e do Airy Ram.
   pushBeam(r.acento, [AXIS_X + w0 * 0.3, -0.2, 0.035], [0.076, -0.5, 0.0], [0.05, 0.016], [0.012, 0.01]);
   for (let i = 0; i < Math.min(level, 3); i += 1) {
-    pushEllipsoid(r.junta, { center: [AXIS_X + w0 * 0.47, -0.12 - i * 0.07, 0.11], radii: [0.008, 0.008, 0.008] });
+    // Rebites colados na frente real da saia (o loft arredonda a quina).
+    const x = AXIS_X + w0 * 0.3;
+    const y = -0.12 - i * 0.07;
+    pushEllipsoid(r.junta, { center: attachCenter(sketch, [x, y, 1], [0, 0, -1], 0.016, [x, y, 0.11], 0.5, ['placa']), radii: [0.008, 0.008, 0.008] });
   }
   addPoint(sketch, 'joelho', [AXIS_X, -0.4, 0.035], [1, 0, 0], true);
   addPoint(sketch, 'pe', [jetX, GROUND, 0.035], [0, -1, 0]);
@@ -180,7 +185,7 @@ export function buildMultiLeg(sketch: PartSketch, options: BodyBuildOptions): vo
     pushEllipsoid(r.junta, { center: shoulder, radii: [0.032, 0.032, 0.032] });
     pushBeam(r.placa, shoulder, knee, [thick, thick * 0.9], [thick * 0.85, thick * 0.8]);
     pushEllipsoid(r.junta, { center: knee, radii: [0.03, 0.03, 0.03] });
-    pushBeam(r.placa, knee, [foot[0], foot[1] + 0.03, foot[2]], [thick * 0.95, thick * 0.9], [thick * 0.7, thick * 0.65]);
+    pushBeam(r.placa, knee, [foot[0], foot[1] + 0.012, foot[2]], [thick * 0.95, thick * 0.9], [thick * 0.7, thick * 0.65]);
     pushBand(r.acento, [(knee[0] + foot[0]) / 2, knee[1] - 0.1, (knee[2] + foot[2]) / 2], thick * 0.46, 0.022);
     // Pé: ponta arredondada que toca o chão.
     pushEllipsoid(r.acento, { center: foot, radii: [0.026, 0.026, 0.026], exponent: 0.8 });

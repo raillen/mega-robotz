@@ -81,8 +81,12 @@ export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity
 export function buildFrame(chassis: ChassisSpec, sockets: Readonly<Record<SlotId, Vec3>> = chassis.sockets): MeshData {
   const b = createMeshBuilder();
   const s = sockets;
-  pushBox(b, [0, (s.tronco[1] + s.cabeca[1]) / 2, -0.02], [0.05, s.cabeca[1] - s.tronco[1], 0.05]);
-  pushBox(b, [0, s.bracoEsquerdo[1] - 0.02, -0.02], [Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), 0.04, 0.05]);
+  // Coluna: do eixo do quadril até o pescoço, para a armação ser uma peça só em qualquer proporção.
+  pushBox(b, [0, (s.pernaEsquerda[1] + s.cabeca[1] + 0.015) / 2, -0.02], [0.05, s.cabeca[1] + 0.015 - s.pernaEsquerda[1], 0.05]);
+  // Eixo dos ombros: um cilindro de junta (lê como o Tinpet), não uma barra quadrada.
+  pushCylinder(b, { center: [0, s.bracoEsquerdo[1] - 0.02, -0.01], length: Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), radiusBottom: 0.022, radiusTop: 0.022, sides: 8, axis: 'x' });
+  // Braço da mochila: da coluna até o encaixe das costas (fica dentro do tronco).
+  pushBox(b, [0, s.acessorio[1], (s.acessorio[2] - 0.02) / 2], [0.04, 0.04, Math.abs(s.acessorio[2] + 0.02) + 0.02]);
   pushBox(b, [0, s.pernaEsquerda[1] + 0.02, 0], [Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]) + 0.06, 0.04, 0.06]);
   for (const slot of SLOT_IDS) {
     // Os anéis da cabeça e do tronco ficam escondidos dentro do pescoço e do quadril: não gastam triângulos.
