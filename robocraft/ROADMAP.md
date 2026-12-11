@@ -13,4 +13,6 @@ Ordem do doc ("Gerador procedural de robôs: primeira especificação").
 9. Drop: a peça mais danificada pesa ×2. Copiar a receita da peça derrotada.
 10. ~~Mais famílias visuais~~ ✔ 9 motivos em src/model/motifs.ts. Próximos candidatos: tubarão, escorpião, aranha, tartaruga, dragão, ninja.
 11. Variar o crânio por motivo (redondo, achatado, alongado), além da coroa e do rosto.
-12. Paleta por motivo no visualizador (a cor sugerida já está na tabela).
+12. ~~Paleta por motivo no visualizador~~ ✔ Cada família tem paleta de fábrica, e o RoboCraft Studio pinta, troca acabamento e proporções.
+13. Personalização, próximas rodadas: decalques e números no peito, padrões de pintura (listras, camuflagem, meio a meio), escolher de que lado fica a arma de assinatura, e salvar robôs favoritos no navegador.
+14. Miniaturas dos cartões pela própria cena WebGL (hoje são feitas em software, com sombra no chão).

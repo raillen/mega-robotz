@@ -17,7 +17,10 @@ test('GLB do robô é válido e traz encaixes, pontos nomeados, materiais e a re
   for (const slot of SLOT_IDS) assert.ok(names.includes(`encaixe:${slot}`), `sem encaixe:${slot}`);
   assert.ok(names.includes('chassi'));
   assert.ok(names.some((n) => n === 'ponto:olho'));
-  assert.deepEqual(json.materials.map((m) => m.name), ['placa', 'junta', 'acento', 'emissivo']);
+  // Um material por região e cor: as 4 regiões sempre aparecem, cada uma com a cor no nome.
+  const regions = new Set(json.materials.map((m) => m.name.split(':')[0]));
+  assert.deepEqual([...regions].sort(), ['acento', 'emissivo', 'junta', 'placa']);
+  for (const m of json.materials) assert.match(m.name, /^(placa|junta|acento|emissivo):#[0-9A-F]{6}$/);
   assert.ok(bin.byteLength > 0 && bin.byteLength % 4 === 0);
   const root = json.nodes.find((n) => n.name.startsWith('robo:'));
   assert.ok(root?.extras && 'receita' in root.extras);

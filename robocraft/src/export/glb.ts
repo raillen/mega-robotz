@@ -2,11 +2,13 @@
 // Cada encaixe vira um nó com a peça; cada ponto nomeado vira um nó vazio "ponto:<id>",
 // com a direção em extras. A receita vai em extras do nó raiz, para reimportar.
 
-import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Vec3 } from '../model/contract.ts';
+import { finishPbr, type Finish } from '../model/appearance.ts';
+import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Palette, type Vec3 } from '../model/contract.ts';
 import type { GeneratedPart } from '../model/contract.ts';
+import { MOTIFS } from '../model/motifs.ts';
 import type { Robot } from '../generators/robot.ts';
 
-export type Palette = Readonly<Record<MaterialRegion, string>>;
+export type { Palette } from '../model/contract.ts';
 
 /** Paleta padrão do doc: placa clara, junta grafite, destaque laranja (Assalto), emissivo ciano. */
 export const DEFAULT_PALETTE: Palette = {
@@ -16,15 +18,6 @@ export const DEFAULT_PALETTE: Palette = {
   emissivo: '#7EF0E6',
 };
 
-/** Cor de destaque de cada arquétipo do GDD. */
-export const ARCHETYPE_ACCENTS = {
-  assalto: '#FF6A1A',
-  franco_atirador: '#2FD6FF',
-  colosso: '#FFD23F',
-  batedor: '#5BEA6B',
-  suporte: '#FF4FD8',
-  hibrido: '#F4F4F4',
-} as const;
 
 export function hexToLinear(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -39,6 +32,7 @@ interface GltfNode {
   name: string;
   mesh?: number;
   translation?: number[];
+  scale?: number[];
   children?: number[];
   extras?: Record<string, unknown>;
 }
@@ -50,6 +44,10 @@ interface Writer {
   readonly accessors: Record<string, unknown>[];
   readonly meshes: { name: string; primitives: { attributes: Record<string, number>; indices: number; material: number }[] }[];
   readonly nodes: GltfNode[];
+  readonly materials: Record<string, unknown>[];
+  /** Material por "região|cor|acabamento": peças com a mesma cor dividem o material. */
+  readonly materialIndex: Map<string, number>;
+  readonly finish: Finish;
 }
 
 function align4(writer: Writer): void {
@@ -68,9 +66,24 @@ function addView(writer: Writer, bytes: Uint8Array, target: number): number {
   return writer.bufferViews.length - 1;
 }
 
-function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialRegion, MeshData>>): number | undefined {
+function materialFor(writer: Writer, region: MaterialRegion, hex: string): number {
+  const key = `${region}|${hex.toUpperCase()}|${writer.finish}`;
+  const existing = writer.materialIndex.get(key);
+  if (existing !== undefined) return existing;
+  const [r, g, b] = hexToLinear(hex);
+  const pbr = finishPbr(writer.finish, region);
+  writer.materials.push({
+    name: `${region}:${hex.toUpperCase()}`,
+    pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: pbr.metallic, roughnessFactor: pbr.roughness },
+    ...(region === 'emissivo' ? { emissiveFactor: [r, g, b] } : {}),
+  });
+  writer.materialIndex.set(key, writer.materials.length - 1);
+  return writer.materials.length - 1;
+}
+
+function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialRegion, MeshData>>, palette: Palette): number | undefined {
   const primitives: Writer['meshes'][number]['primitives'] = [];
-  MATERIAL_REGIONS.forEach((region, materialIndex) => {
+  MATERIAL_REGIONS.forEach((region) => {
     const mesh = regions[region];
     if (!mesh || mesh.indices.length === 0) return;
     const count = mesh.positions.length / 3;
@@ -98,7 +111,7 @@ function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialR
     primitives.push({
       attributes: { POSITION: posAccessor, NORMAL: norAccessor, TEXCOORD_0: uvAccessor },
       indices: idxAccessor,
-      material: materialIndex,
+      material: materialFor(writer, region, palette[region]),
     });
   });
   if (primitives.length === 0) return undefined;
@@ -117,12 +130,13 @@ function pointNodes(writer: Writer, points: readonly NamedPoint[]): number[] {
   });
 }
 
-function partNode(writer: Writer, name: string, translation: Vec3, part: GeneratedPart): number {
+function partNode(writer: Writer, name: string, translation: Vec3, part: GeneratedPart, palette: Palette, scale: Vec3 = [1, 1, 1]): number {
   const children = pointNodes(writer, part.points);
-  const mesh = addMesh(writer, name, part.regions);
+  const mesh = addMesh(writer, name, part.regions, palette);
   const node: GltfNode = {
     name,
     translation: [...translation],
+    ...(scale.some((v) => Math.abs(v - 1) > 1e-9) ? { scale: [...scale] } : {}),
     children,
     extras: {
       receita: part.recipe,
@@ -136,23 +150,7 @@ function partNode(writer: Writer, name: string, translation: Vec3, part: Generat
   return writer.nodes.length - 1;
 }
 
-function materials(palette: Palette): Record<string, unknown>[] {
-  return MATERIAL_REGIONS.map((region) => {
-    const [r, g, b] = hexToLinear(palette[region]);
-    const emissive = region === 'emissivo';
-    return {
-      name: region,
-      pbrMetallicRoughness: {
-        baseColorFactor: [r, g, b, 1],
-        metallicFactor: region === 'junta' ? 0.6 : 0.15,
-        roughnessFactor: region === 'placa' ? 0.55 : 0.4,
-      },
-      ...(emissive ? { emissiveFactor: [r, g, b] } : {}),
-    };
-  });
-}
-
-function encode(writer: Writer, rootNodes: number[], palette: Palette, sceneExtras: Record<string, unknown>): Uint8Array {
+function encode(writer: Writer, rootNodes: number[], sceneExtras: Record<string, unknown>): Uint8Array {
   align4(writer);
   const bin = new Uint8Array(writer.byteLength);
   let offset = 0;
@@ -161,12 +159,12 @@ function encode(writer: Writer, rootNodes: number[], palette: Palette, sceneExtr
     offset += chunk.byteLength;
   }
   const json = {
-    asset: { version: '2.0', generator: 'RoboCraft 0.1' },
+    asset: { version: '2.0', generator: 'RoboCraft 0.2' },
     scene: 0,
     scenes: [{ name: 'robocraft', nodes: rootNodes, extras: sceneExtras }],
     nodes: writer.nodes,
     meshes: writer.meshes,
-    materials: materials(palette),
+    materials: writer.materials,
     accessors: writer.accessors,
     bufferViews: writer.bufferViews,
     buffers: [{ byteLength: bin.byteLength }],
@@ -194,35 +192,38 @@ function encode(writer: Writer, rootNodes: number[], palette: Palette, sceneExtr
   return out;
 }
 
-function createWriter(): Writer {
-  return { chunks: [], byteLength: 0, bufferViews: [], accessors: [], meshes: [], nodes: [] };
+function createWriter(finish: Finish): Writer {
+  return { chunks: [], byteLength: 0, bufferViews: [], accessors: [], meshes: [], nodes: [], materials: [], materialIndex: new Map(), finish };
 }
 
-/** Robô inteiro: raiz "robo" -> "chassi" (armação) e "encaixe:<slot>" -> pontos. */
-export function exportRobotGlb(robot: Robot, palette: Palette = DEFAULT_PALETTE): Uint8Array {
-  const writer = createWriter();
+/**
+ * Robô inteiro: raiz "robo" -> "chassi" (armação) e "encaixe:<slot>" -> pontos.
+ * As cores e o acabamento vêm da aparência do robô; as proporções viram a escala de cada nó de encaixe.
+ */
+export function exportRobotGlb(robot: Robot): Uint8Array {
+  const writer = createWriter(robot.appearance.acabamento);
   const children: number[] = [];
-  const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame });
+  const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame }, robot.framePalette);
   const frameNode: GltfNode = { name: 'chassi' };
   if (frameMesh !== undefined) frameNode.mesh = frameMesh;
   writer.nodes.push(frameNode);
   children.push(writer.nodes.length - 1);
   for (const placed of robot.parts) {
-    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part));
+    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part, placed.palette, placed.scale));
   }
   writer.nodes.push({
     name: `robo:${robot.recipe.nome}`,
     children,
     extras: { receita: robot.recipe, hash: robot.hash, triangulos: robot.triangleCount },
   });
-  return encode(writer, [writer.nodes.length - 1], palette, { formato: 'robocraft-robo', versao: 1 });
+  return encode(writer, [writer.nodes.length - 1], { formato: 'robocraft-robo', versao: 2 });
 }
 
-/** Uma peça sozinha, na origem do encaixe. É o arquivo que o catálogo e o drop usam. */
-export function exportPartGlb(part: GeneratedPart, palette: Palette = DEFAULT_PALETTE): Uint8Array {
-  const writer = createWriter();
-  const root = partNode(writer, `peca:${part.recipe.modelo}`, [0, 0, 0], part);
-  return encode(writer, [root], palette, { formato: 'robocraft-peca', versao: 1 });
+/** Uma peça sozinha, na origem do encaixe, nas cores de fábrica da família. É o arquivo que o catálogo e o drop usam. */
+export function exportPartGlb(part: GeneratedPart, palette: Palette = MOTIFS[part.recipe.familia].paleta, finish: Finish = 'acetinado'): Uint8Array {
+  const writer = createWriter(finish);
+  const root = partNode(writer, `peca:${part.recipe.modelo}`, [0, 0, 0], part, palette);
+  return encode(writer, [root], { formato: 'robocraft-peca', versao: 2 });
 }
 
 export interface ParsedGlb {

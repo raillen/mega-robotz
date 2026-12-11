@@ -1,8 +1,9 @@
 // Robô completo: chassi Tinpet + 7 peças. Também sorteia robôs "selvagens" a partir da tabela.
 
-import { createMeshBuilder, finalizeMesh, hashMeshes, pushBox, pushCylinder, translateMesh, triangleCount } from '../core/geometry/mesh.ts';
+import { createMeshBuilder, finalizeMesh, hashMeshes, pushBox, pushCylinder, scaleMesh, translateMesh, triangleCount } from '../core/geometry/mesh.ts';
 import { createComponentRng, hashStringFnv1a } from '../core/random/prng.ts';
 import { modelsFor, type PartModel } from '../model/catalog.ts';
+import { resolveAppearance, partPalette, partScale, scaledSocket, type Appearance } from '../model/appearance.ts';
 import { CHASSIS, type ChassisSpec } from '../model/chassis.ts';
 import {
   MATERIAL_REGIONS,
@@ -13,6 +14,7 @@ import {
   type Diagnostic,
   type GeneratedPart,
   type MeshData,
+  type Palette,
   type PartRecipe,
   type Rarity,
   type SlotId,
@@ -24,18 +26,27 @@ export interface RobotRecipe {
   readonly nome: string;
   readonly chassi: ChassisId;
   readonly pecas: Readonly<Record<SlotId, PartRecipe>>;
+  /** Cores, acabamento e proporções. Ausente = cores de fábrica e proporção 1. */
+  readonly aparencia?: Partial<Appearance>;
 }
 
 export interface PlacedPart {
   readonly slot: SlotId;
   /** Posição do encaixe no robô. A peça está no espaço local do encaixe. */
   readonly socket: Vec3;
+  /** Escala da peça a partir do encaixe (proporções do robô). A peça em si não muda: o hash dela continua o mesmo. */
+  readonly scale: Vec3;
+  /** Cores finais desta peça. */
+  readonly palette: Palette;
   readonly part: GeneratedPart;
 }
 
 export interface Robot {
   readonly recipe: RobotRecipe;
   readonly chassis: ChassisSpec;
+  readonly appearance: Appearance;
+  /** Cor da armação (a junta do tronco). */
+  readonly framePalette: Palette;
   /** Armação Tinpet: anéis de encaixe e coluna, em espaço do robô. */
   readonly frame: MeshData;
   readonly parts: readonly PlacedPart[];
@@ -62,9 +73,9 @@ export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity
 }
 
 /** Armação base: o que aparece entre as peças. Anel em cada encaixe, coluna, barra de ombros e de quadril. */
-export function buildFrame(chassis: ChassisSpec): MeshData {
+export function buildFrame(chassis: ChassisSpec, sockets: Readonly<Record<SlotId, Vec3>> = chassis.sockets): MeshData {
   const b = createMeshBuilder();
-  const s = chassis.sockets;
+  const s = sockets;
   pushBox(b, [0, (s.tronco[1] + s.cabeca[1]) / 2, -0.02], [0.05, s.cabeca[1] - s.tronco[1], 0.05]);
   pushBox(b, [0, s.bracoEsquerdo[1] - 0.02, -0.02], [Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), 0.04, 0.05]);
   pushBox(b, [0, s.pernaEsquerda[1] + 0.02, 0], [Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]) + 0.06, 0.04, 0.06]);
@@ -80,6 +91,11 @@ export function buildFrame(chassis: ChassisSpec): MeshData {
 
 export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robot {
   const chassis = CHASSIS[recipe.chassi];
+  const appearance = resolveAppearance(recipe.aparencia);
+  const p = appearance.proporcoes;
+  const sockets = {} as Record<SlotId, Vec3>;
+  for (const slot of SLOT_IDS) sockets[slot] = scaledSocket(slot, chassis.sockets[slot], p);
+  const headFamily = recipe.pecas.cabeca.familia;
   const diagnostics: Diagnostic[] = [];
   const parts: PlacedPart[] = [];
   for (const slot of SLOT_IDS) {
@@ -96,9 +112,18 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     }
     const result = generatePart(partRecipe, chassis, options);
     diagnostics.push(...result.diagnostics);
-    if (result.part) parts.push({ slot, socket: chassis.sockets[slot], part: result.part });
+    if (result.part) {
+      parts.push({
+        slot,
+        socket: sockets[slot],
+        scale: partScale(slot, p),
+        palette: partPalette(appearance, slot, result.part.recipe.familia, headFamily),
+        part: result.part,
+      });
+    }
   }
-  const frame = buildFrame(chassis);
+  const frame = buildFrame(chassis, sockets);
+  const framePalette = partPalette(appearance, 'tronco', recipe.pecas.tronco.familia, headFamily);
   const tris = triangleCount(frame) + parts.reduce((sum, p) => sum + p.part.triangleCount, 0);
   if (tris > ROBOT_TRIANGLE_BUDGET) {
     diagnostics.push({
@@ -113,10 +138,10 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
   for (const placed of parts) {
     for (const region of MATERIAL_REGIONS) {
       const mesh = placed.part.regions[region];
-      if (mesh) placedMeshes.push(translateMesh(mesh, placed.socket));
+      if (mesh) placedMeshes.push(translateMesh(scaleMesh(mesh, placed.scale), placed.socket));
     }
   }
-  return { recipe, chassis, frame, parts, triangleCount: tris, hash: hashMeshes(placedMeshes), diagnostics };
+  return { recipe, chassis, appearance, framePalette, frame, parts, triangleCount: tris, hash: hashMeshes(placedMeshes), diagnostics };
 }
 
 const RARITY_WEIGHTS: Readonly<Record<Rarity, number>> = {

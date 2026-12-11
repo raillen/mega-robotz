@@ -31,7 +31,7 @@ import { createSketch, rarityLevel, type Lod } from './sketch.ts';
 import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
-export const GENERATOR_VERSION = 2;
+export const GENERATOR_VERSION = 3;
 
 /** Orçamento de triângulos por encaixe (LOD0). */
 export const TRIANGLE_BUDGET: Readonly<Record<SlotId, number>> = {

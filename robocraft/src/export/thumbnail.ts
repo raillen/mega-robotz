@@ -3,22 +3,28 @@
 
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { normalize } from '../core/geometry/mesh.ts';
-import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Vec3 } from '../model/contract.ts';
+import type { Finish } from '../model/appearance.ts';
+import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type Vec3 } from '../model/contract.ts';
+import { MOTIFS } from '../model/motifs.ts';
 import type { Robot } from '../generators/robot.ts';
-import { DEFAULT_PALETTE, type Palette } from './glb.ts';
 
 export interface ThumbnailOptions {
   readonly size?: number;
+  /** Só para miniatura de peça: troca as cores de fábrica da família. O robô usa as cores da própria aparência. */
   readonly palette?: Palette;
   /** Direção da câmera para a cena. Padrão: isométrica vinda da frente-direita, de cima. */
   readonly viewDirection?: Vec3;
   readonly background?: readonly [number, number, number, number];
+  /** Sombra redonda no chão, embaixo do robô. Padrão: ligada no robô, desligada na peça avulsa. */
+  readonly groundShadow?: boolean;
 }
 
 interface ColoredMesh {
   readonly mesh: MeshData;
   readonly offset: Vec3;
+  readonly scale: Vec3;
   readonly region: MaterialRegion;
+  readonly color: string;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -34,11 +40,18 @@ function cross(a: Vec3, b: Vec3): Vec3 {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
-function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint8ClampedArray {
+function worldPoint(mesh: MeshData, i: number, offset: Vec3, scale: Vec3): Vec3 {
+  return [
+    (mesh.positions[i * 3] ?? 0) * scale[0] + offset[0],
+    (mesh.positions[i * 3 + 1] ?? 0) * scale[1] + offset[1],
+    (mesh.positions[i * 3 + 2] ?? 0) * scale[2] + offset[2],
+  ];
+}
+
+function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finish: Finish = 'acetinado', groundShadow = false): Uint8ClampedArray {
   const size = options.size ?? 256;
   const scale = 2; // supersampling 2×2
   const W = size * scale;
-  const palette = options.palette ?? DEFAULT_PALETTE;
   const d = normalize(options.viewDirection ?? [-1, -0.75, -1]);
   const right = normalize(cross(d, [0, 1, 0]));
   const up = cross(right, d);
@@ -49,9 +62,9 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const { mesh, offset } of meshes) {
-    for (let i = 0; i < mesh.positions.length; i += 3) {
-      const p: Vec3 = [(mesh.positions[i] ?? 0) + offset[0], (mesh.positions[i + 1] ?? 0) + offset[1], (mesh.positions[i + 2] ?? 0) + offset[2]];
+  for (const { mesh, offset, scale: meshScale } of meshes) {
+    for (let i = 0; i < mesh.positions.length / 3; i += 1) {
+      const p = worldPoint(mesh, i, offset, meshScale);
       const sx = dot(p, right);
       const sy = dot(p, up);
       if (sx < minX) minX = sx;
@@ -70,30 +83,32 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint
   const depth = new Float32Array(W * W).fill(Infinity);
   const color = new Uint8ClampedArray(W * W * 4);
 
-  for (const { mesh, offset, region } of meshes) {
-    const base = hexToRgb(palette[region]);
+  // Brilho do acabamento: metálico ganha uma faixa clara onde a luz bate de frente.
+  const gloss = finish === 'metalico' ? 1.18 : finish === 'fosco' ? 1 : 1.08;
+  for (const { mesh, offset, region, color: hex, scale: meshScale } of meshes) {
+    const base = hexToRgb(hex);
     for (let t = 0; t < mesh.indices.length; t += 3) {
       const ia = mesh.indices[t] ?? 0;
       const ib = mesh.indices[t + 1] ?? 0;
       const ic = mesh.indices[t + 2] ?? 0;
-      const normal: Vec3 = [mesh.normals[ia * 3] ?? 0, mesh.normals[ia * 3 + 1] ?? 0, mesh.normals[ia * 3 + 2] ?? 0];
+      const normal = normalize([
+        (mesh.normals[ia * 3] ?? 0) / meshScale[0],
+        (mesh.normals[ia * 3 + 1] ?? 0) / meshScale[1],
+        (mesh.normals[ia * 3 + 2] ?? 0) / meshScale[2],
+      ]);
       if (dot(normal, d) >= 0) continue; // face de costas
-      const world = (i: number): Vec3 => [
-        (mesh.positions[i * 3] ?? 0) + offset[0],
-        (mesh.positions[i * 3 + 1] ?? 0) + offset[1],
-        (mesh.positions[i * 3 + 2] ?? 0) + offset[2],
-      ];
+      const world = (i: number): Vec3 => worldPoint(mesh, i, offset, meshScale);
       const a = toScreen(world(ia));
       const b = toScreen(world(ib));
       const c = toScreen(world(ic));
       let shade = 1;
       if (region !== 'emissivo') {
         const lambert = dot(normal, light);
-        shade = lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
+        shade = lambert > 0.8 ? gloss : lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
       }
-      const r = base[0] * shade;
-      const g = base[1] * shade;
-      const bl = base[2] * shade;
+      const r = Math.min(255, base[0] * shade);
+      const g = Math.min(255, base[1] * shade);
+      const bl = Math.min(255, base[2] * shade);
       const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
       const x1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
       const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1])));
@@ -116,6 +131,32 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint
           color[index * 4 + 1] = g;
           color[index * 4 + 2] = bl;
           color[index * 4 + 3] = 255;
+        }
+      }
+    }
+  }
+
+  // Sombra no chão: cada pixel vazio é levado de volta ao plano y = 0 e escurece dentro de uma elipse sob os pés.
+  // Assenta o robô no cartão sem custo de luz de verdade (mesma ideia da sombra redonda da cena 3D).
+  if (groundShadow) {
+    const det = right[0] * up[2] - right[2] * up[0];
+    if (Math.abs(det) > 1e-3) {
+      for (let y = 0; y < W; y += 1) {
+        for (let x = 0; x < W; x += 1) {
+          const index = y * W + x;
+          if ((color[index * 4 + 3] ?? 0) > 0) continue;
+          const sr = (x + 0.5 - W / 2) / k + cx;
+          const su = (W / 2 - (y + 0.5)) / k + cy;
+          const gx = (sr * up[2] - su * right[2]) / det;
+          const gz = (right[0] * su - up[0] * sr) / det;
+          const dist = Math.hypot(gx / 0.34, (gz - 0.02) / 0.24);
+          if (dist >= 1) continue;
+          const t = Math.min(1, Math.max(0, (dist - 0.35) / 0.65));
+          const alpha = 0.38 * (1 - t * t * (3 - 2 * t));
+          color[index * 4] = 15;
+          color[index * 4 + 1] = 23;
+          color[index * 4 + 2] = 42;
+          color[index * 4 + 3] = Math.round(alpha * 255);
         }
       }
     }
@@ -172,12 +213,22 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint
 
 /** RGBA cru (size × size × 4), para compor folhas de contato. */
 export function robotThumbnailRgba(robot: Robot, options: ThumbnailOptions = {}): Uint8ClampedArray {
-  const meshes: ColoredMesh[] = [{ mesh: robot.frame, offset: [0, 0, 0], region: 'junta' }];
+  const meshes: ColoredMesh[] = [{ mesh: robot.frame, offset: [0, 0, 0], scale: [1, 1, 1], region: 'junta', color: robot.framePalette.junta }];
   for (const placed of robot.parts) {
     for (const region of MATERIAL_REGIONS) {
       const mesh = placed.part.regions[region];
-      if (mesh) meshes.push({ mesh, offset: placed.socket, region });
+      if (mesh) meshes.push({ mesh, offset: placed.socket, scale: placed.scale, region, color: placed.palette[region] });
     }
+  }
+  return render(meshes, options, robot.appearance.acabamento, options.groundShadow ?? true);
+}
+
+export function partThumbnailRgba(part: GeneratedPart, options: ThumbnailOptions = {}): Uint8ClampedArray {
+  const palette = options.palette ?? MOTIFS[part.recipe.familia].paleta;
+  const meshes: ColoredMesh[] = [];
+  for (const region of MATERIAL_REGIONS) {
+    const mesh = part.regions[region];
+    if (mesh) meshes.push({ mesh, offset: [0, 0, 0], scale: [1, 1, 1], region, color: palette[region] });
   }
   return render(meshes, options);
 }
@@ -188,10 +239,5 @@ export function robotThumbnailPng(robot: Robot, options: ThumbnailOptions = {}):
 }
 
 export function partThumbnailPng(part: GeneratedPart, options: ThumbnailOptions = {}): Uint8Array {
-  const meshes: ColoredMesh[] = [];
-  for (const region of MATERIAL_REGIONS) {
-    const mesh = part.regions[region];
-    if (mesh) meshes.push({ mesh, offset: [0, 0, 0], region });
-  }
-  return encodePngRgba(options.size ?? 256, options.size ?? 256, render(meshes, options));
+  return encodePngRgba(options.size ?? 256, options.size ?? 256, partThumbnailRgba(part, options));
 }
