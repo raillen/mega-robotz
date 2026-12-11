@@ -3,7 +3,7 @@
 import { createMeshBuilder, finalizeMesh, hashMeshes, pushBox, pushCylinder, scaleMesh, translateMesh, triangleCount } from '../core/geometry/mesh.ts';
 import { createComponentRng, hashStringFnv1a } from '../core/random/prng.ts';
 import { modelsFor, type PartModel } from '../model/catalog.ts';
-import { resolveAppearance, partPalette, partScale, scaledSocket, type Appearance } from '../model/appearance.ts';
+import { resolveAppearance, partPalette, partScale, scaledSocket, type Appearance, type AppearanceInput } from '../model/appearance.ts';
 import { CHASSIS, type ChassisSpec } from '../model/chassis.ts';
 import {
   MATERIAL_REGIONS,
@@ -27,7 +27,7 @@ export interface RobotRecipe {
   readonly chassi: ChassisId;
   readonly pecas: Readonly<Record<SlotId, PartRecipe>>;
   /** Cores, acabamento e proporções. Ausente = cores de fábrica e proporção 1. */
-  readonly aparencia?: Partial<Appearance>;
+  readonly aparencia?: AppearanceInput;
 }
 
 export interface PlacedPart {
@@ -175,7 +175,10 @@ export function rollRobot(seed: string, chassi: ChassisId = 'larga', nome = 'Rob
     const sameFamily = candidates.filter((m) => m.familia === bodyFamily);
     const freeArm = slot === 'bracoEsquerdo' && !slotRng.nextBoolean(0.6);
     const pool = freeArm || sameFamily.length === 0 ? candidates : sameFamily;
-    const model = slotRng.pickOne(pool);
+    const picked = slotRng.pickOne(pool);
+    // As duas pernas saem do mesmo modelo: esteira com esteira, rodas com rodas, patas com patas.
+    const pairId = slot === 'pernaEsquerda' ? pecas.pernaDireita?.modelo?.replace(/-PD$/, '-PE') : undefined;
+    const model = candidates.find((m) => m.id === pairId) ?? picked;
     const raridade = rarityRng.pickWeighted(RARITIES.map((value) => ({ value, weight: RARITY_WEIGHTS[value] })));
     const partSeed = `${seed}:${slot}:${hashStringFnv1a(`${seed}|${slot}`).toString(16)}`;
     pecas[slot] = recipeFromModel(model, partSeed, raridade);

@@ -8,6 +8,8 @@ import { buildRobot, recipeFromModel, rollRobot, type Robot, type RobotRecipe } 
 import { GENERATOR_VERSION } from '../generators/part.ts';
 import {
   DEFAULT_APPEARANCE,
+  PROPORTION_KEYS,
+  PROPORTION_RANGE,
   PRESET_PALETTES,
   clampProportion,
   isHexColor,
@@ -264,8 +266,14 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
       return { ...state, recipe: withAppearance(recipe, { proporcoes: DEFAULT_APPEARANCE.proporcoes }) };
     case 'proporcao.sortear': {
       const rng = createComponentRng(command.seed ?? `${state.seed}|${JSON.stringify(appearanceOf(recipe).proporcoes)}`, 'estudio', GENERATOR_VERSION, 'proporcoes');
-      const near = (key: ProportionKey): number => clampProportion(key, Math.round(rng.nextRange(0.88, 1.14) * 100) / 100);
-      return { ...state, recipe: withAppearance(recipe, { proporcoes: { altura: near('altura'), ombros: near('ombros'), membros: near('membros'), cabeca: near('cabeca') } }) };
+      // Sorteio livre: usa quase toda a faixa de cada proporção, do robô de 3 cabeças ao de 8.
+      const near = (key: ProportionKey): number => {
+        const [min, max] = PROPORTION_RANGE[key];
+        return clampProportion(key, Math.round(rng.nextRange(min + (max - min) * 0.1, max - (max - min) * 0.1) * 100) / 100);
+      };
+      const proporcoes = {} as Record<ProportionKey, number>;
+      for (const key of PROPORTION_KEYS) proporcoes[key] = near(key);
+      return { ...state, recipe: withAppearance(recipe, { proporcoes }) };
     }
     case 'receita.carregar': {
       const parsed = parseRecipe(command.json);

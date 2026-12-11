@@ -8,6 +8,7 @@ import type { PartModel } from '../../model/catalog.ts';
 import type { Rarity, Vec3 } from '../../model/contract.ts';
 import { motif, type MotifTraits } from '../../model/motifs.ts';
 import { addPoint, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
+import { buildHover, buildMultiLeg, buildTreads, buildWheel } from './locomotion.ts';
 
 export interface BodyBuildOptions {
   readonly model: PartModel;
@@ -337,6 +338,18 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
 
 /** Perna: origem no quadril, convenção do lado esquerdo, desce em -Y até o chão (-0,95 m). */
 export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
+  switch (options.model.locomocao) {
+    case 'esteira':
+      return buildTreads(sketch, options);
+    case 'rodas':
+      return buildWheel(sketch, options);
+    case 'flutuante':
+      return buildHover(sketch, options);
+    case 'multipernas':
+      return buildMultiLeg(sketch, options);
+    default:
+      break;
+  }
   const { model, rng } = options;
   const m = motif(model.familia);
   const level = rarityLevel(options.rarity);

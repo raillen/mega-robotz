@@ -21,7 +21,16 @@ export interface PartModel {
   readonly precisao: number;
   /** Forma da arma de impacto: punho (soco foguete), martelo ou broca. Sem valor, vem do motivo. */
   readonly variante?: ImpactVariant;
+  /** Só nas pernas: como o robô anda. Sem valor, anda em duas pernas. */
+  readonly locomocao?: Locomotion;
 }
+
+/**
+ * Locomoção da peça de perna. Cada lado monta a sua metade (duas esteiras, duas rodas, dois propulsores,
+ * quatro pernas de inseto). O jogo pode usar isso para terreno e movimento, como os 7 tipos dos Medabots.
+ */
+export const LOCOMOTIONS = ['bipede', 'esteira', 'rodas', 'flutuante', 'multipernas'] as const;
+export type Locomotion = (typeof LOCOMOTIONS)[number];
 
 export const IMPACT_VARIANTS = ['punho', 'martelo', 'broca'] as const;
 export type ImpactVariant = (typeof IMPACT_VARIANTS)[number];
@@ -93,6 +102,13 @@ function bodySet(
   BODY_MODELS.push({ id: `${code}-AC`, nome: nomes.costas, encaixe: 'acessorio', peso: peso.costas, ...base });
 }
 
+/** Par de pernas com outra locomoção, para uma família que já tem corpo completo. */
+function legPair(code: string, nome: string, familia: VisualFamily, locomocao: Locomotion, peso: number): void {
+  const base = { nome, familia, locomocao, peso, categoria: 'nenhuma', montagem: 'nenhuma', alcance: 0, municao: 0, dano: 0, precisao: 0 } as const;
+  BODY_MODELS.push({ id: `${code}-PD`, encaixe: 'pernaDireita', ...base });
+  BODY_MODELS.push({ id: `${code}-PE`, encaixe: 'pernaEsquerda', ...base });
+}
+
 bodySet('BSR', 'besouro', { cabeca: 'Elmo Besouro', tronco: 'Tórax Besouro', perna: 'Perna Besouro', costas: 'Élitro Besouro' }, { cabeca: 4, tronco: 5, perna: 4, costas: 4 });
 bodySet('LCN', 'lucano', { cabeca: 'Elmo Lucano', tronco: 'Tórax Lucano', perna: 'Perna Lucano', costas: 'Élitro Lucano' }, { cabeca: 3, tronco: 3, perna: 3, costas: 2 });
 bodySet('FLC', 'falcao', { cabeca: 'Elmo Falcão', tronco: 'Tórax Falcão', perna: 'Perna Falcão', costas: 'Asas Falcão' }, { cabeca: 1, tronco: 2, perna: 1, costas: 1 });
@@ -100,6 +116,16 @@ bodySet('LOB', 'lobo', { cabeca: 'Elmo Lobo', tronco: 'Tórax Lobo', perna: 'Per
 bodySet('DMN', 'demonio', { cabeca: 'Elmo Demônio', tronco: 'Tórax Demônio', perna: 'Perna Demônio', costas: 'Asas Demônio' }, { cabeca: 2, tronco: 3, perna: 2, costas: 2 });
 bodySet('CVL', 'cavaleiro', { cabeca: 'Elmo Cavaleiro', tronco: 'Peitoral Cavaleiro', perna: 'Grevas Cavaleiro', costas: 'Capa Cavaleiro' }, { cabeca: 4, tronco: 4, perna: 4, costas: 3 });
 bodySet('HDR', 'hidra', { cabeca: 'Cabeças Hidra', tronco: 'Tórax Hidra', perna: 'Perna Hidra', costas: 'Cauda Hidra' }, { cabeca: 3, tronco: 4, perna: 4, costas: 3 });
+
+// Locomoções das referências do Medarot R: tanque (TND), rodas (DGI, KKG), flutuante (Airy Ram, ONF) e inseto (Gairot).
+legPair('CRC-ES', 'Esteira Couraça', 'couraceiro', 'esteira', 5);
+legPair('BSR-ES', 'Esteira Besouro', 'besouro', 'esteira', 5);
+legPair('LOB-RD', 'Rodas Lobo', 'lobo', 'rodas', 2);
+legPair('CVL-RD', 'Rodas Cavaleiro', 'cavaleiro', 'rodas', 3);
+legPair('FLC-FL', 'Propulsor Falcão', 'falcao', 'flutuante', 1);
+legPair('DMN-FL', 'Propulsor Demônio', 'demonio', 'flutuante', 2);
+legPair('LCN-MP', 'Patas Lucano', 'lucano', 'multipernas', 3);
+legPair('HDR-MP', 'Patas Hidra', 'hidra', 'multipernas', 4);
 
 export const PART_MODELS: readonly PartModel[] = [...ARM_MODELS, ...BODY_MODELS];
 

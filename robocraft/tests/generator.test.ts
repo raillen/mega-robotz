@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { PART_MODELS, findModel, modelsFor } from '../src/model/catalog.ts';
+import { LOCOMOTIONS, PART_MODELS, findModel, modelsFor } from '../src/model/catalog.ts';
 import { CHASSIS, ROBOT_HEIGHT, boundsInside, boundsOverlap, headHeight, slotEnvelope, slotEnvelopeWorld } from '../src/model/chassis.ts';
+import { DEFAULT_PROPORTIONS, PROPORTION_RANGE, robotStature } from '../src/model/appearance.ts';
 import { CHASSIS_IDS, RARITIES, SLOT_IDS, VISUAL_FAMILIES, type PartRecipe } from '../src/model/contract.ts';
 import { MOTIFS } from '../src/model/motifs.ts';
 import { requiredPointIds } from '../src/model/weapons.ts';
@@ -17,9 +18,58 @@ function mustModel(id: string) {
   return model;
 }
 
-test('proporção: o robô tem entre 5,5 e 6 cabeças de altura (mais alto que chibi)', () => {
+test('proporção: o robô padrão tem entre 5,5 e 6 cabeças de altura', () => {
   const heads = ROBOT_HEIGHT / headHeight();
   assert.ok(heads >= 5.5 && heads <= 6, `proporção ${heads.toFixed(2)}`);
+  const stature = robotStature(DEFAULT_PROPORTIONS, CHASSIS.larga.sockets, headHeight());
+  assert.ok(Math.abs(stature.height - ROBOT_HEIGHT) < 1e-9, `altura ${stature.height}`);
+});
+
+test('proporção livre: do brinquedo de 3 cabeças ao herói de 8, sempre com os pés no chão', () => {
+  const low = (key: keyof typeof PROPORTION_RANGE) => PROPORTION_RANGE[key][0];
+  const high = (key: keyof typeof PROPORTION_RANGE) => PROPORTION_RANGE[key][1];
+  const chibi = { ...DEFAULT_PROPORTIONS, altura: low('altura'), pernas: low('pernas'), tronco: low('tronco'), cabeca: high('cabeca') };
+  const heroi = { ...DEFAULT_PROPORTIONS, altura: high('altura'), pernas: high('pernas'), tronco: high('tronco'), cabeca: low('cabeca') };
+  assert.ok(robotStature(chibi, CHASSIS.larga.sockets, headHeight()).heads <= 3, 'chega a 3 cabeças');
+  assert.ok(robotStature(heroi, CHASSIS.larga.sockets, headHeight()).heads >= 8, 'chega a 8 cabeças');
+  const recipe = rollRobot('altura-livre');
+  for (const proporcoes of [chibi, heroi, DEFAULT_PROPORTIONS]) {
+    const robot = buildRobot({ ...recipe, aparencia: { proporcoes } });
+    assert.deepEqual(robot.diagnostics.filter((d) => d.severity === 'erro'), []);
+    for (const placed of robot.parts.filter((p) => p.slot.startsWith('perna'))) {
+      const foot = placed.socket[1] + placed.part.bounds.min[1] * placed.scale[1];
+      assert.ok(Math.abs(foot) < 0.012, `${placed.slot}: pé em ${foot.toFixed(3)}`);
+    }
+    const torso = robot.parts.find((p) => p.slot === 'tronco');
+    const head = robot.parts.find((p) => p.slot === 'cabeca');
+    assert.ok(torso && head);
+    assert.ok(head.socket[1] >= torso.socket[1] + torso.part.bounds.max[1] * torso.scale[1] - 0.02, 'a cabeça fica em cima do tronco');
+  }
+});
+
+test('locomoção: toda forma de andar tem par de pernas, encosta no chão e sobe até o quadril', () => {
+  for (const locomocao of LOCOMOTIONS.filter((l) => l !== 'bipede')) {
+    const right = modelsFor('pernaDireita').filter((m) => m.locomocao === locomocao);
+    assert.ok(right.length > 0, `${locomocao} tem perna`);
+    for (const model of right) {
+      const pair = findModel(model.id.replace(/-PD$/, '-PE'));
+      assert.equal(pair?.locomocao, locomocao, `${model.id} tem par`);
+      for (const seed of SEEDS) {
+        const { part, diagnostics } = generatePart(recipeFromModel(model, seed, 'comum'), CHASSIS.larga);
+        assert.deepEqual(diagnostics.filter((d) => d.severity === 'erro'), [], model.id);
+        assert.ok(part, model.id);
+        assert.ok(Math.abs(part.bounds.min[1] + 0.95) < 0.012, `${model.id}: chão em ${part.bounds.min[1].toFixed(3)}`);
+        assert.ok(part.bounds.max[1] > -0.06, `${model.id}: chega ao quadril`);
+      }
+    }
+  }
+});
+
+test('robô sorteado: as duas pernas são sempre do mesmo modelo', () => {
+  for (let i = 0; i < 60; i += 1) {
+    const recipe = rollRobot(`pernas-${i}`);
+    assert.equal(recipe.pecas.pernaEsquerda.modelo, recipe.pecas.pernaDireita.modelo.replace(/-PD$/, '-PE'), `semente ${i}`);
+  }
 });
 
 test('os envelopes dos 7 encaixes não se sobrepõem, nas duas armações', () => {

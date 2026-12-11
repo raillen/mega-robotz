@@ -24,7 +24,7 @@ test('aparência: valores fora da faixa e cores inválidas são limpos', () => {
   });
   assert.equal(a.modoCores, 'por_peca');
   assert.equal(a.acabamento, 'acetinado');
-  assert.deepEqual(a.proporcoes, { altura: 1.15, ombros: 0.85, membros: 1, cabeca: 1.1 });
+  assert.deepEqual(a.proporcoes, { altura: 1.6, pernas: 1, tronco: 1, bracos: 1, cabeca: 1.1, ombros: 0.75, membros: 1 });
   assert.deepEqual(a.cores, { placa: '#FF0000' });
 });
 
