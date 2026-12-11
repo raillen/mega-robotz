@@ -44,7 +44,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponCategory, WeaponCategorySpec>> 
     requiredPoint: 'ponto_impacto',
     gridRule: 'Ignora escudo e defesa, como o Hammer de Medabots; empurra o alvo 1 casa.',
     silhouette: 'Peso grande na ponta.',
-    implemented: false,
+    implemented: true,
   },
   tiro: {
     id: 'tiro',
@@ -66,7 +66,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponCategory, WeaponCategorySpec>> 
     requiredPoint: 'saida_disparo',
     gridRule: 'Vários disparos fracos, cada um acerta uma peça sorteada.',
     silhouette: 'Feixe de canos.',
-    implemented: false,
+    implemented: true,
   },
   canhao: {
     id: 'canhao',

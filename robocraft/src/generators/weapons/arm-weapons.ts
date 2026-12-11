@@ -2,10 +2,11 @@
 // e cria o ponto nomeado obrigatório da família. Em repouso o braço aponta para -Y;
 // quando o robô mira, a animação gira o ombro e o mesmo eixo passa a apontar para o alvo.
 
-import { pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushBeam, pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
-import type { PartModel } from '../../model/catalog.ts';
+import type { ImpactVariant, PartModel } from '../../model/catalog.ts';
 import type { MountMode } from '../../model/contract.ts';
+import { motif } from '../../model/motifs.ts';
 import type { ArmFrame } from '../parts/arm.ts';
 import { addPoint, sides, type PartSketch } from '../sketch.ts';
 
@@ -21,7 +22,7 @@ const DOWN = [0, -1, 0] as const;
 /** Lâmina: longa e fina, passa da mão. Na mão vira o próprio antebraço; no antebraço fica presa na face externa. */
 export function buildBlade(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
   const { model, level, rng } = options;
-  const vespa = model.familia === 'vespa';
+  const vespa = motif(model.familia).esguio;
   const width = (vespa ? 0.045 : 0.075) * rng.nextRange(0.92, 1.08);
   const thickness = vespa ? 0.012 : 0.02;
 
@@ -72,7 +73,7 @@ export function buildBlade(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
 /** Tiro: o antebraço termina numa arma de cano único (como o revólver do Metabee). */
 export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
   const { model, level, rng } = options;
-  const vespa = model.familia === 'vespa';
+  const vespa = motif(model.familia).esguio;
   const z = arm.forearmCenterZ;
 
   // Corpo da arma no lugar da mão.
@@ -144,9 +145,9 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
 /** Explosivo: casulo de mísseis na frente do antebraço. Munição = número de tubos. */
 export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
   const { model, level } = options;
-  const vespa = model.familia === 'vespa';
+  const vespa = motif(model.familia).esguio;
   const tubes = Math.max(2, Math.min(8, model.municao || 4));
-  const cols = 2;
+  const cols = tubes > 4 ? 3 : 2;
   const rows = Math.ceil(tubes / cols);
   const tubeRadius = vespa ? 0.014 : 0.018;
   const spacing = tubeRadius * 2.6;
@@ -181,7 +182,8 @@ export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: Weap
         length: 0.024,
         radiusBottom: tubeRadius,
         radiusTop: tubeRadius,
-        sides: sides(sketch, 6),
+        // Com muitos tubos, boca quadrada: mantém o casulo dentro do orçamento do robô.
+        sides: tubes > 4 ? 4 : sides(sketch, 6),
         caps: false,
       });
       if (level >= 2) {
@@ -204,7 +206,7 @@ export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: Weap
 /** Óptico: canhão de laser na frente do antebraço, lente emissiva na ponta e aletas de resfriamento. */
 export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
   const { model, level, rng } = options;
-  const vespa = model.familia === 'vespa';
+  const vespa = motif(model.familia).esguio;
   const radius = (vespa ? 0.03 : 0.042) * rng.nextRange(0.95, 1.05);
   const z = arm.forearmFrontZ + radius + 0.006;
   const top = arm.forearmTopY - 0.01;
@@ -252,4 +254,110 @@ export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
   }
   addPoint(sketch, 'emissor', [arm.axisX, bottom - 0.024, z], DOWN);
   addPoint(sketch, 'bateria', [arm.axisX, top - 0.04, z + radius], [0, 0, 1], true);
+}
+
+/**
+ * Rajada (metralhadora giratória): feixe de canos em círculo na frente do antebraço, a mão continua livre.
+ * Número de canos vem do peso: 3 numa peça fina, 4 a 6 numa pesada. Caixa de munição na face externa.
+ */
+export function buildGatling(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { model, level, rng } = options;
+  const slim = motif(model.familia).esguio;
+  const barrels = slim ? 3 : model.peso >= 5 ? 6 : model.peso >= 3 ? 5 : 4;
+  const ring = (slim ? 0.02 : 0.026) * rng.nextRange(0.95, 1.05);
+  const barrelR = slim ? 0.008 : 0.01;
+  const housingR = ring + barrelR + 0.014;
+  const cz = arm.forearmFrontZ + housingR + 0.006;
+  const top = arm.forearmTopY - 0.02;
+  const housingH = 0.12;
+  const barrelTop = top - housingH;
+  const length = Math.min(0.32, 0.18 + model.alcance * 0.02);
+  const bottom = barrelTop - length;
+
+  // Carcaça: cilindro grosso encostado na frente do antebraço.
+  pushCylinder(sketch.regions.placa, { center: [arm.axisX, top - housingH / 2, cz], length: housingH, radiusBottom: housingR * 0.9, radiusTop: housingR, sides: sides(sketch, 6) });
+  // Caixa de munição na face externa.
+  pushBox(sketch.regions.junta, [arm.forearmOuterX + 0.016, top - 0.05, arm.forearmCenterZ], [0.03, 0.08, 0.06]);
+
+  for (let i = 0; i < barrels; i += 1) {
+    const angle = (i / barrels) * Math.PI * 2;
+    const x = arm.axisX + Math.cos(angle) * ring;
+    const z = cz + Math.sin(angle) * ring;
+    pushCylinder(sketch.regions.junta, { center: [x, barrelTop - length / 2, z], length, radiusBottom: barrelR, radiusTop: barrelR, sides: 4, caps: false });
+  }
+  // Anéis que seguram os canos: o do meio e o da boca.
+  pushCylinder(sketch.regions.acento, { center: [arm.axisX, barrelTop - length * 0.45, cz], length: 0.02, radiusBottom: ring + barrelR + 0.006, radiusTop: ring + barrelR + 0.006, sides: sides(sketch, 6), caps: false });
+  pushCylinder(sketch.regions.junta, { center: [arm.axisX, bottom + 0.012, cz], length: 0.024, radiusBottom: ring + barrelR + 0.004, radiusTop: ring + barrelR + 0.004, sides: sides(sketch, 6), caps: false });
+  if (level >= 2) {
+    // Faixa de destaque na carcaça.
+    pushCylinder(sketch.regions.acento, { center: [arm.axisX, top - 0.03, cz], length: 0.02, radiusBottom: housingR + 0.003, radiusTop: housingR + 0.003, sides: sides(sketch, 6), caps: false });
+  }
+  if (level >= 4) {
+    pushBox(sketch.regions.emissivo, [arm.axisX, bottom + 0.004, cz], [ring * 1.1, 0.006, ring * 1.1]);
+  }
+  addPoint(sketch, 'saida_disparo', [arm.axisX, bottom, cz], DOWN);
+  addPoint(sketch, 'motor_rajada', [arm.axisX, top - housingH / 2, cz + housingR], [0, 0, 1], true);
+}
+
+/**
+ * Impacto: peso grande na ponta, no lugar da mão. Três formas: punho (soco), martelo e broca.
+ * Sem variante na tabela, a família escolhe: esguio vira martelo, pesado vira punho.
+ */
+export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { model, level, rng } = options;
+  const variant: ImpactVariant = model.variante ?? (motif(model.familia).esguio ? 'martelo' : 'punho');
+  const z = arm.forearmCenterZ;
+  const b = Math.min(1.2, Math.max(0.85, arm.bulk));
+
+  // Pistão no pulso: o golpe "dispara" daqui.
+  pushCylinder(sketch.regions.junta, { center: [arm.axisX, arm.wristY - 0.02, z], length: 0.04, radiusBottom: 0.032, radiusTop: 0.032, sides: sides(sketch, 6) });
+  const start = arm.wristY - 0.04;
+
+  if (variant === 'punho') {
+    // Punho gigante com soqueira na base.
+    const h = 0.13 * rng.nextRange(0.95, 1.05);
+    const w = 0.13 * b;
+    pushFrustum(sketch.regions.placa, { center: [arm.axisX, start - h / 2, z + 0.005], length: h, bottom: [w, w * 1.05], top: [w * 0.85, w * 0.95] });
+    pushBox(sketch.regions.acento, [arm.axisX, start - h - 0.012, z + 0.005], [w * 0.92, 0.024, w * 0.98]);
+    // Polegar na face interna.
+    pushBox(sketch.regions.placa, [arm.axisX - w / 2 - 0.008, start - h * 0.45, z + 0.02], [0.02, h * 0.5, 0.04]);
+    if (level >= 2) {
+      // Anel de foguete no pulso: soco foguete.
+      pushCylinder(sketch.regions.emissivo, { center: [arm.axisX, start + 0.004, z], length: 0.008, radiusBottom: 0.038, radiusTop: 0.038, sides: sides(sketch, 6), caps: false });
+    }
+    addPoint(sketch, 'ponto_impacto', [arm.axisX, start - h - 0.024, z + 0.005], DOWN);
+    return;
+  }
+
+  if (variant === 'martelo') {
+    // Cabo e cabeça atravessada (de frente para trás). Bate com a face da frente.
+    const handle = 0.15;
+    pushCylinder(sketch.regions.junta, { center: [arm.axisX, start - handle / 2, z], length: handle, radiusBottom: 0.016, radiusTop: 0.018, sides: sides(sketch, 6) });
+    const headY = start - handle - 0.045;
+    const headL = Math.min(0.24, 0.18 + model.peso * 0.012);
+    const headW = 0.085 * b;
+    pushBox(sketch.regions.placa, [arm.axisX, headY, z], [headW, 0.1, headL]);
+    for (const side of [-1, 1]) {
+      pushBox(sketch.regions.acento, [arm.axisX, headY, z + side * (headL / 2 + 0.008)], [headW * 1.08, 0.11, 0.016]);
+    }
+    if (level >= 3) {
+      pushBox(sketch.regions.emissivo, [arm.axisX + headW / 2 + 0.003, headY, z], [0.006, 0.03, headL * 0.5]);
+    }
+    addPoint(sketch, 'ponto_impacto', [arm.axisX, headY, z + headL / 2 + 0.016], [0, 0, 1]);
+    return;
+  }
+
+  // Broca: cone com anéis em espiral, gira no golpe. Clássico de super robô.
+  const collarR = 0.055 * b;
+  pushCylinder(sketch.regions.acento, { center: [arm.axisX, start - 0.015, z], length: 0.03, radiusBottom: collarR, radiusTop: collarR * 0.9, sides: sides(sketch, 8) });
+  const coneTop = start - 0.03;
+  const coneL = Math.min(0.3, 0.22 + model.peso * 0.015);
+  pushCylinder(sketch.regions.placa, { center: [arm.axisX, coneTop - coneL / 2, z], length: coneL, radiusBottom: 0, radiusTop: collarR * 0.95, sides: sides(sketch, 6) });
+  for (let i = 0; i < 3; i += 1) {
+    const t = 0.2 + i * 0.25;
+    const y = coneTop - coneL * t;
+    const r = collarR * 0.95 * (1 - t) + 0.006;
+    pushBeam(sketch.regions.junta, [arm.axisX - r, y + 0.012, z - r * 0.3], [arm.axisX + r, y - 0.012, z + r * 0.3], [0.012, 0.016], [0.012, 0.016]);
+  }
+  addPoint(sketch, 'ponto_impacto', [arm.axisX, coneTop - coneL, z], DOWN);
 }

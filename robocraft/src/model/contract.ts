@@ -43,7 +43,11 @@ export type Rarity = (typeof RARITIES)[number];
 export const MATERIAL_REGIONS = ['placa', 'junta', 'acento', 'emissivo'] as const;
 export type MaterialRegion = (typeof MATERIAL_REGIONS)[number];
 
-export const VISUAL_FAMILIES = ['vespa', 'couraceiro'] as const;
+/**
+ * Famílias visuais: cada uma é um MOTIVO (bicho, mito ou arquétipo) que dá identidade ao robô.
+ * A tabela de traços de cada família está em src/model/motifs.ts.
+ */
+export const VISUAL_FAMILIES = ['vespa', 'couraceiro', 'besouro', 'lucano', 'falcao', 'lobo', 'demonio', 'cavaleiro', 'hidra'] as const;
 export type VisualFamily = (typeof VISUAL_FAMILIES)[number];
 
 export const CHASSIS_IDS = ['larga', 'esguia'] as const;

@@ -19,7 +19,12 @@ export interface PartModel {
   readonly municao: number;
   readonly dano: number;
   readonly precisao: number;
+  /** Forma da arma de impacto: punho (soco foguete), martelo ou broca. Sem valor, vem do motivo. */
+  readonly variante?: ImpactVariant;
 }
+
+export const IMPACT_VARIANTS = ['punho', 'martelo', 'broca'] as const;
+export type ImpactVariant = (typeof IMPACT_VARIANTS)[number];
 
 const ARM_MODELS: PartModel[] = [];
 
@@ -29,7 +34,7 @@ function armPair(
   familia: VisualFamily,
   categoria: WeaponCategory,
   montagem: MountMode,
-  stats: Pick<PartModel, 'peso' | 'alcance' | 'municao' | 'dano' | 'precisao'>,
+  stats: Pick<PartModel, 'peso' | 'alcance' | 'municao' | 'dano' | 'precisao' | 'variante'>,
 ): void {
   ARM_MODELS.push({ id: `${code}-BD`, nome, encaixe: 'bracoDireito', familia, categoria, montagem, ...stats });
   ARM_MODELS.push({ id: `${code}-BE`, nome, encaixe: 'bracoEsquerdo', familia, categoria, montagem, ...stats });
@@ -44,6 +49,22 @@ armPair('CRC-03', 'Morteiro Couraça', 'couraceiro', 'explosivo', 'antebraco', {
 armPair('CRC-04', 'Raio Couraça', 'couraceiro', 'optico', 'antebraco', { peso: 4, alcance: 8, municao: 0, dano: 40, precisao: 75 });
 armPair('VSP-04', 'Feixe Vespa', 'vespa', 'optico', 'antebraco', { peso: 2, alcance: 9, municao: 0, dano: 28, precisao: 85 });
 
+// Uma arma de assinatura por família (a primeira) e uma segunda que combina com o motivo.
+armPair('BSR-01', 'Metralhadora Besouro', 'besouro', 'rajada', 'antebraco', { peso: 4, alcance: 5, municao: 0, dano: 12, precisao: 60 });
+armPair('BSR-02', 'Broca Besouro', 'besouro', 'impacto', 'mao', { peso: 5, alcance: 1, municao: 0, dano: 50, precisao: 60, variante: 'broca' });
+armPair('LCN-01', 'Tesoura Lucano', 'lucano', 'lamina', 'mao', { peso: 3, alcance: 1, municao: 0, dano: 44, precisao: 70 });
+armPair('LCN-02', 'Martelo Lucano', 'lucano', 'impacto', 'mao', { peso: 4, alcance: 1, municao: 0, dano: 46, precisao: 55, variante: 'martelo' });
+armPair('FLC-01', 'Rifle Falcão', 'falcao', 'tiro', 'mao', { peso: 2, alcance: 8, municao: 0, dano: 26, precisao: 85 });
+armPair('FLC-02', 'Asa-lâmina Falcão', 'falcao', 'lamina', 'antebraco', { peso: 2, alcance: 1, municao: 0, dano: 34, precisao: 75 });
+armPair('LOB-01', 'Garra Lobo', 'lobo', 'lamina', 'mao', { peso: 3, alcance: 1, municao: 0, dano: 40, precisao: 70 });
+armPair('LOB-02', 'Soco Lobo', 'lobo', 'impacto', 'mao', { peso: 3, alcance: 1, municao: 0, dano: 42, precisao: 65, variante: 'punho' });
+armPair('DMN-01', 'Olho Demônio', 'demonio', 'optico', 'antebraco', { peso: 3, alcance: 8, municao: 0, dano: 36, precisao: 80 });
+armPair('DMN-02', 'Foice Demônio', 'demonio', 'lamina', 'antebraco', { peso: 3, alcance: 1, municao: 0, dano: 42, precisao: 65 });
+armPair('CVL-01', 'Espada Cavaleiro', 'cavaleiro', 'lamina', 'mao', { peso: 4, alcance: 1, municao: 0, dano: 50, precisao: 65 });
+armPair('CVL-02', 'Manopla Cavaleiro', 'cavaleiro', 'impacto', 'mao', { peso: 5, alcance: 1, municao: 0, dano: 48, precisao: 60, variante: 'punho' });
+armPair('HDR-01', 'Metralhadora Hidra', 'hidra', 'rajada', 'antebraco', { peso: 4, alcance: 4, municao: 0, dano: 10, precisao: 55 });
+armPair('HDR-02', 'Ninho Hidra', 'hidra', 'explosivo', 'antebraco', { peso: 4, alcance: 6, municao: 6, dano: 30, precisao: 100 });
+
 const BODY_MODELS: PartModel[] = [
   { id: 'VSP-CB', nome: 'Elmo Vespa', encaixe: 'cabeca', familia: 'vespa', categoria: 'nenhuma', montagem: 'nenhuma', peso: 1, alcance: 0, municao: 0, dano: 0, precisao: 0 },
   { id: 'CRC-CB', nome: 'Elmo Couraça', encaixe: 'cabeca', familia: 'couraceiro', categoria: 'nenhuma', montagem: 'nenhuma', peso: 3, alcance: 0, municao: 0, dano: 0, precisao: 0 },
@@ -56,6 +77,29 @@ const BODY_MODELS: PartModel[] = [
   { id: 'VSP-AC', nome: 'Mochila Vespa', encaixe: 'acessorio', familia: 'vespa', categoria: 'nenhuma', montagem: 'nenhuma', peso: 1, alcance: 0, municao: 0, dano: 0, precisao: 0 },
   { id: 'CRC-AC', nome: 'Mochila Couraça', encaixe: 'acessorio', familia: 'couraceiro', categoria: 'nenhuma', montagem: 'nenhuma', peso: 3, alcance: 0, municao: 0, dano: 0, precisao: 0 },
 ];
+
+/** Corpo completo de uma família: cabeça, tronco, as duas pernas e as costas. */
+function bodySet(
+  code: string,
+  familia: VisualFamily,
+  nomes: { readonly cabeca: string; readonly tronco: string; readonly perna: string; readonly costas: string },
+  peso: { readonly cabeca: number; readonly tronco: number; readonly perna: number; readonly costas: number },
+): void {
+  const base = { familia, categoria: 'nenhuma', montagem: 'nenhuma', alcance: 0, municao: 0, dano: 0, precisao: 0 } as const;
+  BODY_MODELS.push({ id: `${code}-CB`, nome: nomes.cabeca, encaixe: 'cabeca', peso: peso.cabeca, ...base });
+  BODY_MODELS.push({ id: `${code}-TR`, nome: nomes.tronco, encaixe: 'tronco', peso: peso.tronco, ...base });
+  BODY_MODELS.push({ id: `${code}-PD`, nome: nomes.perna, encaixe: 'pernaDireita', peso: peso.perna, ...base });
+  BODY_MODELS.push({ id: `${code}-PE`, nome: nomes.perna, encaixe: 'pernaEsquerda', peso: peso.perna, ...base });
+  BODY_MODELS.push({ id: `${code}-AC`, nome: nomes.costas, encaixe: 'acessorio', peso: peso.costas, ...base });
+}
+
+bodySet('BSR', 'besouro', { cabeca: 'Elmo Besouro', tronco: 'Tórax Besouro', perna: 'Perna Besouro', costas: 'Élitro Besouro' }, { cabeca: 4, tronco: 5, perna: 4, costas: 4 });
+bodySet('LCN', 'lucano', { cabeca: 'Elmo Lucano', tronco: 'Tórax Lucano', perna: 'Perna Lucano', costas: 'Élitro Lucano' }, { cabeca: 3, tronco: 3, perna: 3, costas: 2 });
+bodySet('FLC', 'falcao', { cabeca: 'Elmo Falcão', tronco: 'Tórax Falcão', perna: 'Perna Falcão', costas: 'Asas Falcão' }, { cabeca: 1, tronco: 2, perna: 1, costas: 1 });
+bodySet('LOB', 'lobo', { cabeca: 'Elmo Lobo', tronco: 'Tórax Lobo', perna: 'Perna Lobo', costas: 'Cauda Lobo' }, { cabeca: 2, tronco: 3, perna: 2, costas: 2 });
+bodySet('DMN', 'demonio', { cabeca: 'Elmo Demônio', tronco: 'Tórax Demônio', perna: 'Perna Demônio', costas: 'Asas Demônio' }, { cabeca: 2, tronco: 3, perna: 2, costas: 2 });
+bodySet('CVL', 'cavaleiro', { cabeca: 'Elmo Cavaleiro', tronco: 'Peitoral Cavaleiro', perna: 'Grevas Cavaleiro', costas: 'Capa Cavaleiro' }, { cabeca: 4, tronco: 4, perna: 4, costas: 3 });
+bodySet('HDR', 'hidra', { cabeca: 'Cabeças Hidra', tronco: 'Tórax Hidra', perna: 'Perna Hidra', costas: 'Cauda Hidra' }, { cabeca: 3, tronco: 4, perna: 4, costas: 3 });
 
 export const PART_MODELS: readonly PartModel[] = [...ARM_MODELS, ...BODY_MODELS];
 

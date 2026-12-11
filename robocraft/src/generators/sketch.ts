@@ -2,7 +2,8 @@
 // Os geradores desenham aqui na convenção do lado esquerdo; o montador espelha o lado direito.
 
 import { createMeshBuilder, normalize, type MeshBuilder } from '../core/geometry/mesh.ts';
-import type { MaterialRegion, NamedPoint, Rarity, Vec3 } from '../model/contract.ts';
+import type { MaterialRegion, NamedPoint, Rarity, Vec3, VisualFamily } from '../model/contract.ts';
+import { MOTIFS } from '../model/motifs.ts';
 
 /** Nível de detalhe: 0 = perto da câmera, 2 = longe. */
 export type Lod = 0 | 1 | 2;
@@ -50,9 +51,9 @@ export function rarityLevel(rarity: Rarity): number {
   }
 }
 
-/** Volume base da família visual. Vespa é fina e afunilada, Couraceiro é largo e blindado. */
-export function familyBulk(familia: 'vespa' | 'couraceiro', peso: number): number {
-  const base = familia === 'vespa' ? 0.82 : 1.12;
+/** Volume base da família visual (tabela de motivos) somado ao peso da peça. */
+export function familyBulk(familia: VisualFamily, peso: number): number {
+  const base = MOTIFS[familia].bulk;
   const fromWeight = (Math.max(1, Math.min(5, peso)) - 3) * 0.05;
   return Math.max(0.72, Math.min(1.25, base + fromWeight));
 }

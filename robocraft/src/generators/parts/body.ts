@@ -1,10 +1,12 @@
-// Peças de corpo: cabeça, tronco, perna e mochila (acessório). Por enquanto são peças "cinza":
-// forma por família e raridade, sem arma. Cabeça e mochila com arma entram na próxima etapa.
+// Peças de corpo: cabeça, tronco, perna e costas (acessório).
+// A forma vem do MOTIVO da família (src/model/motifs.ts): coroa, olhos, máscara, peito, pernas e costas.
+// Medidas de cada traço são autorais; o motivo só escolhe QUAL traço entra.
 
-import { pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushBeam, pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { PartModel } from '../../model/catalog.ts';
-import type { Rarity } from '../../model/contract.ts';
+import type { Rarity, Vec3 } from '../../model/contract.ts';
+import { motif, type MotifTraits } from '../../model/motifs.ts';
 import { addPoint, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
 
 export interface BodyBuildOptions {
@@ -18,66 +20,231 @@ function softBulk(bulk: number): number {
   return 1 + (bulk - 1) * 0.4;
 }
 
-/** Cabeça: origem no pescoço, cresce em +Y até 0,31 m. O visor emissivo olha para +Z. */
+/** Limite lateral da coroa (o envelope da cabeça vai até 0,16 m). */
+const CROWN_MAX_X = 0.135;
+
+function clampX(x: number): number {
+  return Math.max(-CROWN_MAX_X, Math.min(CROWN_MAX_X, x));
+}
+
+interface SkullSpec {
+  /** Centro da cabeça em X. A hidra tem duas, lado a lado. */
+  readonly cx: number;
+  /** Escala da cabeça (1 = cabeça única). */
+  readonly scale: number;
+  readonly eyeId: string;
+  readonly napeId: string;
+  /** Lado de fora da cabeça na hidra (-1 ou 1); 0 = cabeça única. */
+  readonly outerSide: -1 | 0 | 1;
+}
+
+/** Cabeça: origem no pescoço. O crânio vai até ~0,25 m; a coroa pode subir até 0,44 m. */
 export function buildHead(sketch: PartSketch, options: BodyBuildOptions): void {
+  const m = motif(options.model.familia);
+  if (m.cabecas === 2) {
+    // Duas cabeças afastadas, com um vão entre elas: precisa ler como "duas" de longe.
+    buildSkull(sketch, options, m, { cx: -0.088, scale: 0.55, eyeId: 'olho', napeId: 'nuca', outerSide: -1 });
+    buildSkull(sketch, options, m, { cx: 0.088, scale: 0.55, eyeId: 'olho_2', napeId: 'nuca_2', outerSide: 1 });
+    return;
+  }
+  buildSkull(sketch, options, m, { cx: 0, scale: 1, eyeId: 'olho', napeId: 'nuca', outerSide: 0 });
+}
+
+function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTraits, spec: SkullSpec): void {
   const { model, rng } = options;
   const level = rarityLevel(options.rarity);
-  const vespa = model.familia === 'vespa';
   const bulk = softBulk(familyBulk(model.familia, model.peso));
+  const { cx, scale } = spec;
+  const twin = spec.outerSide !== 0;
 
-  pushCylinder(sketch.regions.junta, { center: [0, 0.03, 0], length: 0.06, radiusBottom: 0.045, radiusTop: 0.04, sides: sides(sketch, 8) });
+  const neck = Math.max(0.75, scale);
+  pushCylinder(sketch.regions.junta, { center: [cx, 0.03, 0], length: 0.06, radiusBottom: 0.045 * neck, radiusTop: 0.04 * neck, sides: sides(sketch, twin ? 4 : 8) });
 
-  const skullW = Math.min(0.24, (vespa ? 0.17 : 0.21) * bulk * rng.nextRange(0.95, 1.05));
-  const skullD = vespa ? 0.2 : 0.23;
+  const skullW = Math.min(0.24, (m.esguio ? 0.17 : 0.21) * bulk * rng.nextRange(0.95, 1.05)) * scale;
+  const skullD = (m.esguio ? 0.2 : 0.23) * (twin ? 0.85 : 1);
   const skullBottom = 0.055;
-  const skullTop = vespa ? 0.25 : 0.24;
+  const skullTop = twin ? 0.22 : m.esguio ? 0.25 : 0.24;
   pushFrustum(sketch.regions.placa, {
-    center: [0, (skullBottom + skullTop) / 2, 0],
+    center: [cx, (skullBottom + skullTop) / 2, 0],
     length: skullTop - skullBottom,
     bottom: [skullW * 0.85, skullD * 0.9],
     top: [skullW, skullD],
   });
 
-  // Visor: faixa emissiva na frente. É o "olho" do robô.
   const visorY = skullBottom + (skullTop - skullBottom) * 0.55;
   const frontZ = skullD / 2;
-  pushBox(sketch.regions.emissivo, [0, visorY, frontZ + 0.006], [skullW * (vespa ? 0.55 : 0.75), vespa ? 0.03 : 0.025, 0.012]);
-  addPoint(sketch, 'olho', [0, visorY, frontZ + 0.012], [0, 0, 1]);
+  const eyeZ = buildEyes(sketch, m, cx, skullW, visorY, frontZ, scale);
+  addPoint(sketch, spec.eyeId, [cx, visorY, eyeZ], [0, 0, 1]);
 
-  if (vespa) {
-    // Antenas gêmeas: silhueta fina e alta.
+  buildMask(sketch, m, cx, skullW, skullBottom, visorY, frontZ);
+  buildCrown(sketch, m, cx, skullW, skullD, skullTop, visorY, frontZ, scale);
+
+  if (!m.esguio && !twin && m.coroa !== 'chifres_curvos') {
+    // Protetores laterais: lê como capacete.
     for (const side of [-1, 1]) {
-      pushFrustum(sketch.regions.acento, {
-        center: [side * skullW * 0.3, skullTop + 0.03, -0.02],
-        length: 0.06,
-        bottom: [0.018, 0.018],
-        top: [0.006, 0.006],
-      });
-    }
-  } else {
-    // Crista central: silhueta de capacete.
-    pushFrustum(sketch.regions.acento, {
-      center: [0, skullTop + 0.025, -0.01],
-      length: 0.05,
-      bottom: [0.03, skullD * 0.8],
-      top: [0.018, skullD * 0.5],
-    });
-    // Protetores laterais.
-    for (const side of [-1, 1]) {
-      pushBox(sketch.regions.junta, [side * (skullW / 2 + 0.006), visorY - 0.02, 0], [0.012, 0.08, skullD * 0.5]);
+      pushBox(sketch.regions.junta, [cx + side * (skullW / 2 + 0.006), visorY - 0.02, 0], [0.012, 0.08, skullD * 0.5]);
     }
   }
-  for (let i = 0; i < Math.min(level, 2); i += 1) {
-    pushBox(sketch.regions.acento, [0, skullBottom + 0.02 + i * 0.03, frontZ + 0.004], [skullW * 0.3, 0.012, 0.008]);
+  // Raridade: listras nas laterais do crânio (só no lado de fora, na hidra).
+  const stripeSides = spec.outerSide === 0 ? [-1, 1] : [spec.outerSide];
+  for (let i = 0; i < Math.min(level, twin ? 1 : 2); i += 1) {
+    for (const side of stripeSides) {
+      pushBox(sketch.regions.acento, [cx + side * (skullW / 2 + 0.004), skullBottom + 0.03 + i * 0.035, -0.01], [0.008, 0.015, skullD * 0.4]);
+    }
   }
-  addPoint(sketch, 'nuca', [0, visorY, -skullD / 2], [0, 0, -1], true);
+  addPoint(sketch, spec.napeId, [cx, visorY, -skullD / 2], [0, 0, -1], true);
 }
 
-/** Tronco: origem na cintura, cresce em +Y até 0,50 m. O núcleo emissivo fica no peito. */
+/** Olhos. Devolve o Z da frente do olho, para o ponto nomeado. */
+function buildEyes(sketch: PartSketch, m: MotifTraits, cx: number, skullW: number, visorY: number, frontZ: number, scale: number): number {
+  const glow = sketch.regions.emissivo;
+  switch (m.olhos) {
+    case 'visor':
+      pushBox(glow, [cx, visorY, frontZ + 0.006], [skullW * (m.esguio ? 0.55 : 0.75), m.esguio ? 0.03 : 0.025, 0.012]);
+      return frontZ + 0.012;
+    case 'fenda':
+      // Viseira em fenda com corte vertical (T): elmo de cavaleiro, olhar de predador.
+      pushBox(glow, [cx, visorY, frontZ + 0.005], [skullW * 0.7, 0.012, 0.01]);
+      pushBox(glow, [cx, visorY - 0.03, frontZ + 0.005], [0.012, 0.05, 0.01]);
+      return frontZ + 0.01;
+    case 'olhos_duplos':
+      // Dois olhos inclinados para cima: cara de herói ou de fera.
+      for (const side of [-1, 1]) {
+        pushBeam(glow, [cx + side * 0.018, visorY - 0.008, frontZ + 0.006], [cx + side * skullW * 0.42, visorY + 0.014, frontZ + 0.006], [0.032, 0.012], [0.018, 0.012]);
+      }
+      return frontZ + 0.012;
+    case 'olhos_compostos': {
+      // Olhos de inseto: grandes e saltados, um de cada lado.
+      const r = skullW * 0.17;
+      for (const side of [-1, 1]) {
+        pushCylinder(glow, { center: [cx + side * skullW * 0.3, visorY, frontZ + 0.004], length: 0.03, radiusBottom: r, radiusTop: r * 0.8, sides: sides(sketch, 6), axis: 'z' });
+      }
+      return frontZ + 0.019;
+    }
+    case 'monoolho': {
+      // Olho único redondo com anel escuro: lê de longe, até numa cabeça pequena.
+      const r = 0.032 * Math.max(0.8, scale);
+      pushCylinder(sketch.regions.junta, { center: [cx, visorY, frontZ + 0.004], length: 0.012, radiusBottom: r * 1.35, radiusTop: r * 1.35, sides: sides(sketch, 6), axis: 'z', caps: false });
+      pushCylinder(glow, { center: [cx, visorY, frontZ + 0.014], length: 0.012, radiusBottom: r, radiusTop: r * 0.85, sides: sides(sketch, 6), axis: 'z' });
+      return frontZ + 0.02;
+    }
+  }
+}
+
+/** Parte de baixo do rosto. */
+function buildMask(sketch: PartSketch, m: MotifTraits, cx: number, skullW: number, skullBottom: number, visorY: number, frontZ: number): void {
+  const { regions } = sketch;
+  switch (m.mascara) {
+    case 'liso':
+      return;
+    case 'focinho':
+      // Focinho para a frente, com a ponta escura (nariz).
+      pushFrustum(regions.placa, { center: [cx, skullBottom + 0.04, frontZ + 0.035], length: 0.07, axis: 'z', bottom: [skullW * 0.55, 0.06], top: [skullW * 0.4, 0.045] });
+      if (skullW > 0.14) pushBox(regions.junta, [cx, skullBottom + 0.05, frontZ + 0.072], [skullW * 0.22, 0.022, 0.008]);
+      return;
+    case 'bico':
+      // Bico curvo para baixo.
+      pushBeam(regions.acento, [cx, visorY - 0.025, frontZ - 0.01], [cx, visorY - 0.075, frontZ + 0.085], [skullW * 0.5, 0.05], [0.008, 0.008]);
+      return;
+    case 'mandibula':
+      // Mandíbula escura e duas presas.
+      pushBox(regions.junta, [cx, skullBottom + 0.03, frontZ + 0.008], [skullW * 0.62, 0.05, 0.016]);
+      for (const side of [-1, 1]) {
+        pushBeam(regions.acento, [cx + side * skullW * 0.22, skullBottom + 0.035, frontZ + 0.01], [cx + side * skullW * 0.18, skullBottom - 0.025, frontZ + 0.02], [0.022, 0.016], [0, 0]);
+      }
+      return;
+  }
+}
+
+/** Coroa: o traço mais forte da silhueta. Sempre na cor de destaque. */
+function buildCrown(
+  sketch: PartSketch,
+  m: MotifTraits,
+  cx: number,
+  skullW: number,
+  skullD: number,
+  top: number,
+  visorY: number,
+  frontZ: number,
+  scale: number,
+): void {
+  const accent = sketch.regions.acento;
+  const at = (x: number, y: number, z: number): Vec3 => [clampX(cx + x), y, z];
+  switch (m.coroa) {
+    case 'nenhuma':
+      // Sobrancelha (e domo, na cabeça única): cabeça de serpente.
+      if (scale >= 1) pushFrustum(accent, { center: [cx, top + 0.01, -0.01], length: 0.02, bottom: [skullW * 0.75, skullD * 0.75], top: [skullW * 0.5, skullD * 0.55] });
+      pushBox(accent, [cx, visorY + 0.03 * scale, frontZ + 0.004], [skullW * 0.8, 0.016, 0.014]);
+      return;
+    case 'antenas':
+      for (const side of [-1, 1]) {
+        pushBeam(accent, at(side * skullW * 0.25, top - 0.01, -0.02), at(side * skullW * 0.5, top + 0.1, 0.01), [0.018, 0.018], [0.005, 0.005]);
+      }
+      return;
+    case 'crista':
+      pushFrustum(accent, { center: [cx, top + 0.025, -0.01], length: 0.05, bottom: [0.03, skullD * 0.8], top: [0.018, skullD * 0.5] });
+      return;
+    case 'chifre': {
+      // Chifre único que sobe e vai para a frente, com a ponta bifurcada (besouro-rinoceronte).
+      const p0 = at(0, top - 0.02, frontZ - 0.035);
+      const p1 = at(0, top + 0.075, frontZ + 0.015);
+      const p2 = at(0, top + 0.155, frontZ - 0.005);
+      pushBeam(accent, p0, p1, [0.08, 0.066], [0.058, 0.05]);
+      pushBeam(accent, p1, p2, [0.058, 0.05], [0.036, 0.032]);
+      for (const side of [-1, 1]) {
+        pushBeam(accent, p2, at(side * 0.035, top + 0.19, frontZ - 0.035), [0.03, 0.026], [0, 0]);
+      }
+      return;
+    }
+    case 'pincas':
+      // Duas pinças que abrem e voltam para dentro (besouro-veado), cada uma com um dente.
+      for (const side of [-1, 1]) {
+        const p0 = at(side * skullW * 0.28, top - 0.015, frontZ - 0.03);
+        const p1 = at(side * skullW * 0.55, top + 0.07, frontZ + 0.015);
+        const p2 = at(side * skullW * 0.3, top + 0.15, frontZ + 0.03);
+        pushBeam(accent, p0, p1, [0.034, 0.03], [0.03, 0.026]);
+        pushBeam(accent, p1, p2, [0.03, 0.026], [0.006, 0.01]);
+        pushBeam(accent, at(side * skullW * 0.5, top + 0.085, frontZ + 0.018), at(side * skullW * 0.36, top + 0.07, frontZ + 0.02), [0.018, 0.016], [0, 0]);
+      }
+      return;
+    case 'chifres_curvos':
+      // Dois chifres que saem para os lados e curvam para cima e para trás.
+      for (const side of [-1, 1]) {
+        const p0 = at(side * skullW * 0.36, top - 0.04, 0);
+        const p1 = at(side * (skullW * 0.5 + 0.045), top - 0.005, -0.012);
+        const p2 = at(side * (skullW * 0.5 + 0.055), top + 0.075, -0.035);
+        const p3 = at(side * (skullW * 0.5 + 0.03), top + 0.14, -0.07);
+        pushBeam(accent, p0, p1, [0.042, 0.04], [0.034, 0.034]);
+        pushBeam(accent, p1, p2, [0.034, 0.034], [0.022, 0.022]);
+        pushBeam(accent, p2, p3, [0.022, 0.022], [0, 0]);
+      }
+      return;
+    case 'crista_v':
+      // Antena em V na testa, fina na frente: silhueta de herói.
+      for (const side of [-1, 1]) {
+        pushBeam(accent, at(side * 0.012, visorY + 0.03, frontZ + 0.006), at(side * 0.11, top + 0.09, frontZ - 0.012), [0.03, 0.012], [0.006, 0.008]);
+      }
+      pushBox(sketch.regions.emissivo, [cx, visorY + 0.035, frontZ + 0.008], [0.022, 0.022, 0.01]);
+      return;
+    case 'orelhas':
+      // Orelhas pontudas para cima e um pouco para trás.
+      for (const side of [-1, 1]) {
+        pushBeam(accent, at(side * skullW * 0.3, top - 0.01, -0.02), at(side * skullW * 0.42, top + 0.1, -0.045), [0.065, 0.03], [0, 0]);
+      }
+      return;
+    case 'pluma':
+      // Crista de capacete de frente a trás e uma pluma que cai para trás.
+      pushBox(accent, [cx, top + 0.02, 0], [0.024, 0.04, skullD * 0.9]);
+      pushBeam(accent, [cx, top + 0.035, -skullD * 0.3], [cx, top - 0.07, -skullD / 2 - 0.04], [0.03, 0.05], [0.012, 0.03]);
+      return;
+  }
+}
+
+/** Tronco: origem na cintura, cresce em +Y até 0,50 m. O peito muda com o motivo. */
 export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
+  const m = motif(model.familia);
   const level = rarityLevel(options.rarity);
-  const vespa = model.familia === 'vespa';
   const bulk = softBulk(familyBulk(model.familia, model.peso));
 
   pushBox(sketch.regions.junta, [0, 0.05, 0], [0.2, 0.1, 0.14]);
@@ -85,23 +252,20 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
 
   const chestBottom = 0.2;
   const chestTop = 0.47;
-  const chestTopW = Math.min(0.35, (vespa ? 0.3 : 0.33) * bulk * rng.nextRange(0.96, 1.04));
-  const chestD = Math.min(0.27, (vespa ? 0.2 : 0.24) * bulk);
+  const chestTopW = Math.min(0.35, (m.esguio ? 0.3 : 0.33) * bulk * rng.nextRange(0.96, 1.04));
+  const chestD = Math.min(0.27, (m.esguio ? 0.2 : 0.24) * bulk);
   pushFrustum(sketch.regions.placa, {
     center: [0, (chestBottom + chestTop) / 2, 0],
     length: chestTop - chestBottom,
-    bottom: [chestTopW * (vespa ? 0.6 : 0.78), chestD * 0.85],
+    bottom: [chestTopW * (m.esguio ? 0.6 : 0.78), chestD * 0.85],
     top: [chestTopW, chestD],
   });
-  // Abdômen: placa menor.
-  pushFrustum(sketch.regions.placa, {
-    center: [0, 0.14, 0.01],
-    length: 0.08,
-    bottom: [0.14, 0.12],
-    top: [0.16, 0.13],
-  });
-
-  // Gola em cor de destaque.
+  // Frente do peito numa altura y (o peito afunila para baixo).
+  const frontAt = (y: number): number => {
+    const t = (y - chestBottom) / (chestTop - chestBottom);
+    return (chestD * (0.85 + 0.15 * t)) / 2;
+  };
+  pushFrustum(sketch.regions.placa, { center: [0, 0.14, 0.01], length: 0.08, bottom: [0.14, 0.12], top: [0.16, 0.13] });
   pushFrustum(sketch.regions.acento, {
     center: [0, chestTop + 0.015, -0.005],
     length: 0.03,
@@ -109,24 +273,51 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     top: [chestTopW * 0.35, chestD * 0.45],
   });
 
-  // Núcleo: o coração do robô, um ponto natural para mirar e para o efeito de quebra.
-  const coreY = chestBottom + (chestTop - chestBottom) * 0.6;
-  const frontZ = chestD / 2;
-  pushBox(sketch.regions.emissivo, [0, coreY, frontZ + 0.006], [vespa ? 0.05 : 0.07, vespa ? 0.07 : 0.05, 0.012]);
-  addPoint(sketch, 'nucleo', [0, coreY, frontZ + 0.012], [0, 0, 1], true);
+  let coreY = chestBottom + (chestTop - chestBottom) * 0.6;
+  switch (m.peito) {
+    case 'nucleo':
+      pushBox(sketch.regions.emissivo, [0, coreY, frontAt(coreY) + 0.006], [m.esguio ? 0.05 : 0.07, m.esguio ? 0.07 : 0.05, 0.012]);
+      break;
+    case 'v': {
+      // Placa em V (triângulo invertido): a marca dos super robôs. O núcleo fica na ponta do V.
+      const y0 = chestBottom + 0.07;
+      const y1 = chestTop - 0.01;
+      pushBeam(sketch.regions.acento, [0, y0, frontAt(y0) + 0.006], [0, y1, frontAt(y1) + 0.006], [0.03, 0.012], [chestTopW * 0.78, 0.012]);
+      coreY = y0 + 0.05;
+      pushBox(sketch.regions.emissivo, [0, coreY, frontAt(coreY) + 0.014], [0.04, 0.04, 0.01]);
+      break;
+    }
+    case 'emblema':
+      // Brasão hexagonal com o núcleo no meio.
+      pushCylinder(sketch.regions.acento, { center: [0, coreY, frontAt(coreY) + 0.008], length: 0.016, radiusBottom: 0.065, radiusTop: 0.06, sides: 6, axis: 'z' });
+      pushBox(sketch.regions.emissivo, [0, coreY, frontAt(coreY) + 0.019], [0.045, 0.045, 0.008]);
+      break;
+    case 'grade': {
+      // Grade de respiro: fera ou máquina pesada. O núcleo fica acima.
+      for (let i = 0; i < 3; i += 1) {
+        const y = chestBottom + 0.05 + i * 0.035;
+        pushBox(sketch.regions.junta, [0, y, frontAt(y) + 0.005], [chestTopW * 0.55, 0.014, 0.012]);
+      }
+      coreY = chestTop - 0.07;
+      pushBox(sketch.regions.emissivo, [0, coreY, frontAt(coreY) + 0.006], [0.06, 0.035, 0.012]);
+      break;
+    }
+  }
+  addPoint(sketch, 'nucleo', [0, coreY, frontAt(coreY) + 0.02], [0, 0, 1], true);
 
-  for (let i = 0; i < level; i += 1) {
+  for (let i = 0; i < Math.min(level, 3); i += 1) {
     const side = i % 2 === 0 ? -1 : 1;
     const y = chestTop - 0.05 - Math.floor(i / 2) * 0.06;
-    pushBox(sketch.regions.acento, [side * chestTopW * 0.3, y, frontZ + 0.004], [chestTopW * 0.2, 0.025, 0.008]);
+    pushBox(sketch.regions.acento, [side * chestTopW * 0.36, y, frontAt(y) + 0.004], [chestTopW * 0.16, 0.025, 0.008]);
   }
 }
 
 /** Perna: origem no quadril, convenção do lado esquerdo, desce em -Y até o chão (-0,95 m). */
 export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
+  const m = motif(model.familia);
   const level = rarityLevel(options.rarity);
-  const vespa = model.familia === 'vespa';
+  const slim = m.perna !== 'blindada';
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const axisX = 0.005;
 
@@ -142,28 +333,27 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
 
   const kneeY = -0.46;
   pushCylinder(sketch.regions.junta, { center: [axisX, kneeY, 0], length: 0.08, radiusBottom: 0.042, radiusTop: 0.042, sides: sides(sketch, 6), axis: 'x' });
-  pushFrustum(sketch.regions.acento, {
-    center: [axisX, kneeY, 0.055],
-    length: 0.08,
-    bottom: [0.05, 0.03],
-    top: [0.06, 0.02],
-  });
+  if (m.perna === 'esporao') {
+    // Joelheira em ponta para a frente.
+    pushBeam(sketch.regions.acento, [axisX, kneeY - 0.02, 0.04], [axisX, kneeY + 0.05, 0.115], [0.05, 0.04], [0, 0]);
+  } else {
+    pushFrustum(sketch.regions.acento, { center: [axisX, kneeY, 0.055], length: 0.08, bottom: [0.05, 0.03], top: [0.06, 0.02] });
+  }
   addPoint(sketch, 'joelho', [axisX, kneeY, 0], [1, 0, 0], true);
 
   const shinTop = -0.49;
   const shinBottom = -0.86;
-  const shinW = (vespa ? 0.08 : 0.11) * bulk;
+  const shinW = (slim ? 0.08 : 0.11) * bulk;
   pushFrustum(sketch.regions.placa, {
-    center: [axisX, (shinTop + shinBottom) / 2, vespa ? -0.005 : 0.005],
+    center: [axisX, (shinTop + shinBottom) / 2, slim ? -0.005 : 0.005],
     length: shinTop - shinBottom,
-    bottom: [shinW * (vespa ? 0.7 : 1.05), shinW * (vespa ? 0.75 : 1.1)],
+    bottom: [shinW * (slim ? 0.7 : 1.05), shinW * (slim ? 0.75 : 1.1)],
     top: [shinW, shinW * 1.1],
   });
-  if (!vespa) {
-    // Caneleira blindada na frente.
+  if (m.perna === 'blindada') {
     pushBox(sketch.regions.placa, [axisX, -0.66, shinW * 0.55 + 0.01], [shinW * 0.8, 0.22, 0.02]);
   }
-  for (let i = 0; i < level; i += 1) {
+  for (let i = 0; i < Math.min(level, 2); i += 1) {
     pushBox(sketch.regions.acento, [axisX + shinW * 0.5 + 0.004, -0.56 - i * 0.06, 0], [0.008, 0.035, shinW * 0.6]);
   }
   if (level >= 3) {
@@ -171,23 +361,28 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
   }
 
   pushBox(sketch.regions.junta, [axisX, -0.88, 0.01], [0.06, 0.04, 0.07]);
-  const footLength = vespa ? 0.22 : 0.26;
-  const footW = Math.min(0.13, (vespa ? 0.08 : 0.11) * bulk);
+  const footLength = slim ? 0.22 : 0.26;
+  const footW = Math.min(0.13, (slim ? 0.08 : 0.11) * bulk);
   pushFrustum(sketch.regions.placa, {
     center: [axisX, -0.925, 0.04],
     length: 0.05,
     bottom: [footW, footLength],
     top: [footW * 0.8, footLength * 0.7],
   });
+  if (m.perna === 'esporao') {
+    // Esporão no calcanhar: pé de ave ou de fera.
+    pushBeam(sketch.regions.acento, [axisX, -0.9, -0.05], [axisX, -0.94, -0.125], [0.03, 0.03], [0, 0]);
+  }
   addPoint(sketch, 'pe', [axisX, -0.95, 0.04], [0, -1, 0]);
 }
 
-/** Mochila: origem no encaixe das costas, ocupa z <= 0. Propulsores apontam para -Y. */
+/** Costas: origem no encaixe, ocupa z <= 0. Propulsores apontam para -Y. O motivo escolhe asas, élitro, cauda ou capa. */
 export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): void {
   const { model, rng } = options;
+  const m = motif(model.familia);
   const level = rarityLevel(options.rarity);
-  const vespa = model.familia === 'vespa';
   const bulk = familyBulk(model.familia, model.peso);
+  const accent = sketch.regions.acento;
 
   const packW = Math.min(0.3, 0.24 * bulk * rng.nextRange(0.96, 1.04));
   pushFrustum(sketch.regions.placa, {
@@ -201,26 +396,78 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
   for (const [i, side] of [-1, 1].entries()) {
     const x = side * packW * 0.32;
     pushCylinder(sketch.regions.junta, { center: [x, -0.19, -0.09], length: 0.08, radiusBottom: 0.04, radiusTop: 0.03, sides: sides(sketch, 6), caps: false });
-    // Bocal aberto (sem tampas) e o brilho fecha a ponta de baixo.
     pushCylinder(sketch.regions.emissivo, { center: [x, -0.235, -0.09], length: 0.01, radiusBottom: 0.032, radiusTop: 0.036, sides: sides(sketch, 6) });
     addPoint(sketch, `propulsor_${i + 1}`, [x, -0.24, -0.09], [0, -1, 0]);
   }
 
-  if (vespa) {
-    // Asas finas: silhueta de vespa.
-    for (const side of [-1, 1]) {
-      pushFrustum(sketch.regions.acento, {
-        center: [side * (packW / 2 + 0.06), 0.06, -0.05],
-        length: 0.2,
-        bottom: [0.12, 0.012],
-        top: [0.08, 0.012],
-      });
+  const edge = packW / 2;
+  switch (m.costas) {
+    case 'tanques':
+      for (const side of [-1, 1]) {
+        pushCylinder(accent, { center: [side * (edge + 0.035), -0.02, -0.08], length: 0.2, radiusBottom: 0.032, radiusTop: 0.032, sides: sides(sketch, 6) });
+      }
+      break;
+    case 'asas_inseto':
+      // Dois pares de asas finas, abertas para trás.
+      for (const side of [-1, 1]) {
+        pushBeam(accent, [side * edge, 0.07, -0.06], [side * (edge + 0.13), 0.14, -0.13], [0.12, 0.01], [0.06, 0.01]);
+        pushBeam(accent, [side * edge, -0.02, -0.07], [side * (edge + 0.1), -0.09, -0.12], [0.09, 0.01], [0.04, 0.01]);
+      }
+      break;
+    case 'elitro':
+      // Casco em duas metades sobre as costas, abrindo um pouco embaixo.
+      for (const side of [-1, 1]) {
+        pushBeam(accent, [side * edge * 0.5, 0.15, -0.15], [side * (edge * 0.55 + 0.03), -0.27, -0.19], [edge * 0.92, 0.04], [edge * 0.7, 0.03]);
+      }
+      pushBox(sketch.regions.junta, [0, -0.04, -0.17], [0.012, 0.3, 0.02]);
+      break;
+    case 'asas_ave':
+      // Asa de ave: o osso da asa por cima e três penas em leque.
+      for (const side of [-1, 1]) {
+        pushBeam(sketch.regions.junta, [side * edge * 0.8, 0.07, -0.1], [side * 0.27, 0.17, -0.2], [0.03, 0.02], [0.014, 0.012]);
+        pushBeam(accent, [side * edge * 0.85, 0.05, -0.11], [side * 0.28, 0.12, -0.21], [0.075, 0.014], [0.03, 0.01]);
+        pushBeam(accent, [side * edge * 0.85, 0.0, -0.11], [side * 0.26, -0.06, -0.21], [0.07, 0.014], [0.025, 0.01]);
+        pushBeam(accent, [side * edge * 0.8, -0.06, -0.11], [side * 0.2, -0.24, -0.19], [0.065, 0.014], [0.02, 0.01]);
+      }
+      break;
+    case 'asas_morcego':
+      // Asa de morcego: osso que sobe até um "cotovelo" e membranas que caem em pontas.
+      for (const side of [-1, 1]) {
+        const elbow: Vec3 = [side * 0.19, 0.17, -0.15];
+        pushBeam(sketch.regions.junta, [side * edge * 0.8, 0.09, -0.1], elbow, [0.026, 0.02], [0.018, 0.016]);
+        pushBeam(sketch.regions.junta, elbow, [side * 0.29, 0.06, -0.2], [0.018, 0.016], [0.008, 0.008]);
+        pushBeam(accent, [side * 0.15, 0.14, -0.14], [side * 0.17, -0.2, -0.17], [0.11, 0.008], [0.015, 0.008]);
+        pushBeam(accent, [side * 0.235, 0.12, -0.18], [side * 0.27, -0.08, -0.2], [0.07, 0.008], [0.01, 0.008]);
+      }
+      break;
+    case 'cauda': {
+      // Cauda em segmentos, descendo e indo para trás, com a ponta erguida.
+      const w = 0.075 * bulk;
+      const pts: Vec3[] = [
+        [0, -0.12, -0.13],
+        [0, -0.26, -0.24],
+        [0, -0.33, -0.34],
+        [0, -0.3, -0.45],
+      ];
+      const widths = [w, w * 0.8, w * 0.55, 0];
+      for (let i = 0; i + 1 < pts.length; i += 1) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const wa = widths[i] ?? 0;
+        const wb = widths[i + 1] ?? 0;
+        if (!a || !b) continue;
+        pushBeam(i === pts.length - 2 ? accent : sketch.regions.placa, a, b, [wa, wa * 0.9], [wb, wb * 0.9]);
+      }
+      addPoint(sketch, 'cauda', pts[2] ?? [0, -0.33, -0.34], [0, 0, -1], true);
+      break;
     }
-  } else {
-    // Tanques laterais.
-    for (const side of [-1, 1]) {
-      pushCylinder(sketch.regions.acento, { center: [side * (packW / 2 + 0.035), -0.02, -0.08], length: 0.2, radiusBottom: 0.032, radiusTop: 0.032, sides: sides(sketch, 6) });
-    }
+    case 'capa':
+      // Capa que cai dos ombros até o joelho, mais larga embaixo, presa por dois fechos.
+      pushBeam(accent, [0, 0.15, -0.15], [0, -0.75, -0.25], [0.34, 0.014], [0.5, 0.014]);
+      for (const side of [-1, 1]) {
+        pushBox(sketch.regions.junta, [side * 0.13, 0.14, -0.14], [0.04, 0.04, 0.02]);
+      }
+      break;
   }
   if (level >= 2) {
     pushBox(sketch.regions.emissivo, [0, 0.06, -0.137], [packW * 0.4, 0.015, 0.006]);
