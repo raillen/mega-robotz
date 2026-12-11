@@ -1,19 +1,34 @@
-// Construtor de malhas low-poly com sombreamento chapado (cada face tem a sua normal).
+// Construtor de malhas low-poly. Formas chapadas (cada face com a sua normal) ou, com ShapeStyle.round, arredondadas pelo loft.ts.
 // Ideia e API inspiradas no mesh-math.ts do VehicleCraft, reescritas aqui de forma enxuta.
 
 import { GEOMETRY_EPSILON, type Bounds, type MeshData, type Vec3 } from '../../model/contract.ts';
+import { pushLoft, type LoftFrame, type LoftRing } from './loft.ts';
 
 export type Axis = 'x' | 'y' | 'z';
+
+/**
+ * Estilo de forma do construtor. Com `round`, caixas, vigas e cilindros grandes saem arredondados
+ * (loft superelíptico com chanfro e normais suaves, ver loft.ts); detalhes pequenos continuam chapados.
+ */
+export interface ShapeStyle {
+  readonly round: boolean;
+  /** Nível de detalhe: 0 = perto da câmera, 2 = longe. Define quantos segmentos cada anel tem. */
+  readonly lod: 0 | 1 | 2;
+  /** Acabamento (listras, frisos, ombreiras de destaque): arredonda menos, quase sempre só chanfra. */
+  readonly trim?: boolean;
+}
 
 export interface MeshBuilder {
   readonly positions: number[];
   readonly normals: number[];
   readonly uvs: number[];
   readonly indices: number[];
+  readonly style?: ShapeStyle;
 }
 
-export function createMeshBuilder(): MeshBuilder {
-  return { positions: [], normals: [], uvs: [], indices: [] };
+export function createMeshBuilder(style?: ShapeStyle): MeshBuilder {
+  const builder = { positions: [], normals: [], uvs: [], indices: [] };
+  return style ? { ...builder, style } : builder;
 }
 
 function sub(a: Vec3, b: Vec3): Vec3 {
@@ -74,6 +89,71 @@ function offset(p: Vec3, center: Vec3): Vec3 {
   return [p[0] + center[0], p[1] + center[1], p[2] + center[2]];
 }
 
+/** Abaixo disso (maior medida, em metros) a forma é detalhe: fica chapada, com 12 triângulos. */
+const ROUND_MIN_SIZE = 0.05;
+/** Expoente da superelipse das caixas: quadrado de cantos bem redondos. */
+const BOX_EXPONENT = 0.5;
+/** Cascos grandes (tórax, crânio, ombreiras): ainda mais redondos. */
+const BIG_BOX_EXPONENT = 0.62;
+/** Expoente das vigas (chifres, asas, lâminas): mais perto do oval. */
+const BEAM_EXPONENT = 0.6;
+
+/** Segmentos por anel conforme o tamanho da forma e o LOD. 0 = fica chapada. */
+function roundSegments(style: ShapeStyle | undefined, size: number): number {
+  if (!style?.round || size < ROUND_MIN_SIZE) return 0;
+  const table = size >= 0.14 ? [12, 8, 0] : size >= 0.08 ? [8, 8, 0] : [4, 0, 0];
+  const trimTable = size >= 0.14 ? [8, 4, 0] : [4, 0, 0];
+  return (style.trim ? trimTable : table)[style.lod] ?? 0;
+}
+
+function axisFrame(axis: Axis): LoftFrame {
+  return { along: orient([0, 1, 0], axis), side: orient([1, 0, 0], axis), up: orient([0, 0, 1], axis) };
+}
+
+/**
+ * Anéis de um sólido ao longo do eixo local Y, com as pontas arredondadas em quarto de círculo de raio `bevel`
+ * (`steps` anéis por ponta) e, em peças compridas, um leve bojo no meio. Com normais suaves isso lê como
+ * casco moldado, não como caixa.
+ */
+function roundedRings(
+  center: Vec3,
+  axis: Axis,
+  length: number,
+  bottom: readonly [number, number],
+  top: readonly [number, number],
+  bevel: number,
+  steps: number,
+  bulge: number,
+): LoftRing[] {
+  const h = length / 2;
+  const half = (t: number): [number, number] => [
+    (bottom[0] + (top[0] - bottom[0]) * t) / 2,
+    (bottom[1] + (top[1] - bottom[1]) * t) / 2,
+  ];
+  const ring = (y: number, inset: number, grow = 1): LoftRing => {
+    const [hx, hz] = half((y + h) / length);
+    return {
+      center: offset(orient([0, y, 0], axis), center),
+      rx: Math.max(hx - inset, hx * 0.4) * grow,
+      rz: Math.max(hz - inset, hz * 0.4) * grow,
+    };
+  };
+  if (bevel < 0.003 || length < bevel * 2.2) return [ring(-h, 0), ring(h, 0)];
+  const n = Math.max(1, steps);
+  const out: LoftRing[] = [];
+  // Ponta de baixo: do anel mais encolhido (na ponta) até o anel cheio.
+  for (let k = n; k >= 0; k -= 1) {
+    const phi = (k / n) * (Math.PI / 2);
+    out.push(ring(-h + bevel * (1 - Math.sin(phi)), bevel * (1 - Math.cos(phi))));
+  }
+  if (bulge > 0) out.push(ring(0, 0, 1 + bulge));
+  for (let k = 0; k <= n; k += 1) {
+    const phi = (k / n) * (Math.PI / 2);
+    out.push(ring(h - bevel * (1 - Math.sin(phi)), bevel * (1 - Math.cos(phi))));
+  }
+  return out;
+}
+
 export interface FrustumOptions {
   /** Centro do sólido. */
   readonly center: Vec3;
@@ -92,6 +172,24 @@ export function pushFrustum(builder: MeshBuilder, options: FrustumOptions): void
   const h = options.length / 2;
   const [bw, bd] = options.bottom;
   const [tw, td] = options.top;
+  const size = Math.max(bw, bd, tw, td, options.length);
+  const segments = roundSegments(builder.style, size);
+  if (segments > 0) {
+    const thin = Math.min(Math.max(bw, tw), Math.max(bd, td));
+    const bevel = Math.min(0.32 * Math.min(thin, options.length), 0.05);
+    const big = size >= 0.14 && builder.style?.lod === 0;
+    // Peça comprida e larga (canela, coxa): bojo no meio, como músculo de armadura. Só no LOD0.
+    const bulge = big && options.length > thin * 2 ? 0.05 : 0;
+    pushLoft(builder, {
+      rings: roundedRings(options.center, axis, options.length, options.bottom, options.top, bevel, big && thin >= 0.14 ? 2 : 1, bulge),
+      segments,
+      // Com 4 segmentos a forma é uma caixa chanfrada: expoente 0 e giro de 45° põem os vértices nos cantos.
+      exponent: segments === 4 ? 0 : big ? BIG_BOX_EXPONENT : BOX_EXPONENT,
+      twist: segments === 4 ? Math.PI / 4 : 0,
+      frame: axisFrame(axis),
+    });
+    return;
+  }
   const raw: Vec3[] = [
     [-bw / 2, -h, -bd / 2],
     [bw / 2, -h, -bd / 2],
@@ -130,6 +228,21 @@ export function pushBeam(
   if (length(u) < 0.3) u = cross([0, 1, 0], dir);
   u = normalize(u);
   const v = normalize(cross(u, dir));
+  // Arredondada pela espessura (não pelo comprimento): um espinho fino continua um espinho.
+  const segments = Math.min(roundSegments(builder.style, Math.max(base[0], base[1]) * 1.6), 10);
+  if (segments > 0) {
+    pushLoft(builder, {
+      rings: [
+        { center: from, rx: base[0] / 2, rz: base[1] / 2 },
+        { center: to, rx: tip[0] / 2, rz: tip[1] / 2 },
+      ],
+      segments,
+      exponent: segments === 4 ? 0 : BEAM_EXPONENT,
+      twist: segments === 4 ? Math.PI / 4 : 0,
+      frame: { along: dir, side: u, up: v },
+    });
+    return;
+  }
   const corner = (origin: Vec3, w: number, d: number, sx: number, sz: number): Vec3 => [
     origin[0] + u[0] * (w / 2) * sx + v[0] * (d / 2) * sz,
     origin[1] + u[1] * (w / 2) * sx + v[1] * (d / 2) * sz,
@@ -189,6 +302,31 @@ export function pushCylinder(builder: MeshBuilder, options: CylinderOptions): vo
   const axis = options.axis ?? 'y';
   const sides = Math.max(3, Math.floor(options.sides));
   const h = options.length / 2;
+  const radius = Math.max(options.radiusBottom, options.radiusTop);
+  if (builder.style?.round && builder.style.lod < 2 && sides >= 6) {
+    // Cilindro grande ganha lados no LOD0; todos ganham normais suaves e, com tampa, um chanfro.
+    const extra = builder.style.lod === 0 && radius >= 0.05 ? 2 * Math.round(sides * 0.25) : 0;
+    const caps = options.caps ?? true;
+    const bevel = caps ? 0.18 * Math.min(radius, options.length) : 0;
+    pushLoft(builder, {
+      rings: roundedRings(
+        options.center,
+        axis,
+        options.length,
+        [options.radiusBottom * 2, options.radiusBottom * 2],
+        [options.radiusTop * 2, options.radiusTop * 2],
+        bevel,
+        1,
+        0,
+      ),
+      segments: sides + extra,
+      exponent: 1,
+      frame: axisFrame(axis),
+      capStart: caps && options.radiusBottom > GEOMETRY_EPSILON,
+      capEnd: caps && options.radiusTop > GEOMETRY_EPSILON,
+    });
+    return;
+  }
   const ring = (radius: number, y: number): Vec3[] => {
     const out: Vec3[] = [];
     for (let i = 0; i < sides; i += 1) {

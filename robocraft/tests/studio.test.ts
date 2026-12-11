@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { exportRobotGlb } from '../src/export/glb.ts';
-import { buildRobot, rollRobot } from '../src/generators/robot.ts';
+import { buildRobot, ROBOT_TRIANGLE_BUDGET, rollRobot } from '../src/generators/robot.ts';
 import { DEFAULT_APPEARANCE, PRESET_PALETTES, partPalette, resolveAppearance } from '../src/model/appearance.ts';
 import { SLOT_IDS, VISUAL_FAMILIES } from '../src/model/contract.ts';
 import { MOTIFS } from '../src/model/motifs.ts';
@@ -111,7 +111,7 @@ test('toda família tem um robô de vitrine válido e dentro do orçamento', () 
   for (const familia of VISUAL_FAMILIES) {
     const robot = buildRobot(familyRecipe(familia, 'vitrine'));
     assert.equal(robot.diagnostics.length, 0, familia);
-    assert.ok(robot.triangleCount <= 1500, familia);
+    assert.ok(robot.triangleCount <= ROBOT_TRIANGLE_BUDGET, familia);
   }
 });
 
