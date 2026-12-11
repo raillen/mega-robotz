@@ -112,6 +112,59 @@ export function pushFrustum(builder: MeshBuilder, options: FrustumOptions): void
   pushPolygon(builder, [q(3), q(7), q(4), q(0)]); // -X
 }
 
+/**
+ * Caixa afunilada entre dois pontos quaisquer: chifres, asas, caudas e espinhos inclinados.
+ * A largura (size[0]) fica no eixo perpendicular a `from→to` e a Z (para um eixo deitado em X, isso é a altura);
+ * a profundidade (size[1]) completa o trio. Com tip [0, 0] vira uma ponta.
+ */
+export function pushBeam(
+  builder: MeshBuilder,
+  from: Vec3,
+  to: Vec3,
+  base: readonly [number, number],
+  tip: readonly [number, number],
+): void {
+  const dir = normalize(sub(to, from));
+  if (length(dir) < 0.5) return;
+  let u = cross(dir, [0, 0, 1]);
+  if (length(u) < 0.3) u = cross([0, 1, 0], dir);
+  u = normalize(u);
+  const v = normalize(cross(u, dir));
+  const corner = (origin: Vec3, w: number, d: number, sx: number, sz: number): Vec3 => [
+    origin[0] + u[0] * (w / 2) * sx + v[0] * (d / 2) * sz,
+    origin[1] + u[1] * (w / 2) * sx + v[1] * (d / 2) * sz,
+    origin[2] + u[2] * (w / 2) * sx + v[2] * (d / 2) * sz,
+  ];
+  const [bw, bd] = base;
+  const [tw, td] = tip;
+  const q: Vec3[] = [
+    corner(from, bw, bd, -1, -1),
+    corner(from, bw, bd, 1, -1),
+    corner(from, bw, bd, 1, 1),
+    corner(from, bw, bd, -1, 1),
+    corner(to, tw, td, -1, -1),
+    corner(to, tw, td, 1, -1),
+    corner(to, tw, td, 1, 1),
+    corner(to, tw, td, -1, 1),
+  ];
+  const at = (i: number): Vec3 => q[i] ?? [0, 0, 0];
+  pushPolygon(builder, [at(0), at(1), at(2), at(3)]);
+  if (tw <= GEOMETRY_EPSILON && td <= GEOMETRY_EPSILON) {
+    // Ponta: quatro triângulos em vez de quatro quadriláteros com um lado de tamanho zero.
+    const tipPoint = at(4);
+    pushPolygon(builder, [at(0), tipPoint, at(1)]);
+    pushPolygon(builder, [at(1), tipPoint, at(2)]);
+    pushPolygon(builder, [at(2), tipPoint, at(3)]);
+    pushPolygon(builder, [at(3), tipPoint, at(0)]);
+    return;
+  }
+  if (tw > GEOMETRY_EPSILON && td > GEOMETRY_EPSILON) pushPolygon(builder, [at(4), at(7), at(6), at(5)]);
+  pushPolygon(builder, [at(0), at(4), at(5), at(1)]);
+  pushPolygon(builder, [at(1), at(5), at(6), at(2)]);
+  pushPolygon(builder, [at(2), at(6), at(7), at(3)]);
+  pushPolygon(builder, [at(3), at(7), at(4), at(0)]);
+}
+
 export function pushBox(builder: MeshBuilder, center: Vec3, size: Vec3): void {
   pushFrustum(builder, {
     center,

@@ -5,13 +5,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { encodePngRgba } from '../core/encoding/png.ts';
-import { exportPartGlb, exportRobotGlb, DEFAULT_PALETTE, ARCHETYPE_ACCENTS } from '../export/glb.ts';
+import { exportPartGlb, exportRobotGlb, DEFAULT_PALETTE } from '../export/glb.ts';
 import { partThumbnailPng, robotThumbnailPng, robotThumbnailRgba } from '../export/thumbnail.ts';
 import { generatePart } from '../generators/part.ts';
 import { buildRobot, recipeFromModel, rollRobot, type RobotRecipe } from '../generators/robot.ts';
-import { PART_MODELS, findModel } from '../model/catalog.ts';
+import { PART_MODELS, findModel, modelsFor } from '../model/catalog.ts';
 import { CHASSIS } from '../model/chassis.ts';
-import type { Rarity, SlotId } from '../model/contract.ts';
+import { VISUAL_FAMILIES, type Rarity, type SlotId } from '../model/contract.ts';
+import { MOTIFS } from '../model/motifs.ts';
 
 const OUT = 'out';
 const baseSeed = process.argv[2] ?? 'robocraft';
@@ -26,27 +27,31 @@ function fixed(nome: string, chassi: 'larga' | 'esguia', ids: Record<SlotId, str
   return { nome, chassi, pecas };
 }
 
-// Quatro robôs de vitrine, um por família de arma implementada.
-const showcase: { recipe: RobotRecipe; accent: string }[] = [
-  {
-    recipe: fixed('Vespa Ferrão', 'esguia', { cabeca: 'VSP-CB', tronco: 'VSP-TR', bracoDireito: 'VSP-01-BD', bracoEsquerdo: 'VSP-02-BE', pernaDireita: 'VSP-PD', pernaEsquerda: 'VSP-PE', acessorio: 'VSP-AC' }, 'rara', `${baseSeed}-1`),
-    accent: ARCHETYPE_ACCENTS.batedor,
-  },
-  {
-    recipe: fixed('Couraça Revólver', 'larga', { cabeca: 'CRC-CB', tronco: 'CRC-TR', bracoDireito: 'CRC-02-BD', bracoEsquerdo: 'CRC-01-BE', pernaDireita: 'CRC-PD', pernaEsquerda: 'CRC-PE', acessorio: 'CRC-AC' }, 'avancada', `${baseSeed}-2`),
-    accent: ARCHETYPE_ACCENTS.assalto,
-  },
-  {
-    recipe: fixed('Vespa Enxame', 'esguia', { cabeca: 'VSP-CB', tronco: 'VSP-TR', bracoDireito: 'VSP-03-BD', bracoEsquerdo: 'VSP-04-BE', pernaDireita: 'VSP-PD', pernaEsquerda: 'VSP-PE', acessorio: 'VSP-AC' }, 'epica', `${baseSeed}-3`),
-    accent: ARCHETYPE_ACCENTS.franco_atirador,
-  },
-  {
-    recipe: fixed('Couraça Morteiro', 'larga', { cabeca: 'CRC-CB', tronco: 'CRC-TR', bracoDireito: 'CRC-03-BD', bracoEsquerdo: 'CRC-04-BE', pernaDireita: 'CRC-PD', pernaEsquerda: 'CRC-PE', acessorio: 'CRC-AC' }, 'lendaria', `${baseSeed}-4`),
-    accent: ARCHETYPE_ACCENTS.colosso,
-  },
-];
-for (let i = 1; i <= 4; i += 1) {
-  showcase.push({ recipe: rollRobot(`${baseSeed}-selvagem-${i}`, i % 2 === 0 ? 'esguia' : 'larga', `Selvagem ${i}`), accent: DEFAULT_PALETTE.acento });
+// Um robô de vitrine por motivo (família), com a arma de assinatura no braço direito, e três selvagens.
+const SHOWCASE_RARITY: readonly Rarity[] = ['comum', 'avancada', 'rara', 'epica', 'lendaria'];
+const showcase: { recipe: RobotRecipe; accent: string }[] = VISUAL_FAMILIES.map((familia, i) => {
+  const pick = (slot: SlotId, index = 0): string => {
+    const options = modelsFor(slot).filter((m) => m.familia === familia);
+    const model = options[index % options.length];
+    if (!model) throw new Error(`Sem peça de ${slot} para ${familia}.`);
+    return model.id;
+  };
+  const m = MOTIFS[familia];
+  const ids: Record<SlotId, string> = {
+    cabeca: pick('cabeca'),
+    tronco: pick('tronco'),
+    bracoDireito: pick('bracoDireito'),
+    bracoEsquerdo: pick('bracoEsquerdo', 1),
+    pernaDireita: pick('pernaDireita'),
+    pernaEsquerda: pick('pernaEsquerda'),
+    acessorio: pick('acessorio'),
+  };
+  const rarity = SHOWCASE_RARITY[i % SHOWCASE_RARITY.length] ?? 'rara';
+  return { recipe: fixed(m.nome, m.esguio ? 'esguia' : 'larga', ids, rarity, `${baseSeed}-${familia}`), accent: m.acento };
+});
+for (let i = 1; i <= 3; i += 1) {
+  const recipe = rollRobot(`${baseSeed}-selvagem-${i}`, i % 2 === 0 ? 'esguia' : 'larga', `Selvagem ${i}`);
+  showcase.push({ recipe, accent: MOTIFS[recipe.pecas.cabeca.familia].acento });
 }
 
 mkdirSync(join(OUT, 'robos'), { recursive: true });

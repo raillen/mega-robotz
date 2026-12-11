@@ -68,7 +68,7 @@ test('pior caso (peça mais pesada de cada encaixe, lendária) cabe no orçament
   }
   const robot = buildRobot({ nome: 'Pior caso', chassi: 'larga', pecas });
   assert.ok(robot.triangleCount <= ROBOT_TRIANGLE_BUDGET, `${robot.triangleCount} triângulos`);
-  assert.equal(PART_MODELS.length, 26);
+  assert.equal(PART_MODELS.length, 89);
 });
 
 test('miniatura isométrica: PNG válido, com robô no meio e fundo transparente nos cantos', () => {

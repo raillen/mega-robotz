@@ -28,10 +28,10 @@ import { requiredPointIds, WEAPON_SPECS } from '../model/weapons.ts';
 import { buildArm } from './parts/arm.ts';
 import { buildBackpack, buildHead, buildLeg, buildTorso } from './parts/body.ts';
 import { createSketch, rarityLevel, type Lod } from './sketch.ts';
-import { buildBlade, buildGun, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
+import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
-export const GENERATOR_VERSION = 1;
+export const GENERATOR_VERSION = 2;
 
 /** Orçamento de triângulos por encaixe (LOD0). */
 export const TRIANGLE_BUDGET: Readonly<Record<SlotId, number>> = {
@@ -80,7 +80,7 @@ export function checkRecipe(recipe: PartRecipe): Diagnostic[] {
       out.push(diag('erro', 'montagem_invalida', `${spec.label} não aceita a montagem "${recipe.montagem}".`, `Montagens aceitas: ${spec.mounts.join(', ')}.`, `${path}.montagem`));
     }
     if (!spec.implemented) {
-      out.push(diag('erro', 'familia_sem_gerador', `A família ${spec.label} ainda não tem gerador.`, 'Hoje existem lâmina, tiro, explosivo e óptico. As outras entram na próxima etapa.', `${path}.categoria`));
+      out.push(diag('erro', 'familia_sem_gerador', `A família ${spec.label} ainda não tem gerador.`, 'Hoje existem lâmina, impacto, tiro, rajada, explosivo e óptico. As outras entram na próxima etapa.', `${path}.categoria`));
     }
     const isArm = recipe.encaixe === 'bracoDireito' || recipe.encaixe === 'bracoEsquerdo';
     if (spec.implemented && !isArm) {
@@ -140,6 +140,8 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
       else if (recipe.categoria === 'tiro') buildGun(sketch, arm, weaponOptions);
       else if (recipe.categoria === 'explosivo') buildMissilePod(sketch, arm, weaponOptions);
       else if (recipe.categoria === 'optico') buildLaser(sketch, arm, weaponOptions);
+      else if (recipe.categoria === 'rajada') buildGatling(sketch, arm, weaponOptions);
+      else if (recipe.categoria === 'impacto') buildImpact(sketch, arm, weaponOptions);
       break;
     }
   }

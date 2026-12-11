@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { PART_MODELS, findModel } from '../src/model/catalog.ts';
+import { PART_MODELS, findModel, modelsFor } from '../src/model/catalog.ts';
 import { CHASSIS, ROBOT_HEIGHT, boundsInside, boundsOverlap, headHeight, slotEnvelope, slotEnvelopeWorld } from '../src/model/chassis.ts';
-import { CHASSIS_IDS, RARITIES, SLOT_IDS, type PartRecipe } from '../src/model/contract.ts';
+import { CHASSIS_IDS, RARITIES, SLOT_IDS, VISUAL_FAMILIES, type PartRecipe } from '../src/model/contract.ts';
+import { MOTIFS } from '../src/model/motifs.ts';
 import { requiredPointIds } from '../src/model/weapons.ts';
 import { generatePart, TRIANGLE_BUDGET } from '../src/generators/part.ts';
 import { buildRobot, recipeFromModel, rollRobot } from '../src/generators/robot.ts';
@@ -100,7 +101,7 @@ test('braço direito é o espelho do esquerdo: fica do lado -X e a arma aponta p
 
 test('famílias ainda sem gerador e montagens erradas viram diagnóstico em pt-BR, não exceção', () => {
   const base = recipeFromModel(mustModel('CRC-02-BD'), 's', 'comum');
-  const semGerador: PartRecipe = { ...base, categoria: 'rajada', montagem: 'antebraco' };
+  const semGerador: PartRecipe = { ...base, categoria: 'canhao', montagem: 'antebraco' };
   const r1 = generatePart(semGerador, CHASSIS.larga);
   assert.equal(r1.part, undefined);
   assert.ok(r1.diagnostics.some((d) => d.code === 'familia_sem_gerador'));
@@ -121,6 +122,91 @@ test('robô sorteado: 7 peças, sem erros, dentro do orçamento e reproduzível'
       assert.deepEqual(robot.diagnostics, [], `${seed}/${chassi}: ${robot.diagnostics.map((d) => d.message).join(' | ')}`);
       assert.equal(robot.parts.length, 7);
       assert.equal(buildRobot(rollRobot(seed, chassi)).hash, robot.hash);
+    }
+  }
+});
+
+test('identidade: toda família tem motivo, corpo completo e pelo menos duas armas', () => {
+  for (const familia of VISUAL_FAMILIES) {
+    assert.equal(MOTIFS[familia].familia, familia);
+    for (const slot of SLOT_IDS) {
+      const count = modelsFor(slot).filter((m) => m.familia === familia).length;
+      const isArm = slot === 'bracoDireito' || slot === 'bracoEsquerdo';
+      assert.ok(count >= (isArm ? 2 : 1), `${familia} sem peça de ${slot}`);
+    }
+  }
+});
+
+test('identidade: cada família tem uma cabeça e umas costas com forma própria', () => {
+  const heads = new Set<string>();
+  const backs = new Set<string>();
+  for (const familia of VISUAL_FAMILIES) {
+    const head = modelsFor('cabeca').find((m) => m.familia === familia);
+    const back = modelsFor('acessorio').find((m) => m.familia === familia);
+    assert.ok(head && back);
+    // Mesma seed e mesmo peso: só o motivo muda a forma.
+    const h = generatePart(recipeFromModel({ ...head, peso: 3 }, 'igual', 'comum'), CHASSIS.larga).part;
+    const b = generatePart(recipeFromModel({ ...back, peso: 3 }, 'igual', 'comum'), CHASSIS.larga).part;
+    assert.ok(h && b);
+    heads.add(h.hash);
+    backs.add(b.hash);
+  }
+  assert.equal(heads.size, VISUAL_FAMILIES.length, 'duas famílias com a mesma cabeça');
+  assert.equal(backs.size, VISUAL_FAMILIES.length, 'duas famílias com as mesmas costas');
+});
+
+test('coroa: chifre, pinças, orelhas e chifres curvos passam da linha da cabeça', () => {
+  for (const id of ['BSR-CB', 'LCN-CB', 'LOB-CB', 'DMN-CB', 'FLC-CB']) {
+    const part = generatePart(recipeFromModel(mustModel(id), 's', 'comum'), CHASSIS.larga).part;
+    assert.ok(part);
+    assert.ok(part.bounds.max[1] > 0.31, `${id} topo em ${part.bounds.max[1].toFixed(3)}`);
+  }
+});
+
+test('hidra: duas cabeças, dois olhos', () => {
+  const part = generatePart(recipeFromModel(mustModel('HDR-CB'), 's', 'rara'), CHASSIS.larga).part;
+  assert.ok(part);
+  const eyes = part.points.filter((p) => p.id === 'olho' || p.id === 'olho_2');
+  assert.equal(eyes.length, 2);
+  const [a, b] = eyes;
+  assert.ok(a && b && a.position[0] < 0 && b.position[0] > 0, 'um olho de cada lado');
+});
+
+test('costas: cauda vai para trás, capa desce até o joelho, asas abrem para os lados', () => {
+  const part = (id: string) => {
+    const p = generatePart(recipeFromModel(mustModel(id), 's', 'comum'), CHASSIS.larga).part;
+    assert.ok(p, id);
+    return p;
+  };
+  assert.ok(part('LOB-AC').bounds.min[2] < -0.4, 'cauda');
+  assert.ok(part('CVL-AC').bounds.min[1] < -0.6, 'capa');
+  assert.ok(part('FLC-AC').bounds.max[0] > 0.25, 'asas de ave');
+  assert.ok(part('DMN-AC').bounds.max[0] > 0.25, 'asas de morcego');
+});
+
+test('rajada e impacto: metralhadora com canos, punho, martelo e broca, cada um com seu ponto', () => {
+  const gatling = generatePart(recipeFromModel(mustModel('BSR-01-BE'), 's', 'rara'), CHASSIS.larga).part;
+  assert.ok(gatling);
+  const muzzle = gatling.points.find((p) => p.id === 'saida_disparo');
+  assert.ok(muzzle && muzzle.position[1] < -0.7, 'canos passam da mão');
+  assert.ok(gatling.points.some((p) => p.id === 'mao'), 'a mão continua livre');
+
+  for (const id of ['BSR-02-BE', 'LOB-02-BE', 'LCN-02-BE']) {
+    const part = generatePart(recipeFromModel(mustModel(id), 's', 'rara'), CHASSIS.larga).part;
+    assert.ok(part, id);
+    assert.ok(part.points.some((p) => p.id === 'ponto_impacto'), `${id} sem ponto_impacto`);
+    assert.ok(!part.points.some((p) => p.id === 'mao'), `${id} troca a mão pela arma`);
+  }
+  const hammer = generatePart(recipeFromModel(mustModel('LCN-02-BE'), 's', 'rara'), CHASSIS.larga).part;
+  assert.deepEqual(hammer?.points.find((p) => p.id === 'ponto_impacto')?.direction, [0, 0, 1]);
+});
+
+test('robô sorteado: corpo de um motivo só e braço direito com a arma de assinatura', () => {
+  for (let i = 0; i < 40; i += 1) {
+    const recipe = rollRobot(`motivo-${i}`);
+    const familia = recipe.pecas.cabeca.familia;
+    for (const slot of ['tronco', 'pernaDireita', 'pernaEsquerda', 'acessorio', 'bracoDireito'] as const) {
+      assert.equal(recipe.pecas[slot].familia, familia, `motivo-${i}: ${slot}`);
     }
   }
 });

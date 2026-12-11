@@ -8,6 +8,7 @@ import {
   MATERIAL_REGIONS,
   RARITIES,
   SLOT_IDS,
+  VISUAL_FAMILIES,
   type ChassisId,
   type Diagnostic,
   type GeneratedPart,
@@ -68,6 +69,8 @@ export function buildFrame(chassis: ChassisSpec): MeshData {
   pushBox(b, [0, s.bracoEsquerdo[1] - 0.02, -0.02], [Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), 0.04, 0.05]);
   pushBox(b, [0, s.pernaEsquerda[1] + 0.02, 0], [Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]) + 0.06, 0.04, 0.06]);
   for (const slot of SLOT_IDS) {
+    // Os anéis da cabeça e do tronco ficam escondidos dentro do pescoço e do quadril: não gastam triângulos.
+    if (slot === 'cabeca' || slot === 'tronco') continue;
     const p = s[slot];
     const axis = slot.startsWith('braco') || slot.startsWith('perna') ? 'x' : slot === 'acessorio' ? 'z' : 'y';
     pushCylinder(b, { center: p, length: 0.025, radiusBottom: 0.03, radiusTop: 0.03, sides: 6, axis, caps: false });
@@ -132,14 +135,15 @@ export function rollRobot(seed: string, chassi: ChassisId = 'larga', nome = 'Rob
   const pecas = {} as Record<SlotId, PartRecipe>;
   const rarityRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, 'raridade');
   const familyRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, 'familia');
-  // Corpo da mesma família, braços livres: dá identidade sem ficar monótono.
-  const bodyFamily = familyRng.pickOne(['vespa', 'couraceiro'] as const);
+  // Regra de identidade: o corpo inteiro é de um motivo só (cabeça, tronco, pernas e costas),
+  // o braço direito leva a arma de assinatura desse motivo e o esquerdo pode vir de outro (60% fica no motivo).
+  const bodyFamily = familyRng.pickOne(VISUAL_FAMILIES);
   for (const slot of SLOT_IDS) {
     const slotRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, `modelo:${slot}`);
     const candidates = modelsFor(slot);
     const sameFamily = candidates.filter((m) => m.familia === bodyFamily);
-    const isArm = slot === 'bracoDireito' || slot === 'bracoEsquerdo';
-    const pool = isArm || sameFamily.length === 0 ? candidates : sameFamily;
+    const freeArm = slot === 'bracoEsquerdo' && !slotRng.nextBoolean(0.6);
+    const pool = freeArm || sameFamily.length === 0 ? candidates : sameFamily;
     const model = slotRng.pickOne(pool);
     const raridade = rarityRng.pickWeighted(RARITIES.map((value) => ({ value, weight: RARITY_WEIGHTS[value] })));
     const partSeed = `${seed}:${slot}:${hashStringFnv1a(`${seed}|${slot}`).toString(16)}`;

@@ -57,13 +57,16 @@ export function slotSide(slot: SlotId): 'esquerda' | 'direita' | 'centro' {
  * Uma peça não pode sair do envelope: é isso que garante que qualquer peça encaixa em qualquer robô.
  */
 const ENVELOPES_LEFT: Record<SlotId, Bounds> = {
-  cabeca: { min: [-0.14, 0, -0.15], max: [0.14, 0.31, 0.17] },
+  // A cabeça ganha espaço acima de 0,31 m para a coroa (chifre, pinças, orelhas, crista) e na frente para bico e focinho.
+  cabeca: { min: [-0.16, 0, -0.18], max: [0.16, 0.44, 0.22] },
   tronco: { min: [-0.18, 0, -0.14], max: [0.18, 0.5, 0.15] },
-  bracoDireito: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.08, 0.2] },
-  bracoEsquerdo: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.08, 0.2] },
+  // Acima do ombro sobra espaço para ombreira pesada e espinhos: em X o braço já está longe da cabeça.
+  bracoDireito: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.2] },
+  bracoEsquerdo: { min: [-0.06, -1.1, -0.14], max: [0.14, 0.14, 0.2] },
   pernaDireita: { min: [-0.07, -0.95, -0.13], max: [0.08, 0.02, 0.2] },
   pernaEsquerda: { min: [-0.07, -0.95, -0.13], max: [0.08, 0.02, 0.2] },
-  acessorio: { min: [-0.26, -0.25, -0.22], max: [0.26, 0.18, 0] },
+  // As costas ficam atrás de tudo (z < -0,16 no robô), então podem descer e ir para trás: cauda, capa, asas.
+  acessorio: { min: [-0.3, -0.9, -0.48], max: [0.3, 0.18, 0] },
 };
 
 /** Envelope local já espelhado para o lado do encaixe e escalado pela armação. */
@@ -88,9 +91,14 @@ export function slotEnvelopeWorld(slot: SlotId, chassis: ChassisSpec): Bounds {
   };
 }
 
-/** Altura da cabeça usada na regra de proporção (5,5 a 6 cabeças, mais alto que chibi). */
+/**
+ * Altura da cabeça (do pescoço ao topo do crânio), usada na regra de proporção: 5,5 a 6 cabeças, mais alto que chibi.
+ * Chifre, orelhas e crista ficam acima dessa linha e não entram na conta, como nos heróis de tokusatsu.
+ */
+export const HEAD_HEIGHT = 0.31;
+
 export function headHeight(): number {
-  return ENVELOPES_LEFT.cabeca.max[1] - ENVELOPES_LEFT.cabeca.min[1];
+  return HEAD_HEIGHT;
 }
 
 export function boundsOverlap(a: Bounds, b: Bounds, epsilon = 1e-6): boolean {

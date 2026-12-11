@@ -1,0 +1,240 @@
+// Motivos visuais: o que dá identidade a cada família de peças.
+//
+// Regra tirada das referências (Medapedia, Super Sentai, Kamen Rider, super robôs):
+// cada robô nasce de UM motivo (um bicho, um mito ou uma profissão) e o motivo aparece
+// sempre nos mesmos lugares, nesta ordem de força na silhueta:
+//   1. coroa da cabeça (chifre, pinças, orelhas, crista, pluma)
+//   2. costas (asas, élitro, cauda, capa)
+//   3. ombros (leve, pesado, espinhos)
+//   4. rosto (visor, olhos, focinho, bico, mandíbula)
+//   5. peito (núcleo, placa em V, emblema, grade)
+// Por isso a cabeça e a mochila carregam o motivo, e braço e perna só o acompanham.
+//
+// Os motivos são genéricos (bichos e arquétipos de domínio público). Nenhum desenho é copiado:
+// a tabela guarda traços, não modelos de outras franquias.
+
+import type { VisualFamily } from './contract.ts';
+
+/** O que sai do topo da cabeça. É o traço mais forte da silhueta. */
+export type CrownTrait =
+  | 'antenas'
+  | 'crista'
+  | 'chifre'
+  | 'pincas'
+  | 'chifres_curvos'
+  | 'crista_v'
+  | 'orelhas'
+  | 'pluma'
+  | 'nenhuma';
+
+/** Como o robô "olha". Tokusatsu usa olhos grandes; mecha usa visor ou fenda. */
+export type EyeTrait = 'visor' | 'olhos_duplos' | 'olhos_compostos' | 'monoolho' | 'fenda';
+
+/** Parte de baixo do rosto. */
+export type MaskTrait = 'liso' | 'focinho' | 'bico' | 'mandibula';
+
+/** Placa do peito. A placa em V é a marca dos super robôs. */
+export type ChestTrait = 'nucleo' | 'v' | 'emblema' | 'grade';
+
+export type ShoulderTrait = 'leve' | 'medio' | 'pesado' | 'espinhos';
+
+/** Costas: o segundo traço mais forte da silhueta, visto de cima na câmera isométrica. */
+export type BackTrait = 'asas_inseto' | 'tanques' | 'elitro' | 'asas_ave' | 'asas_morcego' | 'cauda' | 'capa';
+
+export type LegTrait = 'fina' | 'blindada' | 'esporao';
+
+export interface MotifTraits {
+  readonly familia: VisualFamily;
+  /** Nome que aparece na interface. */
+  readonly nome: string;
+  /** De onde vem o motivo, em poucas palavras. */
+  readonly inspiracao: string;
+  /** Volume base. Abaixo de 1 é fino, acima é largo. */
+  readonly bulk: number;
+  /** true: armas finas e longas (atirador). false: armas grossas e curtas. */
+  readonly esguio: boolean;
+  readonly coroa: CrownTrait;
+  readonly olhos: EyeTrait;
+  /** 2 = duas cabeças lado a lado no mesmo encaixe. */
+  readonly cabecas: 1 | 2;
+  readonly mascara: MaskTrait;
+  readonly peito: ChestTrait;
+  readonly ombro: ShoulderTrait;
+  /** O antebraço afina no pulso (rápido) ou alarga (pesado). */
+  readonly antebraco: 'afunila' | 'alarga';
+  /** Aleta na face externa do antebraço (falcão, tubarão, lobo). */
+  readonly aletaBraco: boolean;
+  readonly costas: BackTrait;
+  readonly perna: LegTrait;
+  /** Cor de destaque sugerida (como a cor de cada herói de um esquadrão de tokusatsu). */
+  readonly acento: string;
+}
+
+export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
+  vespa: {
+    familia: 'vespa',
+    nome: 'Vespa',
+    inspiracao: 'Inseto que pica: fino, antenas, ferrão',
+    bulk: 0.82,
+    esguio: true,
+    coroa: 'antenas',
+    olhos: 'visor',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'nucleo',
+    ombro: 'leve',
+    antebraco: 'afunila',
+    aletaBraco: false,
+    costas: 'asas_inseto',
+    perna: 'fina',
+    acento: '#5BEA6B',
+  },
+  couraceiro: {
+    familia: 'couraceiro',
+    nome: 'Couraceiro',
+    inspiracao: 'Blindado de capacete: crista e tanques',
+    bulk: 1.12,
+    esguio: false,
+    coroa: 'crista',
+    olhos: 'visor',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'nucleo',
+    ombro: 'medio',
+    antebraco: 'alarga',
+    aletaBraco: false,
+    costas: 'tanques',
+    perna: 'blindada',
+    acento: '#FF6A1A',
+  },
+  besouro: {
+    familia: 'besouro',
+    nome: 'Besouro',
+    inspiracao: 'Besouro-rinoceronte: chifre único e casco',
+    bulk: 1.08,
+    esguio: false,
+    coroa: 'chifre',
+    olhos: 'olhos_duplos',
+    cabecas: 1,
+    mascara: 'mandibula',
+    peito: 'v',
+    ombro: 'pesado',
+    antebraco: 'alarga',
+    aletaBraco: false,
+    costas: 'elitro',
+    perna: 'blindada',
+    acento: '#FFD23F',
+  },
+  lucano: {
+    familia: 'lucano',
+    nome: 'Lucano',
+    inspiracao: 'Besouro-veado: pinças e olhos de inseto',
+    bulk: 0.94,
+    esguio: true,
+    coroa: 'pincas',
+    olhos: 'olhos_compostos',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'emblema',
+    ombro: 'medio',
+    antebraco: 'afunila',
+    aletaBraco: false,
+    costas: 'elitro',
+    perna: 'fina',
+    acento: '#3D7BFF',
+  },
+  falcao: {
+    familia: 'falcao',
+    nome: 'Falcão',
+    inspiracao: 'Ave de rapina: crista em V, bico, asas',
+    bulk: 0.86,
+    esguio: true,
+    coroa: 'crista_v',
+    olhos: 'fenda',
+    cabecas: 1,
+    mascara: 'bico',
+    peito: 'v',
+    ombro: 'leve',
+    antebraco: 'afunila',
+    aletaBraco: true,
+    costas: 'asas_ave',
+    perna: 'esporao',
+    acento: '#FF3B3B',
+  },
+  lobo: {
+    familia: 'lobo',
+    nome: 'Lobo',
+    inspiracao: 'Fera: orelhas, focinho, garras e cauda',
+    bulk: 0.96,
+    esguio: false,
+    coroa: 'orelhas',
+    olhos: 'olhos_duplos',
+    cabecas: 1,
+    mascara: 'focinho',
+    peito: 'grade',
+    ombro: 'espinhos',
+    antebraco: 'afunila',
+    aletaBraco: true,
+    costas: 'cauda',
+    perna: 'esporao',
+    acento: '#9FB6CC',
+  },
+  demonio: {
+    familia: 'demonio',
+    nome: 'Demônio',
+    inspiracao: 'Mito: chifres curvos e asas de morcego',
+    bulk: 0.9,
+    esguio: true,
+    coroa: 'chifres_curvos',
+    olhos: 'fenda',
+    cabecas: 1,
+    mascara: 'mandibula',
+    peito: 'v',
+    ombro: 'espinhos',
+    antebraco: 'afunila',
+    aletaBraco: false,
+    costas: 'asas_morcego',
+    perna: 'esporao',
+    acento: '#A24BFF',
+  },
+  cavaleiro: {
+    familia: 'cavaleiro',
+    nome: 'Cavaleiro',
+    inspiracao: 'Armadura: pluma, viseira em fenda, capa',
+    bulk: 1.1,
+    esguio: false,
+    coroa: 'pluma',
+    olhos: 'fenda',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'emblema',
+    ombro: 'pesado',
+    antebraco: 'alarga',
+    aletaBraco: false,
+    costas: 'capa',
+    perna: 'blindada',
+    acento: '#D61F3C',
+  },
+  hidra: {
+    familia: 'hidra',
+    nome: 'Hidra',
+    inspiracao: 'Serpente de duas cabeças: monoolhos e cauda',
+    bulk: 1.0,
+    esguio: false,
+    coroa: 'nenhuma',
+    olhos: 'monoolho',
+    cabecas: 2,
+    mascara: 'focinho',
+    peito: 'grade',
+    ombro: 'medio',
+    antebraco: 'alarga',
+    aletaBraco: true,
+    costas: 'cauda',
+    perna: 'blindada',
+    acento: '#2FD6A0',
+  },
+};
+
+export function motif(familia: VisualFamily): MotifTraits {
+  return MOTIFS[familia];
+}
