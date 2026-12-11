@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { pushLoft } from '../src/core/geometry/loft.ts';
-import { createMeshBuilder, finalizeMesh, pushBox, pushCylinder } from '../src/core/geometry/mesh.ts';
+import { createMeshBuilder, finalizeMesh, pushBox, pushCylinder, pushEllipsoid } from '../src/core/geometry/mesh.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET_LOD2 } from '../src/generators/robot.ts';
 import { VISUAL_FAMILIES, type MeshData } from '../src/model/contract.ts';
 import { familyRecipe } from '../src/studio/studio.ts';
@@ -59,13 +59,33 @@ test('caixa arredondada: mais triângulos que a chapada, mesmo volume aproximado
   }
 });
 
-test('detalhe pequeno e LOD2 continuam chapados (12 triângulos por caixa)', () => {
+test('só o detalhe mínimo fica chapado; no LOD2 a caixa grande vira chanfro barato', () => {
+  const tiny = createMeshBuilder({ round: true, lod: 0 });
+  pushBox(tiny, [0, 0, 0], [0.006, 0.012, 0.01]);
+  assert.equal(finalizeMesh(tiny).indices.length / 3, 12);
   const small = createMeshBuilder({ round: true, lod: 0 });
   pushBox(small, [0, 0, 0], [0.01, 0.03, 0.02]);
-  assert.equal(finalizeMesh(small).indices.length / 3, 12);
+  assert.ok(finalizeMesh(small).indices.length / 3 > 12, 'detalhe pequeno também arredonda no LOD0');
   const far = createMeshBuilder({ round: true, lod: 2 });
   pushBox(far, [0, 0, 0], [0.2, 0.3, 0.16]);
-  assert.equal(finalizeMesh(far).indices.length / 3, 12);
+  const farTris = finalizeMesh(far).indices.length / 3;
+  assert.ok(farTris > 12 && farTris <= 64, `LOD2: ${farTris} triângulos`);
+});
+
+test('elipsóide e cúpula fecham com faces para fora em todo eixo', () => {
+  for (const axis of ['x', 'y', 'z'] as const) {
+    for (const dome of [false, true]) {
+      for (const exponent of [1, 0.6]) {
+        const b = createMeshBuilder({ round: true, lod: 0 });
+        pushEllipsoid(b, { center: [0.1, 0.2, 0.3], radii: [0.06, 0.08, 0.05], axis, dome, exponent });
+        const mesh = finalizeMesh(b);
+        const v = signedVolume(mesh);
+        const full = (4 / 3) * Math.PI * 0.06 * 0.08 * 0.05;
+        assert.ok(v > 0, `${axis} ${dome ? 'cúpula' : 'inteiro'} e=${exponent}: volume positivo`);
+        assert.ok(v < full * (exponent < 1 ? 1.6 : 1.02) / (dome ? 2 : 1), `${axis}: volume plausível`);
+      }
+    }
+  }
 });
 
 test('no LOD2 todo robô de vitrine cabe na faixa PS1 do RetroCraft', () => {

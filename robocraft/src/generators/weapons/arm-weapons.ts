@@ -277,7 +277,7 @@ export function buildGatling(sketch: PartSketch, arm: ArmFrame, options: WeaponB
   // Carcaça: cilindro grosso encostado na frente do antebraço.
   pushCylinder(sketch.regions.placa, { center: [arm.axisX, top - housingH / 2, cz], length: housingH, radiusBottom: housingR * 0.9, radiusTop: housingR, sides: sides(sketch, 6) });
   // Caixa de munição na face externa.
-  pushBox(sketch.regions.junta, [arm.forearmOuterX + 0.016, top - 0.05, arm.forearmCenterZ], [0.03, 0.08, 0.06]);
+  pushBox(sketch.regions.junta, [Math.min(arm.forearmOuterX + 0.016, 0.122), top - 0.05, arm.forearmCenterZ], [0.03, 0.08, 0.06]);
 
   for (let i = 0; i < barrels; i += 1) {
     const angle = (i / barrels) * Math.PI * 2;

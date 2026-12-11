@@ -2,12 +2,13 @@
 // A forma vem do MOTIVO da família (src/model/motifs.ts): coroa, olhos, máscara, peito, pernas e costas.
 // Medidas de cada traço são autorais; o motivo só escolhe QUAL traço entra.
 
-import { pushBeam, pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { PartModel } from '../../model/catalog.ts';
 import type { Rarity, Vec3 } from '../../model/contract.ts';
 import { motif, type MotifTraits } from '../../model/motifs.ts';
 import { addPoint, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
+import { buildHover, buildMultiLeg, buildTreads, buildWheel } from './locomotion.ts';
 
 export interface BodyBuildOptions {
   readonly model: PartModel;
@@ -60,15 +61,24 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
   const neck = Math.max(0.75, scale);
   pushCylinder(sketch.regions.junta, { center: [cx, 0.03, 0], length: 0.06, radiusBottom: 0.045 * neck, radiusTop: 0.04 * neck, sides: sides(sketch, twin ? 4 : 8) });
 
-  const skullW = Math.min(0.24, (m.esguio ? 0.17 : 0.21) * bulk * rng.nextRange(0.95, 1.05)) * scale;
-  const skullD = (m.esguio ? 0.2 : 0.23) * (twin ? 0.85 : 1);
-  const skullBottom = 0.055;
-  const skullTop = twin ? 0.22 : m.esguio ? 0.25 : 0.24;
+  // Cabeça grande e redonda de brinquedo (Medarot R): rosto em caixa arredondada e um capacete em cúpula por cima.
+  // Na hidra cada crânio fica do seu lado, sem passar da borda do envelope (0,16 m).
+  const skullW = Math.min(0.285 * scale, (m.esguio ? 0.225 : 0.258) * bulk * rng.nextRange(0.95, 1.05) * scale, twin ? 2 * (0.148 - Math.abs(cx)) : 1);
+  const skullD = (m.esguio ? 0.235 : 0.26) * (twin ? 0.85 : 1);
+  const skullBottom = 0.05;
+  const skullTop = twin ? 0.22 : m.esguio ? 0.26 : 0.255;
+  const domeBase = skullBottom + (skullTop - skullBottom) * 0.5;
   pushFrustum(sketch.regions.placa, {
-    center: [cx, (skullBottom + skullTop) / 2, 0],
-    length: skullTop - skullBottom,
-    bottom: [skullW * 0.85, skullD * 0.9],
+    center: [cx, (skullBottom + domeBase + 0.02) / 2, 0],
+    length: domeBase + 0.02 - skullBottom,
+    bottom: [skullW * 0.82, skullD * 0.88],
     top: [skullW, skullD],
+  });
+  pushEllipsoid(sketch.regions.placa, {
+    center: [cx, domeBase, -0.004],
+    radii: [skullW / 2, skullTop - domeBase, skullD / 2 + 0.004],
+    dome: true,
+    exponent: m.esguio ? 0.85 : 0.72,
   });
 
   const visorY = skullBottom + (skullTop - skullBottom) * 0.55;
@@ -79,10 +89,14 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
   buildMask(sketch, m, cx, skullW, skullBottom, visorY, frontZ);
   buildCrown(sketch, m, cx, skullW, skullD, skullTop, visorY, frontZ, scale);
 
-  if (!m.esguio && !twin && m.coroa !== 'chifres_curvos') {
-    // Protetores laterais: lê como capacete.
+  if (!twin && m.coroa !== 'chifres_curvos') {
+    // Orelhas redondas (discos laterais): a marca das cabeças da série, do herói à boneca.
+    const earR = m.esguio ? 0.034 : 0.044;
+    // O disco encosta no crânio mas nunca passa de 0,158 m do centro (envelope da cabeça: 0,16).
+    const earX = Math.min(skullW / 2 + 0.008, 0.141 - Math.abs(cx));
     for (const side of [-1, 1]) {
-      pushBox(sketch.regions.junta, [cx + side * (skullW / 2 + 0.006), visorY - 0.02, 0], [0.012, 0.08, skullD * 0.5]);
+      pushCylinder(sketch.regions.acento, { center: [cx + side * earX, visorY - 0.012, -0.012], length: 0.024, radiusBottom: earR, radiusTop: earR * 0.86, sides: sides(sketch, 12), axis: 'x' });
+      pushCylinder(sketch.regions.junta, { center: [cx + side * (earX + 0.013), visorY - 0.012, -0.012], length: 0.008, radiusBottom: earR * 0.5, radiusTop: earR * 0.5, sides: sides(sketch, 10), axis: 'x' });
     }
   }
   // Raridade: listras nas laterais do crânio (só no lado de fora, na hidra).
@@ -192,7 +206,7 @@ function buildCrown(
       pushBeam(accent, p0, p1, [0.08, 0.066], [0.058, 0.05]);
       pushBeam(accent, p1, p2, [0.058, 0.05], [0.036, 0.032]);
       for (const side of [-1, 1]) {
-        pushBeam(accent, p2, at(side * 0.035, top + 0.19, frontZ - 0.035), [0.03, 0.026], [0, 0]);
+        pushBeam(accent, p2, at(side * 0.035, top + 0.18, frontZ - 0.035), [0.03, 0.026], [0, 0]);
       }
       return;
     }
@@ -235,7 +249,7 @@ function buildCrown(
     case 'pluma':
       // Crista de capacete de frente a trás e uma pluma que cai para trás.
       pushBox(accent, [cx, top + 0.02, 0], [0.024, 0.04, skullD * 0.9]);
-      pushBeam(accent, [cx, top + 0.035, -skullD * 0.3], [cx, top - 0.07, -skullD / 2 - 0.04], [0.03, 0.05], [0.012, 0.03]);
+      pushBeam(accent, [cx, top + 0.035, -skullD * 0.3], [cx, top - 0.07, -skullD / 2 - 0.028], [0.03, 0.05], [0.012, 0.03]);
       return;
   }
 }
@@ -249,8 +263,10 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
 
   // Quadril blindado (cor da placa): fecha o vão escuro entre o peito e as coxas, como a "saia" dos heróis.
   pushFrustum(sketch.regions.placa, { center: [0, 0.05, 0.005], length: 0.1, bottom: [0.2 * Math.min(1.1, bulk), 0.15], top: [0.24 * Math.min(1.1, bulk), 0.17] });
-  // Abdômen: o Tinpet aparecendo entre o quadril e o peito.
-  pushBox(sketch.regions.junta, [0, 0.15, -0.01], [0.13, 0.11, 0.11]);
+  // Abdômen: o Tinpet aparecendo entre o quadril e o peito, em sanfona (discos empilhados).
+  for (let i = 0; i < 3; i += 1) {
+    pushCylinder(sketch.regions.junta, { center: [0, 0.115 + i * 0.033, -0.01], length: 0.026, radiusBottom: 0.068 - i * 0.002, radiusTop: 0.064 - i * 0.002, sides: sides(sketch, 14) });
+  }
 
   const chestBottom = 0.2;
   const chestTop = 0.47;
@@ -275,6 +291,11 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     bottom: [chestTopW * 0.5, chestD * 0.6],
     top: [chestTopW * 0.35, chestD * 0.45],
   });
+
+  // Tampa da medalha nas costas: o disco onde a medalha encaixa, assinatura de todo robô da série.
+  const hatchY = chestBottom + (chestTop - chestBottom) * 0.62;
+  pushCylinder(sketch.regions.acento, { center: [0, hatchY, -chestD / 2 + 0.004], length: 0.02, radiusBottom: 0.058, radiusTop: 0.052, sides: sides(sketch, 16), axis: 'z' });
+  pushCylinder(sketch.regions.junta, { center: [0, hatchY, -chestD / 2 - 0.006], length: 0.006, radiusBottom: 0.036, radiusTop: 0.036, sides: sides(sketch, 12), axis: 'z' });
 
   let coreY = chestBottom + (chestTop - chestBottom) * 0.6;
   switch (m.peito) {
@@ -317,6 +338,18 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
 
 /** Perna: origem no quadril, convenção do lado esquerdo, desce em -Y até o chão (-0,95 m). */
 export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
+  switch (options.model.locomocao) {
+    case 'esteira':
+      return buildTreads(sketch, options);
+    case 'rodas':
+      return buildWheel(sketch, options);
+    case 'flutuante':
+      return buildHover(sketch, options);
+    case 'multipernas':
+      return buildMultiLeg(sketch, options);
+    default:
+      break;
+  }
   const { model, rng } = options;
   const m = motif(model.familia);
   const level = rarityLevel(options.rarity);
@@ -324,59 +357,79 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
   const bulk = Math.min(1.15, familyBulk(model.familia, model.peso));
   const axisX = 0.005;
 
-  pushCylinder(sketch.regions.junta, { center: [axisX, -0.03, 0], length: 0.09, radiusBottom: 0.04, radiusTop: 0.04, sides: sides(sketch, 6), axis: 'x' });
+  // Quadril: junta esférica cinza.
+  pushEllipsoid(sketch.regions.junta, { center: [axisX, -0.035, 0], radii: [0.046, 0.046, 0.046] });
 
-  const thighW = 0.122 * bulk * rng.nextRange(0.95, 1.05);
-  pushFrustum(sketch.regions.placa, {
-    center: [axisX, -0.24, 0],
-    length: 0.36,
-    bottom: [thighW * 0.8, thighW * 0.85],
-    top: [thighW, thighW * 1.05],
+  // Coxa: Tinpet redondo e mais fino que a bota (a massa fica embaixo, como nos brinquedos).
+  const thighW = (slim ? 0.098 : 0.112) * bulk * rng.nextRange(0.95, 1.05);
+  pushCylinder(sketch.regions.placa, { center: [axisX, -0.235, 0], length: 0.3, radiusBottom: thighW * 0.43, radiusTop: thighW * 0.5, sides: sides(sketch, 10) });
+  // Coxal: casco na parte de cima da coxa. Encurta o Tinpet à mostra e dá o peso de brinquedo à perna.
+  const thighArmorW = Math.min(0.16, thighW * (slim ? 1.28 : 1.4));
+  pushEllipsoid(sketch.regions.placa, {
+    center: [axisX, -0.165, 0.006],
+    radii: [thighArmorW / 2, 0.11, Math.min(0.15, thighArmorW * 1.05) / 2],
+    exponent: slim ? 0.72 : 0.62,
   });
+  pushBand(sketch.regions.junta, [axisX, -0.285, 0.004], thighW * 0.46 + 0.006, 0.016);
 
-  const kneeY = -0.46;
-  pushCylinder(sketch.regions.junta, { center: [axisX, kneeY, 0], length: 0.08, radiusBottom: 0.042, radiusTop: 0.042, sides: sides(sketch, 6), axis: 'x' });
+  const kneeY = -0.43;
+  pushEllipsoid(sketch.regions.junta, { center: [axisX, kneeY, 0], radii: [0.046, 0.044, 0.046] });
   if (m.perna === 'esporao') {
     // Joelheira em ponta para a frente.
-    pushBeam(sketch.regions.acento, [axisX, kneeY - 0.02, 0.04], [axisX, kneeY + 0.05, 0.115], [0.05, 0.04], [0, 0]);
+    pushBeam(sketch.regions.acento, [axisX, kneeY - 0.03, 0.04], [axisX, kneeY + 0.05, 0.12], [0.056, 0.046], [0, 0]);
   } else {
-    pushFrustum(sketch.regions.acento, { center: [axisX, kneeY, 0.055], length: 0.08, bottom: [0.05, 0.03], top: [0.06, 0.02] });
+    // Joelheira em concha.
+    pushEllipsoid(sketch.regions.acento, { center: [axisX, kneeY + 0.005, 0.042], radii: [0.042, 0.05, 0.022], exponent: 0.7 });
   }
   addPoint(sketch, 'joelho', [axisX, kneeY, 0], [1, 0, 0], true);
 
-  const shinTop = -0.49;
-  const shinBottom = -0.86;
-  const shinW = (slim ? 0.098 : 0.125) * bulk;
+  // Canela: bota grande que alarga embaixo.
+  const shinTop = -0.465;
+  const shinBottom = -0.83;
+  const shinW = Math.min(0.15, (slim ? 0.118 : 0.138) * bulk);
+  const flare = slim ? 1.06 : 1.14;
   pushFrustum(sketch.regions.placa, {
-    center: [axisX, (shinTop + shinBottom) / 2, slim ? -0.005 : 0.005],
+    center: [axisX, (shinTop + shinBottom) / 2, 0.006],
     length: shinTop - shinBottom,
-    bottom: [shinW * (slim ? 0.7 : 1.05), shinW * (slim ? 0.75 : 1.1)],
-    top: [shinW, shinW * 1.1],
+    bottom: [Math.min(0.162, shinW * flare), shinW * flare * 1.08],
+    top: [shinW * 0.9, shinW],
   });
   if (m.perna === 'blindada') {
-    pushBox(sketch.regions.placa, [axisX, -0.66, shinW * 0.55 + 0.01], [shinW * 0.8, 0.22, 0.02]);
+    // Placa de canela na frente, em cúpula.
+    pushEllipsoid(sketch.regions.placa, { center: [axisX, -0.64, shinW * 0.5 + 0.004], radii: [shinW * 0.38, 0.12, 0.02], exponent: 0.7 });
   }
   for (let i = 0; i < Math.min(level, 2); i += 1) {
-    pushBox(sketch.regions.acento, [axisX + shinW * 0.5 + 0.004, -0.56 - i * 0.06, 0], [0.008, 0.035, shinW * 0.6]);
+    pushBox(sketch.regions.acento, [axisX + Math.min(shinW * 0.5 + 0.006, 0.079), -0.56 - i * 0.06, 0.006], [0.01, 0.035, shinW * 0.6]);
   }
   if (level >= 3) {
-    pushBox(sketch.regions.emissivo, [axisX, -0.3, thighW * 0.52 + 0.003], [0.012, 0.12, 0.006]);
+    pushBox(sketch.regions.emissivo, [axisX, -0.26, thighW * 0.48 + 0.003], [0.012, 0.11, 0.006]);
   }
+  // Anel do tornozelo.
+  pushBand(sketch.regions.acento, [axisX, shinBottom + 0.01, 0.006], Math.min(0.083, (shinW * flare) / 2 + 0.004), 0.02);
 
-  pushBox(sketch.regions.junta, [axisX, -0.88, 0.01], [0.07, 0.04, 0.08]);
-  const footLength = slim ? 0.25 : 0.29;
-  const footW = Math.min(0.14, (slim ? 0.1 : 0.125) * bulk);
+  // Pé grande: cunha arredondada com biqueira em cúpula e calcanhar.
+  const footLength = slim ? 0.28 : 0.31;
+  const footW = Math.min(0.16, (slim ? 0.135 : 0.155) * bulk);
+  const footZ = 0.03;
   pushFrustum(sketch.regions.placa, {
-    center: [axisX, -0.925, 0.04],
-    length: 0.05,
+    center: [axisX, -0.905, footZ],
+    length: 0.09,
     bottom: [footW, footLength],
-    top: [footW * 0.8, footLength * 0.7],
+    top: [footW * 0.78, footLength * 0.62],
   });
+  pushEllipsoid(sketch.regions.acento, {
+    center: [axisX, -0.95, footZ + footLength * 0.3],
+    radii: [footW * 0.46, 0.05, footLength * 0.22],
+    dome: true,
+    exponent: 0.75,
+  });
+  // Sola escura.
+  pushBox(sketch.regions.junta, [axisX, -0.944, footZ], [footW * 0.92, 0.012, footLength * 0.94]);
   if (m.perna === 'esporao') {
     // Esporão no calcanhar: pé de ave ou de fera.
-    pushBeam(sketch.regions.acento, [axisX, -0.9, -0.05], [axisX, -0.94, -0.125], [0.03, 0.03], [0, 0]);
+    pushBeam(sketch.regions.acento, [axisX, -0.9, footZ - footLength * 0.4], [axisX, -0.94, -0.128], [0.034, 0.034], [0, 0]);
   }
-  addPoint(sketch, 'pe', [axisX, -0.95, 0.04], [0, -1, 0]);
+  addPoint(sketch, 'pe', [axisX, -0.95, footZ], [0, -1, 0]);
 }
 
 /** Costas: origem no encaixe, ocupa z <= 0. Propulsores apontam para -Y. O motivo escolhe asas, élitro, cauda ou capa. */

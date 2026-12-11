@@ -9,7 +9,7 @@ Herdadas do VehicleCraft, adaptadas aos robôs.
 5. **Envelope é lei.** Toda peça cabe no envelope do seu encaixe (`chassis.ts`). O teste percorre toda peça, raridade, armação e várias seeds.
 6. **Convenção de lado.** Peças são desenhadas para o lado esquerdo (+X para fora). O lado direito é espelhado, com o sentido dos triângulos invertido.
 7. **Pontos obrigatórios.** Cada família de arma exige o seu ponto nomeado (`weapons.ts`).
-8. **Orçamento.** Robô inteiro até 5.500 triângulos no LOD0 (faixa "N64 / Dreamcast" do RetroCraft) e até 2.200 no LOD2 (faixa "PS1 Autêntico"). Há limites por encaixe em `part.ts`.
+8. **Orçamento.** O LOD0 não tem teto: a forma vem primeiro (hoje um robô fica entre 16 mil e 28 mil triângulos). Os números de `part.ts` e o `ROBOT_TRIANGLE_BUDGET` só avisam quando algo explode. O LOD2 continua barato, até 2.800 triângulos, e o LOD1 sempre tem menos que o LOD0.
 9. **Diagnósticos em pt-BR**, com `message`, `hint` e `path`. Receita ruim vira diagnóstico, não exceção.
 10. **TypeScript estrito**, sem `any`. Testes com `tsx --test`.
 11. **Editor por comandos.** Toda ação do RoboCraft Studio é um comando de `src/studio/studio.ts`, testável sem navegador. A interface só chama comandos e redesenha. Arrastar um controle usa `mergeKey` para virar um passo só no histórico.

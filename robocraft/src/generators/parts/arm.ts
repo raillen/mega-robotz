@@ -1,7 +1,7 @@
 // Braço modular: ombro, braço, cotovelo, antebraço e mão. A arma entra na mão ou no antebraço.
 // Convenção do lado esquerdo: origem no encaixe do ombro, +X para fora, o braço desce em -Y.
 
-import { pushBeam, pushBox, pushCylinder, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { PartModel } from '../../model/catalog.ts';
 import type { Rarity } from '../../model/contract.ts';
@@ -42,65 +42,66 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
   const axisX = 0.04;
   const jitter = (): number => rng.nextRange(0.94, 1.06);
 
-  // Ombreira: a peça mais visível do braço na câmera isométrica. O motivo decide o tamanho e o enfeite.
+  // Junta esférica do ombro: o Tinpet aparecendo, cinza e brilhante, como nas referências do Medarot R.
+  pushEllipsoid(sketch.regions.junta, { center: [axisX, -0.02, 0.01], radii: [0.052, 0.052, 0.052] });
+
+  // Ombreira: a peça mais visível do braço na câmera isométrica. Grande, em cúpula, maior que o braço
+  // (o "brinquedo" das referências: ombro, mão e pé grandes num corpo pequeno).
   const heavy = m.ombro === 'pesado';
-  const padWidth = Math.min(0.18, (heavy ? 0.16 : m.ombro === 'leve' ? 0.12 : 0.13) * bulk * jitter());
-  const padDepth = Math.min(0.24, (heavy ? 0.2 : m.ombro === 'leve' ? 0.14 : 0.17) * bulk);
-  const padHeight = heavy ? 0.12 : 0.1;
-  const padTop = -0.005 + padHeight / 2;
-  pushFrustum(sketch.regions.placa, {
-    center: [axisX + 0.005, -0.005, 0.02],
-    length: padHeight,
-    bottom: [padWidth * 0.85, padDepth * 0.85],
-    top: [padWidth, padDepth],
+  const padWidth = Math.min(0.176, (heavy ? 0.175 : m.ombro === 'leve' ? 0.13 : 0.155) * bulk * jitter());
+  const padDepth = Math.min(0.24, (heavy ? 0.22 : m.ombro === 'leve' ? 0.15 : 0.19) * bulk);
+  const padHeight = heavy ? 0.13 : m.ombro === 'leve' ? 0.09 : 0.11;
+  const padX = axisX + 0.01;
+  const padY = -0.005;
+  const padTop = padY + padHeight / 2;
+  // Casco da ombreira: superelipsóide (almofada) com a metade de baixo achatada.
+  pushEllipsoid(sketch.regions.placa, {
+    center: [padX, padY, 0.015],
+    radii: [padWidth / 2, padHeight / 2, padDepth / 2],
+    exponent: m.ombro === 'leve' ? 0.8 : 0.66,
   });
   if (m.ombro !== 'leve' || level >= 1) {
-    // Faixa de destaque na ombreira (a cor do arquétipo).
-    pushBox(sketch.regions.acento, [axisX + padWidth / 2 + 0.004, -0.005, 0.02], [0.008, 0.06, padDepth * 0.7]);
+    // Faixa de destaque na lateral da ombreira (a cor do arquétipo), como friso de brinquedo.
+    pushFrustum(sketch.regions.acento, { center: [padX + padWidth / 2 - 0.005, padY, 0.015], length: 0.012, axis: 'x', bottom: [padHeight * 0.45, padDepth * 0.62], top: [padHeight * 0.4, padDepth * 0.56] });
   }
   if (heavy) {
-    // Ombreira de armadura: cúpula por cima, maior que o braço.
-    pushFrustum(sketch.regions.acento, {
-      center: [axisX + 0.005, padTop + 0.02, 0.02],
-      length: 0.04,
-      bottom: [padWidth * 0.9, padDepth * 0.9],
-      top: [padWidth * 0.55, padDepth * 0.6],
-    });
+    // Ombreira de armadura: cúpula por cima, na cor de destaque.
+    pushEllipsoid(sketch.regions.acento, { center: [padX, padTop - 0.012, 0.015], radii: [padWidth * 0.42, 0.04, padDepth * 0.42], dome: true, exponent: 0.8 });
   } else if (m.ombro === 'espinhos') {
     // Espinhos para cima e para fora: fera ou demônio.
-    for (const dz of [0.05, -0.02]) {
-      pushBeam(sketch.regions.acento, [axisX + 0.02, padTop - 0.01, dz], [axisX + 0.06, padTop + 0.08, dz - 0.01], [0.032, 0.032], [0, 0]);
+    for (const dz of [0.06, -0.02]) {
+      pushBeam(sketch.regions.acento, [padX + 0.02, padTop - 0.015, dz], [padX + 0.065, padTop + 0.08, dz - 0.01], [0.036, 0.036], [0, 0]);
     }
   }
+  // Rebites em fila na ombreira (folhas de conceito da série): detalhe de raridade.
+  for (let i = 0; i < Math.min(level, 3); i += 1) {
+    const dz = (i - 1) * padDepth * 0.25;
+    pushEllipsoid(sketch.regions.junta, { center: [padX + padWidth * 0.36, padY + padHeight * 0.3, 0.015 + dz], radii: [0.009, 0.009, 0.009] });
+  }
 
-  // Braço.
-  const upperTop = -0.06;
+  // Braço: Tinpet fino e redondo, a armadura fica no antebraço.
+  const upperTop = -0.07;
   const upperBottom = -0.29;
-  const upperW = 0.088 * bulk * jitter();
-  pushFrustum(sketch.regions.placa, {
+  const upperW = 0.082 * bulk * jitter();
+  pushCylinder(sketch.regions.placa, {
     center: [axisX, (upperTop + upperBottom) / 2, 0],
     length: upperTop - upperBottom,
-    bottom: [upperW * 0.9, upperW * 0.95],
-    top: [upperW, upperW],
+    radiusBottom: (upperW * 0.92) / 2,
+    radiusTop: upperW / 2,
+    sides: sides(sketch, 10),
   });
 
-  // Cotovelo: junta escura, é o "músculo" do Tinpet aparecendo.
-  const elbowY = -0.33;
-  pushCylinder(sketch.regions.junta, {
-    center: [axisX, elbowY, 0],
-    length: 0.075 * bulk,
-    radiusBottom: 0.04,
-    radiusTop: 0.04,
-    sides: sides(sketch, 6),
-    axis: 'x',
-  });
+  // Cotovelo: junta esférica com um anel, o "músculo" do Tinpet aparecendo.
+  const elbowY = -0.325;
+  pushEllipsoid(sketch.regions.junta, { center: [axisX, elbowY, 0], radii: [0.043 * bulk, 0.043, 0.043] });
+  pushBand(sketch.regions.junta, [axisX, upperBottom + 0.004, 0], (upperW * 0.92) / 2 + 0.006, 0.016);
   addPoint(sketch, 'cotovelo', [axisX, elbowY, 0], [1, 0, 0], true);
 
   // Antebraço: o motivo diz se afunila no pulso (rápido) ou alarga (pesado).
   const forearmTopY = -0.36;
   const forearmBottomY = -0.6;
-  const forearmW = 0.104 * bulk * jitter();
-  const forearmD = 0.114 * bulk;
+  const forearmW = 0.118 * bulk * jitter();
+  const forearmD = 0.124 * bulk;
   const forearmCenterZ = 0.01;
   const wristScale = m.antebraco === 'afunila' ? 0.78 : 1.08;
   pushFrustum(sketch.regions.placa, {
@@ -130,10 +131,26 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
     pushBox(sketch.regions.emissivo, [forearmOuterX + 0.009, -0.5, forearmCenterZ], [0.004, 0.12, 0.012]);
   }
 
+  // Anel do punho: a manga da manopla (folhas de conceito: anéis em todo pulso e tornozelo).
+  const cuffR = (Math.max(forearmW, forearmD) * wristScale) / 2 + 0.005;
+  pushBand(sketch.regions.acento, [axisX, forearmBottomY + 0.014, forearmCenterZ], cuffR, 0.022);
+
   const wristY = forearmBottomY - 0.005;
-  const handEndY = wristY - 0.09;
+  const handEndY = wristY - 0.125;
   if (!options.replaceHand) {
-    pushBox(sketch.regions.junta, [axisX, (wristY + handEndY) / 2, forearmCenterZ + 0.005], [0.068, wristY - handEndY, 0.085]);
+    // Mão grande de brinquedo: punho cerrado em três volumes (palma, dedos enrolados e polegar).
+    const hz = forearmCenterZ + 0.008;
+    const handW = 0.1 * Math.max(0.9, Math.min(1.12, bulk));
+    pushEllipsoid(sketch.regions.junta, { center: [axisX, wristY - 0.012, hz], radii: [0.03, 0.02, 0.03] });
+    pushEllipsoid(sketch.regions.placa, { center: [axisX, wristY - 0.055, hz - 0.006], radii: [handW / 2, 0.045, 0.052], exponent: 0.6 });
+    pushCylinder(sketch.regions.placa, { center: [axisX, wristY - 0.093, hz + 0.012], length: handW * 0.92, radiusBottom: 0.03, radiusTop: 0.03, sides: sides(sketch, 10), axis: 'x' });
+    // Juntas dos dedos: três sulcos escuros na frente do punho.
+    for (let i = 0; i < (sketch.lod === 2 ? 0 : 3); i += 1) {
+      const x = axisX + (i - 1) * handW * 0.3;
+      pushBox(sketch.regions.junta, [x, wristY - 0.093, hz + 0.041], [0.006, 0.03, 0.006]);
+    }
+    // Polegar do lado de dentro (-X), dobrado sobre os dedos.
+    pushEllipsoid(sketch.regions.placa, { center: [axisX - handW * 0.46, wristY - 0.065, hz + 0.022], radii: [0.018, 0.03, 0.02], exponent: 0.8 });
     addPoint(sketch, 'mao', [axisX, handEndY, forearmCenterZ], [0, -1, 0]);
   }
 

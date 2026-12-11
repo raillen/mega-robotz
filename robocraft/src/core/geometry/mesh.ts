@@ -89,21 +89,32 @@ function offset(p: Vec3, center: Vec3): Vec3 {
   return [p[0] + center[0], p[1] + center[1], p[2] + center[2]];
 }
 
-/** Abaixo disso (maior medida, em metros) a forma é detalhe: fica chapada, com 12 triângulos. */
-const ROUND_MIN_SIZE = 0.05;
-/** Expoente da superelipse das caixas: quadrado de cantos bem redondos. */
-const BOX_EXPONENT = 0.5;
-/** Cascos grandes (tórax, crânio, ombreiras): ainda mais redondos. */
-const BIG_BOX_EXPONENT = 0.62;
+/** Abaixo disso (maior medida, em metros) a forma é detalhe mínimo: fica chapada, com 12 triângulos. */
+const ROUND_MIN_SIZE = 0.015;
+/** Expoente da superelipse das caixas: quadrado de cantos bem redondos, como peça de brinquedo moldada. */
+const BOX_EXPONENT = 0.6;
+/** Cascos grandes (tórax, crânio, ombreiras): quase ovais, com o brilho correndo pela curva (Medarot R). */
+const BIG_BOX_EXPONENT = 0.72;
 /** Expoente das vigas (chifres, asas, lâminas): mais perto do oval. */
-const BEAM_EXPONENT = 0.6;
+const BEAM_EXPONENT = 0.62;
 
-/** Segmentos por anel conforme o tamanho da forma e o LOD. 0 = fica chapada. */
+/**
+ * Segmentos por anel conforme o tamanho da forma e o LOD. 0 = fica chapada.
+ * Versão 5: sem teto de triângulos no LOD0 (formas lisas de verdade); o LOD2 ganha chanfro nas peças grandes,
+ * para nunca ler como caixa nem de longe.
+ */
 function roundSegments(style: ShapeStyle | undefined, size: number): number {
   if (!style?.round || size < ROUND_MIN_SIZE) return 0;
-  const table = size >= 0.14 ? [12, 8, 0] : size >= 0.08 ? [8, 8, 0] : [4, 0, 0];
-  const trimTable = size >= 0.14 ? [8, 4, 0] : [4, 0, 0];
+  const table = size >= 0.14 ? [24, 12, 6] : size >= 0.08 ? [16, 10, 4] : size >= 0.04 ? [12, 8, 0] : [8, 4, 0];
+  const trimTable = size >= 0.14 ? [16, 8, 4] : size >= 0.04 ? [10, 6, 0] : [6, 0, 0];
   return (style.trim ? trimTable : table)[style.lod] ?? 0;
+}
+
+/** Anéis de cada ponta arredondada: mais anéis perto da câmera, para o brilho correr sem degrau. */
+function bevelSteps(style: ShapeStyle | undefined, size: number): number {
+  if (!style?.round || style.lod === 2) return 1;
+  if (style.lod === 1) return size >= 0.14 ? 2 : 1;
+  return size >= 0.14 ? 4 : size >= 0.06 ? 3 : 2;
 }
 
 function axisFrame(axis: Axis): LoftFrame {
@@ -176,12 +187,12 @@ export function pushFrustum(builder: MeshBuilder, options: FrustumOptions): void
   const segments = roundSegments(builder.style, size);
   if (segments > 0) {
     const thin = Math.min(Math.max(bw, tw), Math.max(bd, td));
-    const bevel = Math.min(0.32 * Math.min(thin, options.length), 0.05);
+    const bevel = Math.min(0.3 * Math.min(thin, options.length), 0.05);
     const big = size >= 0.14 && builder.style?.lod === 0;
     // Peça comprida e larga (canela, coxa): bojo no meio, como músculo de armadura. Só no LOD0.
-    const bulge = big && options.length > thin * 2 ? 0.05 : 0;
+    const bulge = big && options.length > thin * 2 ? 0.06 : 0;
     pushLoft(builder, {
-      rings: roundedRings(options.center, axis, options.length, options.bottom, options.top, bevel, big && thin >= 0.14 ? 2 : 1, bulge),
+      rings: roundedRings(options.center, axis, options.length, options.bottom, options.top, bevel, bevelSteps(builder.style, size), bulge),
       segments,
       // Com 4 segmentos a forma é uma caixa chanfrada: expoente 0 e giro de 45° põem os vértices nos cantos.
       exponent: segments === 4 ? 0 : big ? BIG_BOX_EXPONENT : BOX_EXPONENT,
@@ -229,7 +240,7 @@ export function pushBeam(
   u = normalize(u);
   const v = normalize(cross(u, dir));
   // Arredondada pela espessura (não pelo comprimento): um espinho fino continua um espinho.
-  const segments = Math.min(roundSegments(builder.style, Math.max(base[0], base[1]) * 1.6), 10);
+  const segments = Math.min(roundSegments(builder.style, Math.max(base[0], base[1]) * 1.6), 16);
   if (segments > 0) {
     pushLoft(builder, {
       rings: [
@@ -305,9 +316,9 @@ export function pushCylinder(builder: MeshBuilder, options: CylinderOptions): vo
   const radius = Math.max(options.radiusBottom, options.radiusTop);
   if (builder.style?.round && builder.style.lod < 2 && sides >= 6) {
     // Cilindro grande ganha lados no LOD0; todos ganham normais suaves e, com tampa, um chanfro.
-    const extra = builder.style.lod === 0 && radius >= 0.05 ? 2 * Math.round(sides * 0.25) : 0;
+    const extra = builder.style.lod === 0 ? (radius >= 0.05 ? sides + 4 : radius >= 0.02 ? 4 : 0) : radius >= 0.05 ? 2 : 0;
     const caps = options.caps ?? true;
-    const bevel = caps ? 0.18 * Math.min(radius, options.length) : 0;
+    const bevel = caps ? 0.22 * Math.min(radius, options.length) : 0;
     pushLoft(builder, {
       rings: roundedRings(
         options.center,
@@ -316,7 +327,7 @@ export function pushCylinder(builder: MeshBuilder, options: CylinderOptions): vo
         [options.radiusBottom * 2, options.radiusBottom * 2],
         [options.radiusTop * 2, options.radiusTop * 2],
         bevel,
-        1,
+        builder.style.lod === 0 && radius >= 0.04 ? 2 : 1,
         0,
       ),
       segments: sides + extra,
@@ -361,6 +372,71 @@ export function pushCylinder(builder: MeshBuilder, options: CylinderOptions): vo
     }
   }
 }
+
+export interface EllipsoidOptions {
+  readonly center: Vec3;
+  /** Meias medidas em X, Y e Z. */
+  readonly radii: Vec3;
+  /**
+   * 1 = elipsóide. Abaixo de 1 = superelipsóide (almofada, ovo quadrado): o formato de peça de brinquedo moldada.
+   * Vale para o anel e para o perfil.
+   */
+  readonly exponent?: number;
+  /** Só a metade de cima (+Y): cúpula com base plana, para ombreira, capacete, calota. */
+  readonly dome?: boolean;
+  /** Eixo do "polo" da forma. Padrão Y. */
+  readonly axis?: Axis;
+}
+
+/**
+ * Esfera, elipsóide ou superelipsóide: junta esférica do Tinpet, ombreira em cúpula, punho, biqueira, rebite.
+ * Sem estilo redondo (ou no LOD2, se for pequena) sai uma esfera baixa de 6 lados.
+ */
+export function pushEllipsoid(builder: MeshBuilder, options: EllipsoidOptions): void {
+  const axis = options.axis ?? 'y';
+  const [rx, ry, rz] = options.radii;
+  const along = axis === 'y' ? ry : axis === 'x' ? rx : rz;
+  const sideR = axis === 'y' ? rx : axis === 'x' ? ry : rx;
+  const depthR = axis === 'y' ? rz : axis === 'x' ? rz : ry;
+  const size = 2 * Math.max(rx, ry, rz);
+  const style = builder.style;
+  let segments = style?.round ? roundSegments(style, Math.max(size, ROUND_MIN_SIZE * 1.01)) : 0;
+  if (segments === 0) segments = !style ? 6 : style.lod === 2 ? (size < 0.07 ? 4 : 6) : 8;
+  segments = Math.max(style?.lod === 2 ? 4 : 6, segments);
+  const e = options.exponent ?? 1;
+  const latitudes = Math.max(2, Math.round(segments / (options.dome ? 4 : 2)));
+  const rings: LoftRing[] = [];
+  const start = options.dome ? 0 : -Math.PI / 2;
+  for (let i = 0; i <= latitudes; i += 1) {
+    const phi = start + ((Math.PI / 2 - start) * i) / latitudes;
+    const c = Math.max(0, Math.cos(phi));
+    const s = Math.sin(phi);
+    const k = Math.pow(c, e);
+    const y = Math.sign(s) * Math.pow(Math.abs(s), e) * along;
+    const atPole = i === latitudes || (!options.dome && i === 0);
+    rings.push({
+      center: offset(orient([0, y, 0], axis), options.center),
+      rx: atPole ? 0 : sideR * k,
+      rz: atPole ? 0 : depthR * k,
+    });
+  }
+  pushLoft(builder, {
+    rings,
+    segments,
+    exponent: e,
+    frame: axisFrame(axis),
+    capStart: Boolean(options.dome),
+    capEnd: false,
+  });
+}
+
+/** Anel de reforço (punho, tornozelo, gola): cilindro curto e oco por dentro, com as bordas chanfradas. */
+export function pushBand(builder: MeshBuilder, center: Vec3, radius: number, length: number, axis: Axis = 'y'): void {
+  // Detalhe: some no LOD2.
+  if (builder.style?.lod === 2) return;
+  pushCylinder(builder, { center, length, radiusBottom: radius, radiusTop: radius, sides: 10, axis });
+}
+
 
 export function finalizeMesh(builder: MeshBuilder): MeshData {
   return {
