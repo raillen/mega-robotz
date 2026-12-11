@@ -49,15 +49,18 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 
   ![Antes e depois: cada par mostra o mesmo robô no LOD2 (leve) e no LOD0 (completo)](docs/formas.png)
 - **LOD0 a LOD2**: desde a versão 5 o LOD0 não tem teto de triângulos (16 mil a 28 mil por robô), o LOD1 fica perto de 7 mil e o LOD2 continua leve, até 2.800, com chanfros baratos no lugar das cúpulas.
-- **Contorno de desenho animado por casca invertida** no RoboCraft Studio, também vindo do RetroCraft.
-- **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`.
-- **Miniatura PNG isométrica** feita em software, sem navegador.
+- **Materiais PBR do VehicleCraft** (desde a versão 6): cada região ganha mapas de cor, normal, metal e rugosidade assados na CPU (`src/core/materials/recipes.ts`). A placa é tinta com casca de laranja, riscos e lascas mostrando o primer e o aço, com flocos e verniz no acabamento metálico. O acento é polímero granulado, a junta é aço escovado e o emissivo tem linhas de varredura. No Studio eles usam `MeshPhysicalMaterial` com o estúdio de softboxes do VehicleCraft passado pelo PMREM e tom ACES. O botão **Estilo desenho** volta ao toon com contorno de casca invertida, vindo do RetroCraft.
+
+  ![Em cima o estilo desenho, embaixo o PBR, na miniatura em software](docs/pbr.png)
+- **Sem peça solta** (desde a versão 6): todo detalhe afunda na superfície em que encosta, e um teste confere que cada peça, em toda raridade e LOD, e cada robô montado, também nas proporções extremas, é um bloco só. As mãos ficaram 30% maiores, com dedos encaixados na palma.
+- **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`. Os mapas PBR vão dentro do arquivo em PNG, com `KHR_texture_transform` e verniz por `KHR_materials_clearcoat`. `exportRobotGlb(robo, { texturas: false })` grava só os fatores.
+- **Miniatura PNG isométrica** feita em software, sem navegador, no estilo desenho ou `style: 'pbr'` (lê os mesmos mapas).
 - **RoboCraft Studio**, o editor no navegador, com o mesmo desenho do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel **Personalização** com quatro abas:
   - **Modelos**: um robô de fábrica por família e a seed.
   - **Peças**: cada encaixe escolhido por cartão com miniatura, raridade por peça, travar (o Aleatório não troca) e sortear só aquele encaixe. As pernas andam em par.
   - **Cores**: cor por peça ou cor única, pintura do robô inteiro ou de um encaixe só (placa, acento, junta e brilho), 9 paletas de fábrica, 7 paletas prontas, acabamento fosco, acetinado ou metálico, e cores aleatórias.
   - **Corpo**: armação, proporções (altura, pernas, tronco, braços, cabeça, ombros e grossura) e raridade do robô inteiro.
-  - Desfazer e refazer, tema claro e escuro, vistas de frente, de lado e isométrica, robô girando, contorno nas quinas, LOD, e Arquivo para baixar GLB, PNG e receita ou abrir uma receita.
+  - Desfazer e refazer, tema claro e escuro, vistas de frente, de lado e isométrica, robô girando, estilo desenho ou PBR, contorno nas quinas, LOD, e Arquivo para baixar GLB, PNG e receita ou abrir uma receita.
 - **Aparência na receita** (`aparencia`): cores, acabamento e proporções viajam com o robô, entram no hash e saem no GLB (um material por cor, escala por encaixe). A peça em si não muda, então o hash da peça e o drop continuam os mesmos.
 
   ![O mesmo besouro com cores de fábrica, paleta neon, ouro metálico, alto e magro, baixo e forte, e um robô misto com cor única](docs/personalizacao.png)
@@ -69,7 +72,7 @@ Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochi
 
 ```bash
 npm install
-npm test          # 39 testes
+npm test          # 53 testes
 npm run typecheck
 npm run bake      # gera exemplos em out/ (GLB, receita JSON, PNG, LOD)
 npm run dev       # RoboCraft Studio em http://127.0.0.1:3020

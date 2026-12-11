@@ -43,6 +43,13 @@ export type BackTrait = 'asas_inseto' | 'tanques' | 'elitro' | 'asas_ave' | 'asa
 
 export type LegTrait = 'fina' | 'blindada' | 'esporao';
 
+/**
+ * Mão. Nas referências do Medarot R a mão é grande e lê de longe:
+ * luva = mão de luva lisa na cor de destaque (R-Robby), punho = mão cerrada com placa de nó dos dedos (Gokudo),
+ * garra = três garras curvas na ponta da mão (Hanumonkey, feras e aves).
+ */
+export type HandTrait = 'luva' | 'punho' | 'garra';
+
 export interface MotifTraits {
   readonly familia: VisualFamily;
   /** Nome que aparece na interface. */
@@ -64,6 +71,7 @@ export interface MotifTraits {
   readonly antebraco: 'afunila' | 'alarga';
   /** Aleta na face externa do antebraço (falcão, tubarão, lobo). */
   readonly aletaBraco: boolean;
+  readonly mao: HandTrait;
   readonly costas: BackTrait;
   readonly perna: LegTrait;
   /**
@@ -88,6 +96,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'nucleo',
     ombro: 'leve',
     antebraco: 'afunila',
+    mao: 'luva',
     aletaBraco: false,
     costas: 'asas_inseto',
     perna: 'fina',
@@ -106,6 +115,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'nucleo',
     ombro: 'medio',
     antebraco: 'alarga',
+    mao: 'punho',
     aletaBraco: false,
     costas: 'tanques',
     perna: 'blindada',
@@ -124,6 +134,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'v',
     ombro: 'pesado',
     antebraco: 'alarga',
+    mao: 'punho',
     aletaBraco: false,
     costas: 'elitro',
     perna: 'blindada',
@@ -142,6 +153,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'emblema',
     ombro: 'medio',
     antebraco: 'afunila',
+    mao: 'luva',
     aletaBraco: false,
     costas: 'elitro',
     perna: 'fina',
@@ -160,6 +172,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'v',
     ombro: 'leve',
     antebraco: 'afunila',
+    mao: 'garra',
     aletaBraco: true,
     costas: 'asas_ave',
     perna: 'esporao',
@@ -178,6 +191,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'grade',
     ombro: 'espinhos',
     antebraco: 'afunila',
+    mao: 'garra',
     aletaBraco: true,
     costas: 'cauda',
     perna: 'esporao',
@@ -196,6 +210,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'v',
     ombro: 'espinhos',
     antebraco: 'afunila',
+    mao: 'garra',
     aletaBraco: false,
     costas: 'asas_morcego',
     perna: 'esporao',
@@ -214,6 +229,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'emblema',
     ombro: 'pesado',
     antebraco: 'alarga',
+    mao: 'punho',
     aletaBraco: false,
     costas: 'capa',
     perna: 'blindada',
@@ -232,6 +248,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     peito: 'grade',
     ombro: 'medio',
     antebraco: 'alarga',
+    mao: 'luva',
     aletaBraco: true,
     costas: 'cauda',
     perna: 'blindada',

@@ -1,6 +1,6 @@
 // A cena 3D. Só desenha o robô que o gerador montou: nenhuma regra de forma mora aqui.
-// Visual: cor chapada em 3 ou 4 faixas (toon), contorno nas quinas e sombra redonda no chão,
-// para a leitura gráfica do "Marathon adaptado" que o projeto busca.
+// Dois estilos: PBR (padrão), com materiais assados e luz de estúdio trazidos do VehicleCraft (pbr.ts),
+// e desenho, com cor chapada em 3 ou 4 faixas (toon) e contorno nas quinas. Os dois têm sombra redonda no chão.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -9,14 +9,17 @@ import type { Robot } from '../generators/robot.ts';
 import type { Finish } from '../model/appearance.ts';
 import { slotEnvelope } from '../model/chassis.ts';
 import { MATERIAL_REGIONS, type MaterialRegion, type MeshData } from '../model/contract.ts';
+import { bakeStudioEnvironment, PbrMaterials } from './pbr.ts';
 
 export type ViewName = 'frente' | 'lado' | 'iso';
 export type Theme = 'claro' | 'escuro';
+export type RenderStyle = 'pbr' | 'desenho';
 
 export interface ViewportOptions {
   readonly pontos: boolean;
   readonly envelopes: boolean;
   readonly contorno: boolean;
+  readonly estilo: RenderStyle;
 }
 
 export interface Viewport {
@@ -115,7 +118,8 @@ function disposeGroup(group: THREE.Object3D): void {
     if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
       child.geometry.dispose();
       const mat = child.material as THREE.Material | THREE.Material[];
-      for (const m of Array.isArray(mat) ? mat : [mat]) m.dispose();
+      // Os materiais PBR ficam no cache e são reaproveitados no próximo robô.
+      for (const m of Array.isArray(mat) ? mat : [mat]) if (!m.userData.cached) m.dispose();
     }
   });
   group.clear();
@@ -152,6 +156,37 @@ export function createViewport(container: HTMLElement): Viewport | null {
   const rim = new THREE.DirectionalLight('#bfe8ff', 0.9);
   rim.position.set(-3, 2.5, -3);
   scene.add(rim);
+  const fill = new THREE.DirectionalLight('#eef4ff', 0.22);
+  fill.position.set(-3.8, 1.9, 3.4);
+  scene.add(fill);
+
+  // Ambiente de estúdio do VehicleCraft, usado só no estilo PBR (reflexos e luz indireta).
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const studioEnvironment = bakeStudioEnvironment(pmrem);
+  pmrem.dispose();
+  const pbr = new PbrMaterials(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+
+  /** Luz e saída de cor de cada estilo: o PBR usa o tom de cinema ACES, o desenho fica sem tom. */
+  function applyStyle(style: RenderStyle): void {
+    if (style === 'pbr') {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      scene.environment = studioEnvironment;
+      hemi.intensity = 0.35;
+      key.intensity = 1.6;
+      key.color.set('#fff8f0');
+      rim.intensity = 0.7;
+      fill.visible = true;
+    } else {
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 1.5;
+      key.intensity = 2.4;
+      key.color.set('#ffffff');
+      rim.intensity = 0.9;
+      fill.visible = false;
+    }
+  }
 
   const floor = new THREE.Group();
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), new THREE.MeshBasicMaterial({ map: makeShadowTexture(), transparent: true, depthWrite: false }));
@@ -176,12 +211,14 @@ export function createViewport(container: HTMLElement): Viewport | null {
   scene.add(robotGroup);
 
   const ramps = { fosco: makeRamp(RAMPS.fosco), acetinado: makeRamp(RAMPS.acetinado), metalico: makeRamp(RAMPS.metalico) };
-  let options: ViewportOptions = { pontos: false, envelopes: false, contorno: true };
+  let options: ViewportOptions = { pontos: false, envelopes: false, contorno: false, estilo: 'pbr' };
+  applyStyle(options.estilo);
   let current: Robot | null = null;
   let spinning = false;
   let outlineColor = '#0f172a';
 
   function material(region: MaterialRegion, hex: string, finish: Finish): THREE.Material {
+    if (options.estilo === 'pbr') return pbr.get(region, hex, finish);
     const color = new THREE.Color(hex);
     if (region === 'emissivo') return new THREE.MeshBasicMaterial({ color });
     // A junta usa a faixa do metálico: é sempre a parte mais "máquina" do robô.
@@ -275,7 +312,11 @@ export function createViewport(container: HTMLElement): Viewport | null {
       draw();
     },
     setOptions(patch) {
+      const styleChanged = patch.estilo !== undefined && patch.estilo !== options.estilo;
       options = { ...options, ...patch };
+      // O desenho pede contorno: ao trocar de estilo, o contorno acompanha (e o botão continua livre).
+      if (styleChanged && patch.contorno === undefined) options = { ...options, contorno: options.estilo === 'desenho' };
+      if (styleChanged) applyStyle(options.estilo);
       draw();
     },
     options: () => options,

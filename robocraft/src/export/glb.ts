@@ -1,7 +1,12 @@
 // Gravador GLB 2.0 enxuto, sem Three.js: roda em Node e no navegador.
 // Cada encaixe vira um nó com a peça; cada ponto nomeado vira um nó vazio "ponto:<id>",
 // com a direção em extras. A receita vai em extras do nó raiz, para reimportar.
+// Materiais: os mesmos mapas PBR assados do visualizador (core/materials/recipes.ts) vão dentro do arquivo
+// como PNG (cor, normal e metal/rugosidade). As UVs são em metros, então cada mapa leva
+// KHR_texture_transform com a escala do ladrilho; a placa leva verniz por KHR_materials_clearcoat.
 
+import { encodePngRgba } from '../core/encoding/png.ts';
+import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS } from '../core/materials/recipes.ts';
 import { finishPbr, type Finish } from '../model/appearance.ts';
 import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Palette, type Vec3 } from '../model/contract.ts';
 import type { GeneratedPart } from '../model/contract.ts';
@@ -28,6 +33,14 @@ export function hexToLinear(hex: string): [number, number, number] {
   return [channel(0), channel(2), channel(4)];
 }
 
+/** Resolução dos mapas gravados no GLB (texels por lado). */
+export const GLB_MAP_SIZE = 128;
+
+export interface GlbOptions {
+  /** Grava os mapas PBR assados dentro do arquivo. Padrão: sim. Sem eles, só os fatores de cor, metal e rugosidade. */
+  readonly texturas?: boolean;
+}
+
 interface GltfNode {
   name: string;
   mesh?: number;
@@ -48,6 +61,10 @@ interface Writer {
   /** Material por "região|cor|acabamento": peças com a mesma cor dividem o material. */
   readonly materialIndex: Map<string, number>;
   readonly finish: Finish;
+  readonly textures: boolean;
+  readonly images: { bufferView: number; mimeType: 'image/png' }[];
+  readonly textureList: { sampler: 0; source: number }[];
+  readonly extensions: Set<string>;
 }
 
 function align4(writer: Writer): void {
@@ -58,9 +75,9 @@ function align4(writer: Writer): void {
   }
 }
 
-function addView(writer: Writer, bytes: Uint8Array, target: number): number {
+function addView(writer: Writer, bytes: Uint8Array, target?: number): number {
   align4(writer);
-  writer.bufferViews.push({ buffer: 0, byteOffset: writer.byteLength, byteLength: bytes.byteLength, target });
+  writer.bufferViews.push({ buffer: 0, byteOffset: writer.byteLength, byteLength: bytes.byteLength, ...(target ? { target } : {}) });
   writer.chunks.push(bytes);
   writer.byteLength += bytes.byteLength;
   return writer.bufferViews.length - 1;
@@ -72,6 +89,38 @@ function materialFor(writer: Writer, region: MaterialRegion, hex: string): numbe
   if (existing !== undefined) return existing;
   const [r, g, b] = hexToLinear(hex);
   const pbr = finishPbr(writer.finish, region);
+  if (writer.textures) {
+    const maps = bakeRegionMaps(region, writer.finish, hex, 1, GLB_MAP_SIZE);
+    const transform = { KHR_texture_transform: { scale: [1 / MATERIAL_TILE_METERS, 1 / MATERIAL_TILE_METERS] } };
+    writer.extensions.add('KHR_texture_transform');
+    const texture = (rgba: Uint8ClampedArray): { index: number; extensions: typeof transform } => {
+      const view = addView(writer, encodePngRgba(maps.size, maps.size, rgba));
+      writer.images.push({ bufferView: view, mimeType: 'image/png' });
+      writer.textureList.push({ sampler: 0, source: writer.images.length - 1 });
+      return { index: writer.textureList.length - 1, extensions: transform };
+    };
+    const color = texture(maps.baseColor);
+    if (region === 'emissivo') {
+      writer.materials.push({
+        name: `${region}:${hex.toUpperCase()}`,
+        pbrMetallicRoughness: { baseColorFactor: [0.006, 0.007, 0.008, 1], metallicFactor: 0, roughnessFactor: 0.35 },
+        emissiveTexture: color,
+        emissiveFactor: [1, 1, 1],
+      });
+    } else {
+      const coat = clearcoatFor(writer.finish, region);
+      if (coat.clearcoat > 0) writer.extensions.add('KHR_materials_clearcoat');
+      writer.materials.push({
+        name: `${region}:${hex.toUpperCase()}`,
+        // Os mapas já trazem a cor, o metal e a rugosidade: os fatores ficam neutros.
+        pbrMetallicRoughness: { baseColorTexture: color, metallicRoughnessTexture: texture(maps.metallicRoughness), metallicFactor: 1, roughnessFactor: 1 },
+        normalTexture: texture(maps.normal),
+        ...(coat.clearcoat > 0 ? { extensions: { KHR_materials_clearcoat: { clearcoatFactor: coat.clearcoat, clearcoatRoughnessFactor: coat.clearcoatRoughness } } } : {}),
+      });
+    }
+    writer.materialIndex.set(key, writer.materials.length - 1);
+    return writer.materials.length - 1;
+  }
   writer.materials.push({
     name: `${region}:${hex.toUpperCase()}`,
     pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: pbr.metallic, roughnessFactor: pbr.roughness },
@@ -165,6 +214,10 @@ function encode(writer: Writer, rootNodes: number[], sceneExtras: Record<string,
     nodes: writer.nodes,
     meshes: writer.meshes,
     materials: writer.materials,
+    ...(writer.images.length > 0
+      ? { images: writer.images, textures: writer.textureList, samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }] }
+      : {}),
+    ...(writer.extensions.size > 0 ? { extensionsUsed: [...writer.extensions].sort() } : {}),
     accessors: writer.accessors,
     bufferViews: writer.bufferViews,
     buffers: [{ byteLength: bin.byteLength }],
@@ -192,16 +245,30 @@ function encode(writer: Writer, rootNodes: number[], sceneExtras: Record<string,
   return out;
 }
 
-function createWriter(finish: Finish): Writer {
-  return { chunks: [], byteLength: 0, bufferViews: [], accessors: [], meshes: [], nodes: [], materials: [], materialIndex: new Map(), finish };
+function createWriter(finish: Finish, options: GlbOptions): Writer {
+  return {
+    chunks: [],
+    byteLength: 0,
+    bufferViews: [],
+    accessors: [],
+    meshes: [],
+    nodes: [],
+    materials: [],
+    materialIndex: new Map(),
+    finish,
+    textures: options.texturas ?? true,
+    images: [],
+    textureList: [],
+    extensions: new Set(),
+  };
 }
 
 /**
  * Robô inteiro: raiz "robo" -> "chassi" (armação) e "encaixe:<slot>" -> pontos.
  * As cores e o acabamento vêm da aparência do robô; as proporções viram a escala de cada nó de encaixe.
  */
-export function exportRobotGlb(robot: Robot): Uint8Array {
-  const writer = createWriter(robot.appearance.acabamento);
+export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Array {
+  const writer = createWriter(robot.appearance.acabamento, options);
   const children: number[] = [];
   const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame }, robot.framePalette);
   const frameNode: GltfNode = { name: 'chassi' };
@@ -220,8 +287,13 @@ export function exportRobotGlb(robot: Robot): Uint8Array {
 }
 
 /** Uma peça sozinha, na origem do encaixe, nas cores de fábrica da família. É o arquivo que o catálogo e o drop usam. */
-export function exportPartGlb(part: GeneratedPart, palette: Palette = MOTIFS[part.recipe.familia].paleta, finish: Finish = 'acetinado'): Uint8Array {
-  const writer = createWriter(finish);
+export function exportPartGlb(
+  part: GeneratedPart,
+  palette: Palette = MOTIFS[part.recipe.familia].paleta,
+  finish: Finish = 'acetinado',
+  options: GlbOptions = {},
+): Uint8Array {
+  const writer = createWriter(finish, options);
   const root = partNode(writer, `peca:${part.recipe.modelo}`, [0, 0, 0], part, palette);
   return encode(writer, [root], { formato: 'robocraft-peca', versao: 2 });
 }

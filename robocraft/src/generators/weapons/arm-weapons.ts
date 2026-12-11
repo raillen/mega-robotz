@@ -8,7 +8,7 @@ import type { ImpactVariant, PartModel } from '../../model/catalog.ts';
 import type { MountMode } from '../../model/contract.ts';
 import { motif } from '../../model/motifs.ts';
 import type { ArmFrame } from '../parts/arm.ts';
-import { addPoint, sides, type PartSketch } from '../sketch.ts';
+import { addPoint, attachCenter, frontZ, sides, sideX, type PartSketch } from '../sketch.ts';
 
 export interface WeaponBuildOptions {
   readonly model: PartModel;
@@ -18,6 +18,14 @@ export interface WeaponBuildOptions {
 }
 
 const DOWN = [0, -1, 0] as const;
+
+/**
+ * Frente real do antebraço numa altura y (o loft arredonda as quinas e o antebraço afunila ou alarga).
+ * Tudo que vai na frente do braço encosta aqui e afunda `sink` metros, para nunca ficar boiando.
+ */
+function forearmFront(sketch: PartSketch, arm: ArmFrame, y: number, sink = 0.004): number {
+  return frontZ(sketch, arm.axisX, y, arm.forearmFrontZ, ['placa']) - sink;
+}
 
 /** Lâmina: longa e fina, passa da mão. Na mão vira o próprio antebraço; no antebraço fica presa na face externa. */
 export function buildBlade(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
@@ -53,10 +61,12 @@ export function buildBlade(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
   }
 
   // Lâmina de antebraço (estilo ferrão): presa na face externa, passa bem da mão.
-  const x = arm.forearmOuterX + thickness / 2 + 0.004;
   const topY = arm.forearmTopY - 0.02;
+  // A presilha afunda 4 mm na lateral real do antebraço; a lâmina nasce dentro da presilha.
+  const face = sideX(sketch, 1, topY - 0.06, arm.forearmCenterZ, arm.forearmOuterX, ['placa']);
+  const x = face + thickness / 2 + 0.002;
   const length = Math.min(0.62, 0.46 + model.peso * 0.03);
-  pushBox(sketch.regions.junta, [x - 0.002, topY - 0.06, arm.forearmCenterZ], [thickness + 0.006, 0.07, 0.05]);
+  pushBox(sketch.regions.junta, [face + (thickness + 0.006) / 2 - 0.004, topY - 0.06, arm.forearmCenterZ], [thickness + 0.006, 0.07, 0.05]);
   pushFrustum(sketch.regions.placa, {
     center: [x, topY - length / 2, arm.forearmCenterZ + 0.01],
     length,
@@ -122,7 +132,7 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
   if (vespa) {
     // Mira telescópica na frente: Vespa é atiradora de precisão.
     pushCylinder(sketch.regions.acento, {
-      center: [arm.axisX, bodyTop - 0.06, z + bodyW * 0.6 + 0.015],
+      center: [arm.axisX, bodyTop - 0.06, z + bodyW * 0.5 + 0.01],
       length: 0.08,
       radiusBottom: 0.012,
       radiusTop: 0.012,
@@ -130,7 +140,7 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
     });
     if (level >= 2) {
       pushCylinder(sketch.regions.emissivo, {
-        center: [arm.axisX, bodyTop - 0.104, z + bodyW * 0.6 + 0.015],
+        center: [arm.axisX, bodyTop - 0.104, z + bodyW * 0.5 + 0.01],
         length: 0.008,
         radiusBottom: 0.01,
         radiusTop: 0.01,
@@ -155,7 +165,7 @@ export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: Weap
   const podD = rows * spacing + 0.02;
   const podH = vespa ? 0.2 : 0.17;
   const podTop = arm.forearmTopY - 0.01;
-  const podCenter: [number, number, number] = [arm.axisX, podTop - podH / 2, arm.forearmFrontZ + podD / 2 + 0.004];
+  const podCenter: [number, number, number] = [arm.axisX, podTop - podH / 2, forearmFront(sketch, arm, podTop - podH / 2) + podD / 2];
 
   pushFrustum(sketch.regions.placa, {
     center: podCenter,
@@ -164,9 +174,10 @@ export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: Weap
     top: [podW * 0.9, podD * 0.85],
   });
   // Trilho que prende o casulo no antebraço.
-  pushBox(sketch.regions.junta, [arm.axisX, podTop - podH * 0.4, arm.forearmFrontZ + 0.003], [podW * 0.5, podH * 0.5, 0.008]);
+  pushBox(sketch.regions.junta, [arm.axisX, podTop - podH * 0.4, podCenter[2] - podD / 2 + 0.002], [podW * 0.5, podH * 0.5, 0.012]);
   // Listra de aviso na lateral: código visual "isso explode".
-  pushBox(sketch.regions.acento, [arm.axisX + podW / 2 + 0.003, podCenter[1], podCenter[2]], [0.006, podH * 0.6, podD * 0.5]);
+  const stripeAt = attachCenter(sketch, [arm.axisX + 0.3, podCenter[1], podCenter[2]], [-1, 0, 0], 0.006, [arm.axisX + podW / 2 + 0.003, podCenter[1], podCenter[2]], 0.6, ['placa']);
+  pushBox(sketch.regions.acento, stripeAt, [0.006, podH * 0.6, podD * 0.5]);
 
   const bottomY = podTop - podH;
   let index = 0;
@@ -208,9 +219,9 @@ export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
   const { model, level, rng } = options;
   const vespa = motif(model.familia).esguio;
   const radius = (vespa ? 0.03 : 0.042) * rng.nextRange(0.95, 1.05);
-  const z = arm.forearmFrontZ + radius + 0.006;
   const top = arm.forearmTopY - 0.01;
   const length = Math.min(0.44, 0.24 + model.alcance * 0.02);
+  const z = forearmFront(sketch, arm, top - 0.06) + radius;
   const bottom = top - length;
 
   pushCylinder(sketch.regions.placa, {
@@ -250,7 +261,8 @@ export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
     });
   }
   if (level >= 3) {
-    pushBox(sketch.regions.emissivo, [arm.axisX, top - length * 0.55, z + radius + 0.002], [0.01, length * 0.4, 0.004]);
+    const y = top - length * 0.55;
+    pushBox(sketch.regions.emissivo, attachCenter(sketch, [arm.axisX, y, 1], [0, 0, -1], 0.004, [arm.axisX, y, z + radius], 0.5, ['placa']), [0.01, length * 0.4, 0.004]);
   }
   addPoint(sketch, 'emissor', [arm.axisX, bottom - 0.024, z], DOWN);
   addPoint(sketch, 'bateria', [arm.axisX, top - 0.04, z + radius], [0, 0, 1], true);
@@ -267,9 +279,9 @@ export function buildGatling(sketch: PartSketch, arm: ArmFrame, options: WeaponB
   const ring = (slim ? 0.02 : 0.026) * rng.nextRange(0.95, 1.05);
   const barrelR = slim ? 0.008 : 0.01;
   const housingR = ring + barrelR + 0.014;
-  const cz = arm.forearmFrontZ + housingR + 0.006;
   const top = arm.forearmTopY - 0.02;
   const housingH = 0.12;
+  const cz = forearmFront(sketch, arm, top - housingH / 2) + housingR;
   const barrelTop = top - housingH;
   const length = Math.min(0.32, 0.18 + model.alcance * 0.02);
   const bottom = barrelTop - length;
@@ -277,23 +289,26 @@ export function buildGatling(sketch: PartSketch, arm: ArmFrame, options: WeaponB
   // Carcaça: cilindro grosso encostado na frente do antebraço.
   pushCylinder(sketch.regions.placa, { center: [arm.axisX, top - housingH / 2, cz], length: housingH, radiusBottom: housingR * 0.9, radiusTop: housingR, sides: sides(sketch, 6) });
   // Caixa de munição na face externa.
-  pushBox(sketch.regions.junta, [Math.min(arm.forearmOuterX + 0.016, 0.122), top - 0.05, arm.forearmCenterZ], [0.03, 0.08, 0.06]);
+  const sideFace = sideX(sketch, 1, top - 0.05, arm.forearmCenterZ, arm.forearmOuterX, ['placa']);
+  pushBox(sketch.regions.junta, [Math.min(sideFace + 0.01, 0.122), top - 0.05, arm.forearmCenterZ], [0.03, 0.08, 0.06]);
 
   for (let i = 0; i < barrels; i += 1) {
     const angle = (i / barrels) * Math.PI * 2;
     const x = arm.axisX + Math.cos(angle) * ring;
     const z = cz + Math.sin(angle) * ring;
-    pushCylinder(sketch.regions.junta, { center: [x, barrelTop - length / 2, z], length, radiusBottom: barrelR, radiusTop: barrelR, sides: 4, caps: false });
+    // Os canos entram 2 cm na carcaça.
+    pushCylinder(sketch.regions.junta, { center: [x, barrelTop - length / 2 + 0.01, z], length: length + 0.02, radiusBottom: barrelR, radiusTop: barrelR, sides: 4, caps: false });
   }
-  // Anéis que seguram os canos: o do meio e o da boca.
-  pushCylinder(sketch.regions.acento, { center: [arm.axisX, barrelTop - length * 0.45, cz], length: 0.02, radiusBottom: ring + barrelR + 0.006, radiusTop: ring + barrelR + 0.006, sides: sides(sketch, 6), caps: false });
-  pushCylinder(sketch.regions.junta, { center: [arm.axisX, bottom + 0.012, cz], length: 0.024, radiusBottom: ring + barrelR + 0.004, radiusTop: ring + barrelR + 0.004, sides: sides(sketch, 6), caps: false });
+  // Anéis que seguram os canos: o do meio e o da boca. A parede do anel passa por dentro dos canos e os prende.
+  const clampR = ring + barrelR * 0.6;
+  pushCylinder(sketch.regions.acento, { center: [arm.axisX, barrelTop - length * 0.45, cz], length: 0.02, radiusBottom: clampR, radiusTop: clampR, sides: sides(sketch, 6), caps: false });
+  pushCylinder(sketch.regions.junta, { center: [arm.axisX, bottom + 0.012, cz], length: 0.024, radiusBottom: clampR, radiusTop: clampR, sides: sides(sketch, 6), caps: false });
   if (level >= 2) {
-    // Faixa de destaque na carcaça.
-    pushCylinder(sketch.regions.acento, { center: [arm.axisX, top - 0.03, cz], length: 0.02, radiusBottom: housingR + 0.003, radiusTop: housingR + 0.003, sides: sides(sketch, 6), caps: false });
+    // Faixa de destaque na carcaça (fechada: as tampas cortam a parede da carcaça e a prendem).
+    pushCylinder(sketch.regions.acento, { center: [arm.axisX, top - 0.03, cz], length: 0.02, radiusBottom: housingR + 0.003, radiusTop: housingR + 0.003, sides: sides(sketch, 6) });
   }
   if (level >= 4) {
-    pushBox(sketch.regions.emissivo, [arm.axisX, bottom + 0.004, cz], [ring * 1.1, 0.006, ring * 1.1]);
+    pushBox(sketch.regions.emissivo, [arm.axisX, bottom + 0.004, cz], [ring * 2, 0.006, ring * 2]);
   }
   addPoint(sketch, 'saida_disparo', [arm.axisX, bottom, cz], DOWN);
   addPoint(sketch, 'motor_rajada', [arm.axisX, top - housingH / 2, cz + housingR], [0, 0, 1], true);
@@ -320,10 +335,10 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
     pushFrustum(sketch.regions.placa, { center: [arm.axisX, start - h / 2, z + 0.005], length: h, bottom: [w, w * 1.05], top: [w * 0.85, w * 0.95] });
     pushBox(sketch.regions.acento, [arm.axisX, start - h - 0.012, z + 0.005], [w * 0.92, 0.024, w * 0.98]);
     // Polegar na face interna.
-    pushBox(sketch.regions.placa, [arm.axisX - w / 2 - 0.008, start - h * 0.45, z + 0.02], [0.02, h * 0.5, 0.04]);
+    pushBox(sketch.regions.placa, [arm.axisX - w * 0.4 - 0.006, start - h * 0.45, z + 0.02], [0.02, h * 0.5, 0.04]);
     if (level >= 2) {
       // Anel de foguete no pulso: soco foguete.
-      pushCylinder(sketch.regions.emissivo, { center: [arm.axisX, start + 0.004, z], length: 0.008, radiusBottom: 0.038, radiusTop: 0.038, sides: sides(sketch, 6), caps: false });
+      pushCylinder(sketch.regions.emissivo, { center: [arm.axisX, start - 0.002, z], length: 0.008, radiusBottom: 0.038, radiusTop: 0.038, sides: sides(sketch, 6) });
     }
     addPoint(sketch, 'ponto_impacto', [arm.axisX, start - h - 0.024, z + 0.005], DOWN);
     return;
@@ -338,7 +353,9 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
     const headW = 0.085 * b;
     pushBox(sketch.regions.placa, [arm.axisX, headY, z], [headW, 0.1, headL]);
     for (const side of [-1, 1]) {
-      pushBox(sketch.regions.acento, [arm.axisX, headY, z + side * (headL / 2 + 0.008)], [headW * 1.08, 0.11, 0.016]);
+      // Faces de batida coladas na cabeça real (no LOD baixo a caixa arredondada encolhe nas pontas).
+      const faceAt = attachCenter(sketch, [arm.axisX, headY, z + side], [0, 0, -side], 0.016, [arm.axisX, headY, z + side * (headL / 2 + 0.005)], 0.6, ['placa']);
+      pushBox(sketch.regions.acento, faceAt, [headW * 1.08, 0.11, 0.016]);
     }
     if (level >= 3) {
       pushBox(sketch.regions.emissivo, [arm.axisX + headW / 2 + 0.003, headY, z], [0.006, 0.03, headL * 0.5]);

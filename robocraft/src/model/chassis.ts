@@ -23,7 +23,8 @@ const LARGA_SOCKETS: Record<SlotId, Vec3> = {
   bracoEsquerdo: [0.25, 1.4, 0],
   pernaDireita: [-0.1, 0.95, 0],
   pernaEsquerda: [0.1, 0.95, 0],
-  acessorio: [0, 1.3, -0.16],
+  // Colado nas costas do tronco (o fundo do peito fica em z = -0,135): a mochila encosta, sem vão.
+  acessorio: [0, 1.3, -0.14],
 };
 
 function scaleSockets(sockets: Record<SlotId, Vec3>, sx: number, sz: number): Record<SlotId, Vec3> {

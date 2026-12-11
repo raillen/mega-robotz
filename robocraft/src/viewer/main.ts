@@ -101,7 +101,7 @@ function applyTheme(): void {
 }
 
 // ---------- Barra da câmera ----------
-type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'contorno' | 'pontos' | 'envelopes';
+type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'desenho' | 'contorno' | 'pontos' | 'envelopes';
 const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: string; toggle?: boolean; sepAfter?: boolean }[] = [
   { id: 'zoom-mais', icon: 'zoomIn', label: 'Aproximar' },
   { id: 'zoom-menos', icon: 'zoomOut', label: 'Afastar' },
@@ -110,6 +110,7 @@ const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: str
   { id: 'lado', icon: 'side', label: 'Vista de lado (2)' },
   { id: 'iso', icon: 'iso', label: 'Vista isométrica (3)', sepAfter: true },
   { id: 'girar', icon: 'rotate', label: 'Girar o robô (T)', toggle: true },
+  { id: 'desenho', icon: 'shader', label: 'Estilo desenho (sem PBR)', toggle: true },
   { id: 'contorno', icon: 'outline', label: 'Contorno nas quinas', toggle: true },
   { id: 'pontos', icon: 'points', label: 'Pontos de tiro e de impacto', toggle: true },
   { id: 'envelopes', icon: 'box', label: 'Caixas dos encaixes', toggle: true },
@@ -119,6 +120,7 @@ function toolState(id: ToolId): boolean {
   if (!viewport) return false;
   const o = viewport.options();
   if (id === 'girar') return viewport.turntable();
+  if (id === 'desenho') return o.estilo === 'desenho';
   if (id === 'contorno') return o.contorno;
   if (id === 'pontos') return o.pontos;
   if (id === 'envelopes') return o.envelopes;
@@ -132,6 +134,7 @@ function useTool(id: ToolId): void {
   else if (id === 'enquadrar') viewport.reframe();
   else if (id === 'frente' || id === 'lado' || id === 'iso') viewport.setView(id satisfies ViewName);
   else if (id === 'girar') viewport.setTurntable(!viewport.turntable());
+  else if (id === 'desenho') viewport.setOptions({ estilo: toolState('desenho') ? 'pbr' : 'desenho' });
   else viewport.setOptions({ [id]: !toolState(id) });
   renderToolbar();
 }

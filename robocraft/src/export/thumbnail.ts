@@ -1,9 +1,13 @@
 // Miniatura em software: rasterizador com z-buffer, câmera isométrica e sombreamento suave (Gouraud por pixel)
 // com brilho especular forte, como plástico pintado do Medarot R (PS1).
-// Não usa WebGL, então roda em Node (CLI, testes) e serve para conferir a forma sem navegador.
+// No estilo 'pbr' a miniatura lê os mesmos mapas assados do visualizador (core/materials/recipes.ts):
+// cor, normal, rugosidade e metal, com reflexo de um estúdio simples e tom ACES. É uma aproximação do
+// MeshPhysicalMaterial, boa para conferir os materiais sem navegador.
+// Não usa WebGL, então roda em Node (CLI, testes).
 
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { normalize } from '../core/geometry/mesh.ts';
+import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
 import type { Finish } from '../model/appearance.ts';
 import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type Vec3 } from '../model/contract.ts';
 import { MOTIFS } from '../model/motifs.ts';
@@ -18,6 +22,53 @@ export interface ThumbnailOptions {
   readonly background?: readonly [number, number, number, number];
   /** Sombra redonda no chão, embaixo do robô. Padrão: ligada no robô, desligada na peça avulsa. */
   readonly groundShadow?: boolean;
+  /** 'desenho' (padrão): cor chapada com contorno. 'pbr': mapas assados, reflexo de estúdio e tom ACES. */
+  readonly style?: 'desenho' | 'pbr';
+}
+
+const MAP_CACHE = new Map<string, MaterialMaps>();
+const PBR_MAP_SIZE = 128;
+/** A miniatura não tem mipmap: lê os mapas reduzidos por média para o ruído fino não virar chuvisco. */
+const PBR_THUMB_MAP_SIZE = 32;
+
+function shrink(data: Uint8ClampedArray, size: number, to: number): Uint8ClampedArray {
+  const step = size / to;
+  const out = new Uint8ClampedArray(to * to * 4);
+  for (let y = 0; y < to; y += 1) {
+    for (let x = 0; x < to; x += 1) {
+      for (let c = 0; c < 4; c += 1) {
+        let sum = 0;
+        for (let sy = 0; sy < step; sy += 1) for (let sx = 0; sx < step; sx += 1) sum += data[((y * step + sy) * size + x * step + sx) * 4 + c] ?? 0;
+        out[(y * to + x) * 4 + c] = sum / (step * step);
+      }
+    }
+  }
+  return out;
+}
+
+function mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialMaps {
+  const key = `${region}|${hex}|${finish}`;
+  let maps = MAP_CACHE.get(key);
+  if (!maps) {
+    const full = bakeRegionMaps(region, finish, hex, 1, PBR_MAP_SIZE);
+    const to = PBR_THUMB_MAP_SIZE;
+    maps = { size: to, baseColor: shrink(full.baseColor, full.size, to), normal: shrink(full.normal, full.size, to), metallicRoughness: shrink(full.metallicRoughness, full.size, to) };
+    MAP_CACHE.set(key, maps);
+  }
+  return maps;
+}
+
+const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+const linearToSrgb = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+/** Curva ACES de Narkowicz, a mesma família do ACESFilmicToneMapping do three.js. */
+const aces = (x: number): number => Math.min(1, Math.max(0, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)));
+
+/** Estúdio do visualizador resumido em uma função da altura do reflexo: teto claro, faixa de horizonte, chão escuro. */
+function studio(ry: number): number {
+  const ceiling = ry > 0.55 ? 1.6 * (ry - 0.55) / 0.45 : 0;
+  const horizon = Math.exp(-((ry - 0.02) * (ry - 0.02)) / 0.004) * 0.9;
+  const dome = ry > 0 ? 0.16 + 0.1 * ry : 0.08;
+  return dome + horizon + ceiling;
 }
 
 interface ColoredMesh {
@@ -50,6 +101,7 @@ function worldPoint(mesh: MeshData, i: number, offset: Vec3, scale: Vec3): Vec3 
 }
 
 function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finish: Finish = 'acetinado', groundShadow = false): Uint8ClampedArray {
+  const pbr = options.style === 'pbr';
   const size = options.size ?? 256;
   const scale = 2; // supersampling 2×2
   const W = size * scale;
@@ -90,6 +142,8 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
   const fill = normalize([-0.6, 0.2, -0.3]);
   for (const { mesh, offset, region, color: hex, scale: meshScale } of meshes) {
     const base = hexToRgb(hex);
+    const maps = pbr ? mapsFor(region, hex, finish) : null;
+    const coat = clearcoatFor(finish, region);
     // A junta (Tinpet) é metal cinza: brilho mais duro que a carcaça.
     const g = region === 'junta' ? { spec: Math.max(gloss.spec, 0.55), power: 34 } : gloss;
     for (let t = 0; t < mesh.indices.length; t += 3) {
@@ -128,6 +182,54 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
         const spec = Math.pow(Math.max(0, dot(n, half)), g.power) * g.spec;
         return [0.34 + 0.78 * lambert + 0.18 * back, spec * 255];
       };
+      // PBR aproximado: textura pela UV (projeção de caixa em metros), normal do mapa no eixo da caixa,
+      // difuso de Lambert, brilho de Blinn-Phong pela rugosidade, Fresnel de Schlick e reflexo do estúdio.
+      const uv = (i: number): readonly [number, number] => [(mesh.uvs[i * 2] ?? 0) / MATERIAL_TILE_METERS, (mesh.uvs[i * 2 + 1] ?? 0) / MATERIAL_TILE_METERS];
+      const ua = uv(ia);
+      const ub = uv(ib);
+      const uc = uv(ic);
+      const shadePbr = (m: MaterialMaps, w0: number, w1: number, w2: number): readonly [number, number, number] => {
+        const u = ua[0] * w0 + ub[0] * w1 + uc[0] * w2;
+        const v = ua[1] * w0 + ub[1] * w1 + uc[1] * w2;
+        const tx = ((Math.floor(u * m.size) % m.size) + m.size) % m.size;
+        const ty = ((Math.floor(v * m.size) % m.size) + m.size) % m.size;
+        const t = (ty * m.size + tx) * 4;
+        const albedo: Vec3 = [srgbToLinear((m.baseColor[t] ?? 0) / 255), srgbToLinear((m.baseColor[t + 1] ?? 0) / 255), srgbToLinear((m.baseColor[t + 2] ?? 0) / 255)];
+        if (region === 'emissivo') return [linearToSrgb(aces(albedo[0] * 1.9)) * 255, linearToSrgb(aces(albedo[1] * 1.9)) * 255, linearToSrgb(aces(albedo[2] * 1.9)) * 255];
+        const rough = Math.max(0.05, (m.metallicRoughness[t + 1] ?? 128) / 255);
+        const metal = (m.metallicRoughness[t + 2] ?? 0) / 255;
+        let n = normalize([na[0] * w0 + nb[0] * w1 + nc[0] * w2, na[1] * w0 + nb[1] * w1 + nc[1] * w2, na[2] * w0 + nb[2] * w1 + nc[2] * w2]);
+        // Eixos da projeção de caixa (geometry/mesh.ts): x domina -> (z, y); y domina -> (x, z); z domina -> (x, y).
+        const ax = Math.abs(n[0]);
+        const ay = Math.abs(n[1]);
+        const az = Math.abs(n[2]);
+        const tangent: Vec3 = ax >= ay && ax >= az ? [0, 0, 1] : [1, 0, 0];
+        const bitangent: Vec3 = ax >= ay && ax >= az ? [0, 1, 0] : ay >= az ? [0, 0, 1] : [0, 1, 0];
+        const mx = ((m.normal[t] ?? 128) / 255) * 2 - 1;
+        const my = ((m.normal[t + 1] ?? 128) / 255) * 2 - 1;
+        const mz = ((m.normal[t + 2] ?? 255) / 255) * 2 - 1;
+        n = normalize([tangent[0] * mx + bitangent[0] * my + n[0] * mz, tangent[1] * mx + bitangent[1] * my + n[1] * mz, tangent[2] * mx + bitangent[2] * my + n[2] * mz]);
+        const view: Vec3 = [-d[0], -d[1], -d[2]];
+        const nv = Math.max(0, dot(n, view));
+        const lambert = Math.max(0, dot(n, light));
+        const back = Math.max(0, dot(n, fill));
+        const power = Math.min(400, 2 / Math.max(0.002, rough * rough * rough * rough) - 2);
+        const blinn = Math.pow(Math.max(0, dot(n, half)), power) * ((power + 8) / 25) * lambert;
+        const reflectY = 2 * nv * n[1] - view[1];
+        const fresnel = Math.pow(1 - nv, 5);
+        const env = studio(reflectY);
+        const out: [number, number, number] = [0, 0, 0];
+        for (let c = 0; c < 3; c += 1) {
+          const alb = albedo[c] ?? 0;
+          const f0 = 0.04 * (1 - metal) + alb * metal;
+          const f = f0 + (1 - f0) * fresnel * (1 - rough);
+          const diffuse = alb * (1 - metal) * (0.1 + 1.25 * lambert + 0.2 * back + 0.1 * (n[1] * 0.5 + 0.5));
+          const glossy = f * (blinn * 1.6 + env * (1 - rough * 0.85)) + metal * alb * 0.08;
+          const coatSpec = coat.clearcoat * (0.04 + 0.96 * fresnel) * (Math.pow(Math.max(0, dot(n, half)), 120) * 6 * lambert + env * 0.6);
+          out[c] = linearToSrgb(aces((diffuse + glossy + coatSpec) * 1.05)) * 255;
+        }
+        return out;
+      };
       const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
       const x1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
       const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1])));
@@ -146,6 +248,14 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
           const index = y * W + x;
           if (z >= (depth[index] ?? Infinity)) continue;
           depth[index] = z;
+          if (maps) {
+            const rgb = shadePbr(maps, w0, w1, w2);
+            color[index * 4] = rgb[0];
+            color[index * 4 + 1] = rgb[1];
+            color[index * 4 + 2] = rgb[2];
+            color[index * 4 + 3] = 255;
+            continue;
+          }
           const [k, spec] = shade(w0, w1, w2);
           color[index * 4] = Math.min(255, base[0] * k + spec);
           color[index * 4 + 1] = Math.min(255, base[1] * k + spec);
@@ -183,9 +293,10 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
   }
 
   // Contorno: escurece pixels na borda da silhueta ou onde a profundidade salta (lê bem de longe).
+  // No PBR o contorno sai, como no visualizador.
   const outlined = new Uint8ClampedArray(color);
   const jump = 0.06;
-  for (let y = 1; y < W - 1; y += 1) {
+  for (let y = 1; y < (pbr ? 0 : W - 1); y += 1) {
     for (let x = 1; x < W - 1; x += 1) {
       const i = y * W + x;
       const z = depth[i] ?? Infinity;

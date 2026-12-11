@@ -1,4 +1,4 @@
-// Gera exemplos em out/: robôs (GLB + receita JSON + miniatura PNG + LOD), peças do catálogo e uma folha de contato.
+// Gera exemplos em out/: robôs (GLB + receita JSON + miniatura PNG, desenho e PBR + LOD), peças do catálogo e uma folha de contato.
 // Uso: npm run bake [-- seed]
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -68,6 +68,7 @@ showcase.forEach(({ recipe }, index) => {
   writeFileSync(join(OUT, 'robos', `${slug}.glb`), exportRobotGlb(robot));
   writeFileSync(join(OUT, 'robos', `${slug}.json`), JSON.stringify(recipe, null, 2));
   writeFileSync(join(OUT, 'robos', `${slug}.png`), robotThumbnailPng(robot, { size: 384 }));
+  writeFileSync(join(OUT, 'robos', `${slug}.pbr.png`), robotThumbnailPng(robot, { size: 384, style: 'pbr' }));
   for (const lod of [1, 2] as const) {
     writeFileSync(join(OUT, 'robos', `${slug}.lod${lod}.glb`), exportRobotGlb(buildRobot(recipe, { lod })));
   }
