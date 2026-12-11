@@ -1,0 +1,197 @@
+// Miniatura em software: rasterizador com z-buffer, câmera isométrica e sombreamento em 2 faixas (toon).
+// Não usa WebGL, então roda em Node (CLI, testes) e serve para conferir a forma sem navegador.
+
+import { encodePngRgba } from '../core/encoding/png.ts';
+import { normalize } from '../core/geometry/mesh.ts';
+import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Vec3 } from '../model/contract.ts';
+import type { Robot } from '../generators/robot.ts';
+import { DEFAULT_PALETTE, type Palette } from './glb.ts';
+
+export interface ThumbnailOptions {
+  readonly size?: number;
+  readonly palette?: Palette;
+  /** Direção da câmera para a cena. Padrão: isométrica vinda da frente-direita, de cima. */
+  readonly viewDirection?: Vec3;
+  readonly background?: readonly [number, number, number, number];
+}
+
+interface ColoredMesh {
+  readonly mesh: MeshData;
+  readonly offset: Vec3;
+  readonly region: MaterialRegion;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)];
+}
+
+function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions): Uint8ClampedArray {
+  const size = options.size ?? 256;
+  const scale = 2; // supersampling 2×2
+  const W = size * scale;
+  const palette = options.palette ?? DEFAULT_PALETTE;
+  const d = normalize(options.viewDirection ?? [-1, -0.75, -1]);
+  const right = normalize(cross(d, [0, 1, 0]));
+  const up = cross(right, d);
+  const light = normalize([0.35, 1, 0.55]);
+
+  // Projeção e enquadramento.
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const { mesh, offset } of meshes) {
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const p: Vec3 = [(mesh.positions[i] ?? 0) + offset[0], (mesh.positions[i + 1] ?? 0) + offset[1], (mesh.positions[i + 2] ?? 0) + offset[2]];
+      const sx = dot(p, right);
+      const sy = dot(p, up);
+      if (sx < minX) minX = sx;
+      if (sx > maxX) maxX = sx;
+      if (sy < minY) minY = sy;
+      if (sy > maxY) maxY = sy;
+    }
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1e-6);
+  const margin = W * 0.08;
+  const k = (W - margin * 2) / span;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const toScreen = (p: Vec3): Vec3 => [W / 2 + (dot(p, right) - cx) * k, W / 2 - (dot(p, up) - cy) * k, dot(p, d)];
+
+  const depth = new Float32Array(W * W).fill(Infinity);
+  const color = new Uint8ClampedArray(W * W * 4);
+
+  for (const { mesh, offset, region } of meshes) {
+    const base = hexToRgb(palette[region]);
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+      const ia = mesh.indices[t] ?? 0;
+      const ib = mesh.indices[t + 1] ?? 0;
+      const ic = mesh.indices[t + 2] ?? 0;
+      const normal: Vec3 = [mesh.normals[ia * 3] ?? 0, mesh.normals[ia * 3 + 1] ?? 0, mesh.normals[ia * 3 + 2] ?? 0];
+      if (dot(normal, d) >= 0) continue; // face de costas
+      const world = (i: number): Vec3 => [
+        (mesh.positions[i * 3] ?? 0) + offset[0],
+        (mesh.positions[i * 3 + 1] ?? 0) + offset[1],
+        (mesh.positions[i * 3 + 2] ?? 0) + offset[2],
+      ];
+      const a = toScreen(world(ia));
+      const b = toScreen(world(ib));
+      const c = toScreen(world(ic));
+      let shade = 1;
+      if (region !== 'emissivo') {
+        const lambert = dot(normal, light);
+        shade = lambert > 0.45 ? 1 : lambert > 0 ? 0.78 : 0.6;
+      }
+      const r = base[0] * shade;
+      const g = base[1] * shade;
+      const bl = base[2] * shade;
+      const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
+      const x1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
+      const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1])));
+      const y1 = Math.min(W - 1, Math.ceil(Math.max(a[1], b[1], c[1])));
+      const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (Math.abs(area) < 1e-9) continue;
+      for (let y = y0; y <= y1; y += 1) {
+        for (let x = x0; x <= x1; x += 1) {
+          const px = x + 0.5;
+          const py = y + 0.5;
+          const w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area;
+          const w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
+          const w2 = 1 - w0 - w1;
+          if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          const z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+          const index = y * W + x;
+          if (z >= (depth[index] ?? Infinity)) continue;
+          depth[index] = z;
+          color[index * 4] = r;
+          color[index * 4 + 1] = g;
+          color[index * 4 + 2] = bl;
+          color[index * 4 + 3] = 255;
+        }
+      }
+    }
+  }
+
+  // Contorno: escurece pixels na borda da silhueta ou onde a profundidade salta (lê bem de longe).
+  const outlined = new Uint8ClampedArray(color);
+  const jump = 0.06;
+  for (let y = 1; y < W - 1; y += 1) {
+    for (let x = 1; x < W - 1; x += 1) {
+      const i = y * W + x;
+      const z = depth[i] ?? Infinity;
+      if (!Number.isFinite(z)) continue;
+      let edge = false;
+      for (const n of [i - 1, i + 1, i - W, i + W]) {
+        const zn = depth[n] ?? Infinity;
+        if (!Number.isFinite(zn) || zn - z > jump) edge = true;
+      }
+      if (edge) {
+        outlined[i * 4] = 24;
+        outlined[i * 4 + 1] = 26;
+        outlined[i * 4 + 2] = 30;
+      }
+    }
+  }
+
+  // Reduz 2×2 -> 1 (antisserrilhado) e aplica o fundo.
+  const bg = options.background ?? [0, 0, 0, 0];
+  const out = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const acc = [0, 0, 0, 0];
+      for (let sy = 0; sy < scale; sy += 1) {
+        for (let sx = 0; sx < scale; sx += 1) {
+          const i = ((y * scale + sy) * W + (x * scale + sx)) * 4;
+          const alpha = (outlined[i + 3] ?? 0) / 255;
+          for (let c = 0; c < 3; c += 1) acc[c] = (acc[c] ?? 0) + (outlined[i + c] ?? 0) * alpha + (bg[c] ?? 0) * (1 - alpha);
+          acc[3] = (acc[3] ?? 0) + Math.max(alpha * 255, bg[3] ?? 0);
+        }
+      }
+      const o = (y * size + x) * 4;
+      const samples = scale * scale;
+      const a = (acc[3] ?? 0) / samples;
+      for (let c = 0; c < 3; c += 1) {
+        // Desfaz a mistura com o fundo transparente para não escurecer a borda.
+        const value = (acc[c] ?? 0) / samples;
+        out[o + c] = (bg[3] ?? 0) === 0 && a > 0 ? value * (255 / a) : value;
+      }
+      out[o + 3] = a;
+    }
+  }
+  return out;
+}
+
+/** RGBA cru (size × size × 4), para compor folhas de contato. */
+export function robotThumbnailRgba(robot: Robot, options: ThumbnailOptions = {}): Uint8ClampedArray {
+  const meshes: ColoredMesh[] = [{ mesh: robot.frame, offset: [0, 0, 0], region: 'junta' }];
+  for (const placed of robot.parts) {
+    for (const region of MATERIAL_REGIONS) {
+      const mesh = placed.part.regions[region];
+      if (mesh) meshes.push({ mesh, offset: placed.socket, region });
+    }
+  }
+  return render(meshes, options);
+}
+
+export function robotThumbnailPng(robot: Robot, options: ThumbnailOptions = {}): Uint8Array {
+  const size = options.size ?? 256;
+  return encodePngRgba(size, size, robotThumbnailRgba(robot, options));
+}
+
+export function partThumbnailPng(part: GeneratedPart, options: ThumbnailOptions = {}): Uint8Array {
+  const meshes: ColoredMesh[] = [];
+  for (const region of MATERIAL_REGIONS) {
+    const mesh = part.regions[region];
+    if (mesh) meshes.push({ mesh, offset: [0, 0, 0], region });
+  }
+  return encodePngRgba(options.size ?? 256, options.size ?? 256, render(meshes, options));
+}

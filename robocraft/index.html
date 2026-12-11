@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RoboCraft · gerador de robôs modulares</title>
+    <link rel="stylesheet" href="./src/viewer/style.css" />
+  </head>
+  <body>
+    <aside id="painel">
+      <header>
+        <h1>RoboCraft</h1>
+        <p>Robôs de 7 peças, armas no estilo Medabots.</p>
+      </header>
+      <section class="card">
+        <h2>Robô</h2>
+        <label>Seed <input id="seed" value="48213" spellcheck="false" /></label>
+        <div class="linha">
+          <button id="sortear">Sortear robô</button>
+          <button id="proxima">Próxima seed</button>
+        </div>
+        <label>Armação <select id="chassi"></select></label>
+        <label>Raridade <select id="raridade"></select></label>
+        <label>Cor do arquétipo <select id="arquetipo"></select></label>
+      </section>
+      <section class="card">
+        <h2>Peças</h2>
+        <div id="pecas"></div>
+      </section>
+      <section class="card">
+        <h2>Vista</h2>
+        <label>Nível de detalhe <select id="lod"><option value="0">LOD0 (perto)</option><option value="1">LOD1</option><option value="2">LOD2 (longe)</option></select></label>
+        <label class="check"><input type="checkbox" id="pontos" checked /> Mostrar pontos nomeados</label>
+        <label class="check"><input type="checkbox" id="envelopes" /> Mostrar envelopes dos encaixes</label>
+      </section>
+      <section class="card">
+        <h2>Exportar</h2>
+        <div class="linha">
+          <button id="glb">Baixar GLB</button>
+          <button id="receita">Baixar receita</button>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Resumo</h2>
+        <div id="resumo"></div>
+        <ul id="diagnosticos"></ul>
+      </section>
+    </aside>
+    <main id="cena"></main>
+    <script type="module" src="./src/viewer/main.ts"></script>
+  </body>
+</html>
