@@ -1,0 +1,149 @@
+// Robô completo: chassi Tinpet + 7 peças. Também sorteia robôs "selvagens" a partir da tabela.
+
+import { createMeshBuilder, finalizeMesh, hashMeshes, pushBox, pushCylinder, translateMesh, triangleCount } from '../core/geometry/mesh.ts';
+import { createComponentRng, hashStringFnv1a } from '../core/random/prng.ts';
+import { modelsFor, type PartModel } from '../model/catalog.ts';
+import { CHASSIS, type ChassisSpec } from '../model/chassis.ts';
+import {
+  MATERIAL_REGIONS,
+  RARITIES,
+  SLOT_IDS,
+  type ChassisId,
+  type Diagnostic,
+  type GeneratedPart,
+  type MeshData,
+  type PartRecipe,
+  type Rarity,
+  type SlotId,
+  type Vec3,
+} from '../model/contract.ts';
+import { generatePart, GENERATOR_VERSION, type PartOptions } from './part.ts';
+
+export interface RobotRecipe {
+  readonly nome: string;
+  readonly chassi: ChassisId;
+  readonly pecas: Readonly<Record<SlotId, PartRecipe>>;
+}
+
+export interface PlacedPart {
+  readonly slot: SlotId;
+  /** Posição do encaixe no robô. A peça está no espaço local do encaixe. */
+  readonly socket: Vec3;
+  readonly part: GeneratedPart;
+}
+
+export interface Robot {
+  readonly recipe: RobotRecipe;
+  readonly chassis: ChassisSpec;
+  /** Armação Tinpet: anéis de encaixe e coluna, em espaço do robô. */
+  readonly frame: MeshData;
+  readonly parts: readonly PlacedPart[];
+  readonly triangleCount: number;
+  readonly hash: string;
+  readonly diagnostics: readonly Diagnostic[];
+}
+
+/** Orçamento do robô inteiro no LOD0: teto da faixa PS1 estilizada do RetroCraft (700 a 1.500). */
+export const ROBOT_TRIANGLE_BUDGET = 1500;
+
+export function recipeFromModel(model: PartModel, seed: string, raridade: Rarity, origem?: string): PartRecipe {
+  return {
+    encaixe: model.encaixe,
+    familia: model.familia,
+    categoria: model.categoria,
+    montagem: model.montagem,
+    raridade,
+    modelo: model.id,
+    seed,
+    versaoGerador: GENERATOR_VERSION,
+    ...(origem !== undefined ? { origem } : {}),
+  };
+}
+
+/** Armação base: o que aparece entre as peças. Anel em cada encaixe, coluna, barra de ombros e de quadril. */
+export function buildFrame(chassis: ChassisSpec): MeshData {
+  const b = createMeshBuilder();
+  const s = chassis.sockets;
+  pushBox(b, [0, (s.tronco[1] + s.cabeca[1]) / 2, -0.02], [0.05, s.cabeca[1] - s.tronco[1], 0.05]);
+  pushBox(b, [0, s.bracoEsquerdo[1] - 0.02, -0.02], [Math.abs(s.bracoEsquerdo[0] - s.bracoDireito[0]), 0.04, 0.05]);
+  pushBox(b, [0, s.pernaEsquerda[1] + 0.02, 0], [Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]) + 0.06, 0.04, 0.06]);
+  for (const slot of SLOT_IDS) {
+    const p = s[slot];
+    const axis = slot.startsWith('braco') || slot.startsWith('perna') ? 'x' : slot === 'acessorio' ? 'z' : 'y';
+    pushCylinder(b, { center: p, length: 0.025, radiusBottom: 0.03, radiusTop: 0.03, sides: 6, axis, caps: false });
+  }
+  return finalizeMesh(b);
+}
+
+export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robot {
+  const chassis = CHASSIS[recipe.chassi];
+  const diagnostics: Diagnostic[] = [];
+  const parts: PlacedPart[] = [];
+  for (const slot of SLOT_IDS) {
+    const partRecipe = recipe.pecas[slot];
+    if (partRecipe.encaixe !== slot) {
+      diagnostics.push({
+        severity: 'erro',
+        code: 'peca_no_encaixe_errado',
+        message: `A peça em ${slot} é de ${partRecipe.encaixe}.`,
+        hint: 'Cada encaixe recebe uma peça do próprio tipo.',
+        path: `pecas.${slot}`,
+      });
+      continue;
+    }
+    const result = generatePart(partRecipe, chassis, options);
+    diagnostics.push(...result.diagnostics);
+    if (result.part) parts.push({ slot, socket: chassis.sockets[slot], part: result.part });
+  }
+  const frame = buildFrame(chassis);
+  const tris = triangleCount(frame) + parts.reduce((sum, p) => sum + p.part.triangleCount, 0);
+  if (tris > ROBOT_TRIANGLE_BUDGET) {
+    diagnostics.push({
+      severity: 'aviso',
+      code: 'robo_acima_do_orcamento',
+      message: `O robô tem ${tris} triângulos (limite ${ROBOT_TRIANGLE_BUDGET}).`,
+      hint: 'Use LOD ou menos detalhe de raridade.',
+      path: 'robo.triangulos',
+    });
+  }
+  const placedMeshes: MeshData[] = [frame];
+  for (const placed of parts) {
+    for (const region of MATERIAL_REGIONS) {
+      const mesh = placed.part.regions[region];
+      if (mesh) placedMeshes.push(translateMesh(mesh, placed.socket));
+    }
+  }
+  return { recipe, chassis, frame, parts, triangleCount: tris, hash: hashMeshes(placedMeshes), diagnostics };
+}
+
+const RARITY_WEIGHTS: Readonly<Record<Rarity, number>> = {
+  comum: 50,
+  avancada: 28,
+  rara: 14,
+  epica: 6,
+  lendaria: 2,
+};
+
+/**
+ * Sorteia um robô completo a partir da tabela (um "robô selvagem" do mapa).
+ * Cada peça ganha a própria seed, derivada da seed do robô e do encaixe.
+ */
+export function rollRobot(seed: string, chassi: ChassisId = 'larga', nome = 'Robô selvagem'): RobotRecipe {
+  const pecas = {} as Record<SlotId, PartRecipe>;
+  const rarityRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, 'raridade');
+  const familyRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, 'familia');
+  // Corpo da mesma família, braços livres: dá identidade sem ficar monótono.
+  const bodyFamily = familyRng.pickOne(['vespa', 'couraceiro'] as const);
+  for (const slot of SLOT_IDS) {
+    const slotRng = createComponentRng(seed, 'robo', GENERATOR_VERSION, `modelo:${slot}`);
+    const candidates = modelsFor(slot);
+    const sameFamily = candidates.filter((m) => m.familia === bodyFamily);
+    const isArm = slot === 'bracoDireito' || slot === 'bracoEsquerdo';
+    const pool = isArm || sameFamily.length === 0 ? candidates : sameFamily;
+    const model = slotRng.pickOne(pool);
+    const raridade = rarityRng.pickWeighted(RARITIES.map((value) => ({ value, weight: RARITY_WEIGHTS[value] })));
+    const partSeed = `${seed}:${slot}:${hashStringFnv1a(`${seed}|${slot}`).toString(16)}`;
+    pecas[slot] = recipeFromModel(model, partSeed, raridade);
+  }
+  return { nome, chassi, pecas };
+}

@@ -1,0 +1,250 @@
+// Gravador GLB 2.0 enxuto, sem Three.js: roda em Node e no navegador.
+// Cada encaixe vira um nó com a peça; cada ponto nomeado vira um nó vazio "ponto:<id>",
+// com a direção em extras. A receita vai em extras do nó raiz, para reimportar.
+
+import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Vec3 } from '../model/contract.ts';
+import type { GeneratedPart } from '../model/contract.ts';
+import type { Robot } from '../generators/robot.ts';
+
+export type Palette = Readonly<Record<MaterialRegion, string>>;
+
+/** Paleta padrão do doc: placa clara, junta grafite, destaque laranja (Assalto), emissivo ciano. */
+export const DEFAULT_PALETTE: Palette = {
+  placa: '#E8E6DF',
+  junta: '#2B2F33',
+  acento: '#FF6A1A',
+  emissivo: '#7EF0E6',
+};
+
+/** Cor de destaque de cada arquétipo do GDD. */
+export const ARCHETYPE_ACCENTS = {
+  assalto: '#FF6A1A',
+  franco_atirador: '#2FD6FF',
+  colosso: '#FFD23F',
+  batedor: '#5BEA6B',
+  suporte: '#FF4FD8',
+  hibrido: '#F4F4F4',
+} as const;
+
+export function hexToLinear(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const channel = (i: number): number => {
+    const srgb = parseInt(clean.slice(i, i + 2), 16) / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  return [channel(0), channel(2), channel(4)];
+}
+
+interface GltfNode {
+  name: string;
+  mesh?: number;
+  translation?: number[];
+  children?: number[];
+  extras?: Record<string, unknown>;
+}
+
+interface Writer {
+  readonly chunks: Uint8Array[];
+  byteLength: number;
+  readonly bufferViews: { buffer: 0; byteOffset: number; byteLength: number; target?: number }[];
+  readonly accessors: Record<string, unknown>[];
+  readonly meshes: { name: string; primitives: { attributes: Record<string, number>; indices: number; material: number }[] }[];
+  readonly nodes: GltfNode[];
+}
+
+function align4(writer: Writer): void {
+  const pad = (4 - (writer.byteLength % 4)) % 4;
+  if (pad > 0) {
+    writer.chunks.push(new Uint8Array(pad));
+    writer.byteLength += pad;
+  }
+}
+
+function addView(writer: Writer, bytes: Uint8Array, target: number): number {
+  align4(writer);
+  writer.bufferViews.push({ buffer: 0, byteOffset: writer.byteLength, byteLength: bytes.byteLength, target });
+  writer.chunks.push(bytes);
+  writer.byteLength += bytes.byteLength;
+  return writer.bufferViews.length - 1;
+}
+
+function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialRegion, MeshData>>): number | undefined {
+  const primitives: Writer['meshes'][number]['primitives'] = [];
+  MATERIAL_REGIONS.forEach((region, materialIndex) => {
+    const mesh = regions[region];
+    if (!mesh || mesh.indices.length === 0) return;
+    const count = mesh.positions.length / 3;
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < mesh.positions.length; i += 1) {
+      const axis = i % 3;
+      const v = mesh.positions[i] ?? 0;
+      if (v < (min[axis] ?? 0)) min[axis] = v;
+      if (v > (max[axis] ?? 0)) max[axis] = v;
+    }
+    const bytes = (array: Float32Array | Uint32Array): Uint8Array => new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+    const pos = addView(writer, bytes(mesh.positions), 34962);
+    writer.accessors.push({ bufferView: pos, componentType: 5126, count, type: 'VEC3', min, max });
+    const posAccessor = writer.accessors.length - 1;
+    const nor = addView(writer, bytes(mesh.normals), 34962);
+    writer.accessors.push({ bufferView: nor, componentType: 5126, count, type: 'VEC3' });
+    const norAccessor = writer.accessors.length - 1;
+    const uv = addView(writer, bytes(mesh.uvs), 34962);
+    writer.accessors.push({ bufferView: uv, componentType: 5126, count, type: 'VEC2' });
+    const uvAccessor = writer.accessors.length - 1;
+    const idx = addView(writer, bytes(mesh.indices), 34963);
+    writer.accessors.push({ bufferView: idx, componentType: 5125, count: mesh.indices.length, type: 'SCALAR' });
+    const idxAccessor = writer.accessors.length - 1;
+    primitives.push({
+      attributes: { POSITION: posAccessor, NORMAL: norAccessor, TEXCOORD_0: uvAccessor },
+      indices: idxAccessor,
+      material: materialIndex,
+    });
+  });
+  if (primitives.length === 0) return undefined;
+  writer.meshes.push({ name, primitives });
+  return writer.meshes.length - 1;
+}
+
+function pointNodes(writer: Writer, points: readonly NamedPoint[]): number[] {
+  return points.map((point) => {
+    writer.nodes.push({
+      name: `ponto:${point.id}`,
+      translation: [...point.position],
+      extras: { direcao: [...point.direction] },
+    });
+    return writer.nodes.length - 1;
+  });
+}
+
+function partNode(writer: Writer, name: string, translation: Vec3, part: GeneratedPart): number {
+  const children = pointNodes(writer, part.points);
+  const mesh = addMesh(writer, name, part.regions);
+  const node: GltfNode = {
+    name,
+    translation: [...translation],
+    children,
+    extras: {
+      receita: part.recipe,
+      hash: part.hash,
+      triangulos: part.triangleCount,
+      faiscas: part.damage.sparkPointIds,
+    },
+  };
+  if (mesh !== undefined) node.mesh = mesh;
+  writer.nodes.push(node);
+  return writer.nodes.length - 1;
+}
+
+function materials(palette: Palette): Record<string, unknown>[] {
+  return MATERIAL_REGIONS.map((region) => {
+    const [r, g, b] = hexToLinear(palette[region]);
+    const emissive = region === 'emissivo';
+    return {
+      name: region,
+      pbrMetallicRoughness: {
+        baseColorFactor: [r, g, b, 1],
+        metallicFactor: region === 'junta' ? 0.6 : 0.15,
+        roughnessFactor: region === 'placa' ? 0.55 : 0.4,
+      },
+      ...(emissive ? { emissiveFactor: [r, g, b] } : {}),
+    };
+  });
+}
+
+function encode(writer: Writer, rootNodes: number[], palette: Palette, sceneExtras: Record<string, unknown>): Uint8Array {
+  align4(writer);
+  const bin = new Uint8Array(writer.byteLength);
+  let offset = 0;
+  for (const chunk of writer.chunks) {
+    bin.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const json = {
+    asset: { version: '2.0', generator: 'RoboCraft 0.1' },
+    scene: 0,
+    scenes: [{ name: 'robocraft', nodes: rootNodes, extras: sceneExtras }],
+    nodes: writer.nodes,
+    meshes: writer.meshes,
+    materials: materials(palette),
+    accessors: writer.accessors,
+    bufferViews: writer.bufferViews,
+    buffers: [{ byteLength: bin.byteLength }],
+  };
+  let jsonBytes = new TextEncoder().encode(JSON.stringify(json));
+  const jsonPad = (4 - (jsonBytes.byteLength % 4)) % 4;
+  if (jsonPad > 0) {
+    const padded = new Uint8Array(jsonBytes.byteLength + jsonPad).fill(0x20);
+    padded.set(jsonBytes);
+    jsonBytes = padded;
+  }
+  const total = 12 + 8 + jsonBytes.byteLength + 8 + bin.byteLength;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 0x46546c67, true); // "glTF"
+  view.setUint32(4, 2, true);
+  view.setUint32(8, total, true);
+  view.setUint32(12, jsonBytes.byteLength, true);
+  view.setUint32(16, 0x4e4f534a, true); // "JSON"
+  out.set(jsonBytes, 20);
+  const binStart = 20 + jsonBytes.byteLength;
+  view.setUint32(binStart, bin.byteLength, true);
+  view.setUint32(binStart + 4, 0x004e4942, true); // "BIN\0"
+  out.set(bin, binStart + 8);
+  return out;
+}
+
+function createWriter(): Writer {
+  return { chunks: [], byteLength: 0, bufferViews: [], accessors: [], meshes: [], nodes: [] };
+}
+
+/** Robô inteiro: raiz "robo" -> "chassi" (armação) e "encaixe:<slot>" -> pontos. */
+export function exportRobotGlb(robot: Robot, palette: Palette = DEFAULT_PALETTE): Uint8Array {
+  const writer = createWriter();
+  const children: number[] = [];
+  const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame });
+  const frameNode: GltfNode = { name: 'chassi' };
+  if (frameMesh !== undefined) frameNode.mesh = frameMesh;
+  writer.nodes.push(frameNode);
+  children.push(writer.nodes.length - 1);
+  for (const placed of robot.parts) {
+    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part));
+  }
+  writer.nodes.push({
+    name: `robo:${robot.recipe.nome}`,
+    children,
+    extras: { receita: robot.recipe, hash: robot.hash, triangulos: robot.triangleCount },
+  });
+  return encode(writer, [writer.nodes.length - 1], palette, { formato: 'robocraft-robo', versao: 1 });
+}
+
+/** Uma peça sozinha, na origem do encaixe. É o arquivo que o catálogo e o drop usam. */
+export function exportPartGlb(part: GeneratedPart, palette: Palette = DEFAULT_PALETTE): Uint8Array {
+  const writer = createWriter();
+  const root = partNode(writer, `peca:${part.recipe.modelo}`, [0, 0, 0], part);
+  return encode(writer, [root], palette, { formato: 'robocraft-peca', versao: 1 });
+}
+
+export interface ParsedGlb {
+  readonly json: {
+    readonly nodes: readonly GltfNode[];
+    readonly meshes: readonly unknown[];
+    readonly accessors: readonly { count: number }[];
+    readonly materials: readonly { name: string }[];
+  };
+  readonly bin: Uint8Array;
+}
+
+/** Leitor mínimo, usado nos testes para provar que o arquivo é válido. */
+export function parseGlb(bytes: Uint8Array): ParsedGlb {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, true) !== 0x46546c67) throw new Error('Não é um GLB: assinatura glTF ausente.');
+  if (view.getUint32(8, true) !== bytes.byteLength) throw new Error('Tamanho do GLB não bate com o cabeçalho.');
+  const jsonLength = view.getUint32(12, true);
+  if (view.getUint32(16, true) !== 0x4e4f534a) throw new Error('Primeiro bloco do GLB não é JSON.');
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength))) as ParsedGlb['json'];
+  const binStart = 20 + jsonLength;
+  const binLength = view.getUint32(binStart, true);
+  if (view.getUint32(binStart + 4, true) !== 0x004e4942) throw new Error('Segundo bloco do GLB não é BIN.');
+  return { json, bin: bytes.subarray(binStart + 8, binStart + 8 + binLength) };
+}

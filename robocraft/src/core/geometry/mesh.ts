@@ -1,0 +1,287 @@
+// Construtor de malhas low-poly com sombreamento chapado (cada face tem a sua normal).
+// Ideia e API inspiradas no mesh-math.ts do VehicleCraft, reescritas aqui de forma enxuta.
+
+import { GEOMETRY_EPSILON, type Bounds, type MeshData, type Vec3 } from '../../model/contract.ts';
+
+export type Axis = 'x' | 'y' | 'z';
+
+export interface MeshBuilder {
+  readonly positions: number[];
+  readonly normals: number[];
+  readonly uvs: number[];
+  readonly indices: number[];
+}
+
+export function createMeshBuilder(): MeshBuilder {
+  return { positions: [], normals: [], uvs: [], indices: [] };
+}
+
+function sub(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function length(a: Vec3): number {
+  return Math.hypot(a[0], a[1], a[2]);
+}
+
+export function normalize(a: Vec3): Vec3 {
+  const len = length(a);
+  if (len < GEOMETRY_EPSILON) return [0, 0, 0];
+  return [a[0] / len, a[1] / len, a[2] / len];
+}
+
+/** Adiciona um polígono convexo plano (3 ou 4 vértices, sentido anti-horário visto de fora). */
+export function pushPolygon(builder: MeshBuilder, corners: readonly Vec3[]): void {
+  if (corners.length < 3) return;
+  const a = corners[0];
+  const b = corners[1];
+  const c = corners[2];
+  if (!a || !b || !c) return;
+  let normal = normalize(cross(sub(b, a), sub(c, a)));
+  if (length(normal) < 0.5 && corners[3]) {
+    normal = normalize(cross(sub(c, a), sub(corners[3], a)));
+  }
+  if (length(normal) < 0.5) return; // face degenerada: descartada
+  const base = builder.positions.length / 3;
+  // UV planar simples pela maior componente da normal.
+  const ax = Math.abs(normal[0]);
+  const ay = Math.abs(normal[1]);
+  const az = Math.abs(normal[2]);
+  for (const p of corners) {
+    builder.positions.push(p[0], p[1], p[2]);
+    builder.normals.push(normal[0], normal[1], normal[2]);
+    if (ax >= ay && ax >= az) builder.uvs.push(p[2], p[1]);
+    else if (ay >= az) builder.uvs.push(p[0], p[2]);
+    else builder.uvs.push(p[0], p[1]);
+  }
+  for (let i = 1; i + 1 < corners.length; i += 1) {
+    builder.indices.push(base, base + i, base + i + 1);
+  }
+}
+
+/** Troca os eixos para que um sólido construído ao longo de Y fique ao longo do eixo pedido. */
+function orient(p: Vec3, axis: Axis): Vec3 {
+  if (axis === 'y') return p;
+  if (axis === 'x') return [p[1], -p[0], p[2]];
+  return [p[0], -p[2], p[1]];
+}
+
+function offset(p: Vec3, center: Vec3): Vec3 {
+  return [p[0] + center[0], p[1] + center[1], p[2] + center[2]];
+}
+
+export interface FrustumOptions {
+  /** Centro do sólido. */
+  readonly center: Vec3;
+  /** Comprimento ao longo do eixo. */
+  readonly length: number;
+  /** Largura e profundidade na base (lado negativo do eixo). */
+  readonly bottom: readonly [number, number];
+  /** Largura e profundidade no topo (lado positivo do eixo). */
+  readonly top: readonly [number, number];
+  readonly axis?: Axis;
+}
+
+/** Caixa afunilada: com bottom === top vira uma caixa comum. */
+export function pushFrustum(builder: MeshBuilder, options: FrustumOptions): void {
+  const axis = options.axis ?? 'y';
+  const h = options.length / 2;
+  const [bw, bd] = options.bottom;
+  const [tw, td] = options.top;
+  const raw: Vec3[] = [
+    [-bw / 2, -h, -bd / 2],
+    [bw / 2, -h, -bd / 2],
+    [bw / 2, -h, bd / 2],
+    [-bw / 2, -h, bd / 2],
+    [-tw / 2, h, -td / 2],
+    [tw / 2, h, -td / 2],
+    [tw / 2, h, td / 2],
+    [-tw / 2, h, td / 2],
+  ];
+  const v = raw.map((p) => offset(orient(p, axis), options.center));
+  const q = (i: number): Vec3 => v[i] ?? [0, 0, 0];
+  pushPolygon(builder, [q(0), q(1), q(2), q(3)]); // base (-)
+  pushPolygon(builder, [q(4), q(7), q(6), q(5)]); // topo (+)
+  pushPolygon(builder, [q(0), q(4), q(5), q(1)]); // -Z
+  pushPolygon(builder, [q(1), q(5), q(6), q(2)]); // +X
+  pushPolygon(builder, [q(2), q(6), q(7), q(3)]); // +Z
+  pushPolygon(builder, [q(3), q(7), q(4), q(0)]); // -X
+}
+
+export function pushBox(builder: MeshBuilder, center: Vec3, size: Vec3): void {
+  pushFrustum(builder, {
+    center,
+    length: size[1],
+    bottom: [size[0], size[2]],
+    top: [size[0], size[2]],
+  });
+}
+
+export interface CylinderOptions {
+  readonly center: Vec3;
+  readonly length: number;
+  readonly radiusBottom: number;
+  readonly radiusTop: number;
+  readonly sides: number;
+  readonly axis?: Axis;
+  /** Fecha as pontas. Padrão: true. */
+  readonly caps?: boolean;
+}
+
+export function pushCylinder(builder: MeshBuilder, options: CylinderOptions): void {
+  const axis = options.axis ?? 'y';
+  const sides = Math.max(3, Math.floor(options.sides));
+  const h = options.length / 2;
+  const ring = (radius: number, y: number): Vec3[] => {
+    const out: Vec3[] = [];
+    for (let i = 0; i < sides; i += 1) {
+      const angle = (i / sides) * Math.PI * 2;
+      out.push(offset(orient([Math.cos(angle) * radius, y, Math.sin(angle) * radius], axis), options.center));
+    }
+    return out;
+  };
+  const bottom = ring(options.radiusBottom, -h);
+  const top = ring(options.radiusTop, h);
+  for (let i = 0; i < sides; i += 1) {
+    const j = (i + 1) % sides;
+    const b0 = bottom[i];
+    const b1 = bottom[j];
+    const t0 = top[i];
+    const t1 = top[j];
+    if (!b0 || !b1 || !t0 || !t1) continue;
+    pushPolygon(builder, [b0, t0, t1, b1]);
+  }
+  if (options.caps ?? true) {
+    const bottomCenter = offset(orient([0, -h, 0], axis), options.center);
+    const topCenter = offset(orient([0, h, 0], axis), options.center);
+    for (let i = 0; i < sides; i += 1) {
+      const j = (i + 1) % sides;
+      const b0 = bottom[i];
+      const b1 = bottom[j];
+      const t0 = top[i];
+      const t1 = top[j];
+      if (!b0 || !b1 || !t0 || !t1) continue;
+      if (options.radiusBottom > GEOMETRY_EPSILON) pushPolygon(builder, [bottomCenter, b0, b1]);
+      if (options.radiusTop > GEOMETRY_EPSILON) pushPolygon(builder, [topCenter, t1, t0]);
+    }
+  }
+}
+
+export function finalizeMesh(builder: MeshBuilder): MeshData {
+  return {
+    positions: Float32Array.from(builder.positions),
+    normals: Float32Array.from(builder.normals),
+    uvs: Float32Array.from(builder.uvs),
+    indices: Uint32Array.from(builder.indices),
+  };
+}
+
+export function triangleCount(mesh: MeshData): number {
+  return mesh.indices.length / 3;
+}
+
+/** Espelha em X (lado direito do robô). Inverte o sentido dos triângulos para as normais continuarem para fora. */
+export function mirrorMeshX(mesh: MeshData): MeshData {
+  const positions = Float32Array.from(mesh.positions);
+  const normals = Float32Array.from(mesh.normals);
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = -(positions[i] ?? 0);
+    normals[i] = -(normals[i] ?? 0);
+  }
+  const indices = Uint32Array.from(mesh.indices);
+  for (let i = 0; i < indices.length; i += 3) {
+    const b = indices[i + 1] ?? 0;
+    indices[i + 1] = indices[i + 2] ?? 0;
+    indices[i + 2] = b;
+  }
+  return { positions, normals, uvs: Float32Array.from(mesh.uvs), indices };
+}
+
+export function translateMesh(mesh: MeshData, delta: Vec3): MeshData {
+  const positions = Float32Array.from(mesh.positions);
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = (positions[i] ?? 0) + delta[0];
+    positions[i + 1] = (positions[i + 1] ?? 0) + delta[1];
+    positions[i + 2] = (positions[i + 2] ?? 0) + delta[2];
+  }
+  return { positions, normals: mesh.normals, uvs: mesh.uvs, indices: mesh.indices };
+}
+
+/** Escala não uniforme. Recalcula as normais escalando pelo inverso e normalizando. */
+export function scaleMesh(mesh: MeshData, factor: Vec3): MeshData {
+  const positions = Float32Array.from(mesh.positions);
+  const normals = Float32Array.from(mesh.normals);
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = (positions[i] ?? 0) * factor[0];
+    positions[i + 1] = (positions[i + 1] ?? 0) * factor[1];
+    positions[i + 2] = (positions[i + 2] ?? 0) * factor[2];
+    const n = normalize([
+      (normals[i] ?? 0) / factor[0],
+      (normals[i + 1] ?? 0) / factor[1],
+      (normals[i + 2] ?? 0) / factor[2],
+    ]);
+    normals[i] = n[0];
+    normals[i + 1] = n[1];
+    normals[i + 2] = n[2];
+  }
+  return { positions, normals, uvs: mesh.uvs, indices: mesh.indices };
+}
+
+export function mergeMeshes(meshes: readonly MeshData[]): MeshData {
+  const builder = createMeshBuilder();
+  for (const mesh of meshes) {
+    const base = builder.positions.length / 3;
+    for (const value of mesh.positions) builder.positions.push(value);
+    for (const value of mesh.normals) builder.normals.push(value);
+    for (const value of mesh.uvs) builder.uvs.push(value);
+    for (const index of mesh.indices) builder.indices.push(base + index);
+  }
+  return finalizeMesh(builder);
+}
+
+export function computeBounds(meshes: readonly MeshData[]): Bounds {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const mesh of meshes) {
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i] ?? 0;
+      const y = mesh.positions[i + 1] ?? 0;
+      const z = mesh.positions[i + 2] ?? 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  if (!Number.isFinite(minX)) return { min: [0, 0, 0], max: [0, 0, 0] };
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+/** Hash FNV-1a da geometria quantizada a 0,1 mm. Serve para provar determinismo. */
+export function hashMeshes(meshes: readonly MeshData[]): string {
+  let hash = 0x811c9dc5;
+  const feed = (value: number): void => {
+    let v = value | 0;
+    for (let k = 0; k < 4; k += 1) {
+      hash ^= v & 0xff;
+      hash = Math.imul(hash, 0x01000193);
+      v >>>= 8;
+    }
+  };
+  for (const mesh of meshes) {
+    feed(mesh.indices.length);
+    for (const value of mesh.positions) feed(Math.round(value * 10000));
+    for (const index of mesh.indices) feed(index);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
