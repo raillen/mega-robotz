@@ -10,6 +10,7 @@ import type { Finish } from '../model/appearance.ts';
 import { slotEnvelope } from '../model/chassis.ts';
 import { MATERIAL_REGIONS, type MaterialRegion, type MeshData } from '../model/contract.ts';
 import { bakeStudioEnvironment, PbrMaterials } from './pbr.ts';
+import type { TextureLibrary } from '../core/materials/texture-sets.ts';
 
 export type ViewName = 'frente' | 'lado' | 'iso';
 export type Theme = 'claro' | 'escuro';
@@ -20,6 +21,8 @@ export interface ViewportOptions {
   readonly envelopes: boolean;
   readonly contorno: boolean;
   readonly estilo: RenderStyle;
+  /** No PBR, usa as texturas prontas de public/texturas/ quando elas existem. */
+  readonly texturas: boolean;
 }
 
 export interface Viewport {
@@ -32,6 +35,8 @@ export interface Viewport {
   readonly setTurntable: (on: boolean) => void;
   readonly turntable: () => boolean;
   readonly setTheme: (theme: Theme) => void;
+  /** Entrega as texturas prontas lidas de public/texturas/ (ou undefined para voltar às receitas). */
+  readonly setTextureLibrary: (library: TextureLibrary | undefined) => void;
 }
 
 const VIEW_DIRECTIONS: Readonly<Record<ViewName, readonly [number, number, number]>> = {
@@ -211,14 +216,14 @@ export function createViewport(container: HTMLElement): Viewport | null {
   scene.add(robotGroup);
 
   const ramps = { fosco: makeRamp(RAMPS.fosco), acetinado: makeRamp(RAMPS.acetinado), metalico: makeRamp(RAMPS.metalico) };
-  let options: ViewportOptions = { pontos: false, envelopes: false, contorno: false, estilo: 'pbr' };
+  let options: ViewportOptions = { pontos: false, envelopes: false, contorno: false, estilo: 'pbr', texturas: true };
   applyStyle(options.estilo);
   let current: Robot | null = null;
   let spinning = false;
   let outlineColor = '#0f172a';
 
   function material(region: MaterialRegion, hex: string, finish: Finish): THREE.Material {
-    if (options.estilo === 'pbr') return pbr.get(region, hex, finish);
+    if (options.estilo === 'pbr') return pbr.get(region, hex, finish, options.texturas);
     const color = new THREE.Color(hex);
     if (region === 'emissivo') return new THREE.MeshBasicMaterial({ color });
     // A junta usa a faixa do metálico: é sempre a parte mais "máquina" do robô.
@@ -320,6 +325,10 @@ export function createViewport(container: HTMLElement): Viewport | null {
       draw();
     },
     options: () => options,
+    setTextureLibrary(library) {
+      pbr.setLibrary(library);
+      draw();
+    },
     setView(view) {
       robotGroup.rotation.y = 0;
       setView(view);

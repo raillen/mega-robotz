@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
+import { composeTexturedMaps, type TextureLibrary } from '../core/materials/texture-sets.ts';
 import type { Finish } from '../model/appearance.ts';
 import type { MaterialRegion } from '../model/contract.ts';
 
@@ -97,11 +98,11 @@ export function bakeStudioEnvironment(pmrem: THREE.PMREMGenerator): THREE.Textur
   return target.texture;
 }
 
-function dataTexture(data: Uint8ClampedArray, size: number, srgb: boolean, anisotropy: number): THREE.DataTexture {
+function dataTexture(data: Uint8ClampedArray, size: number, srgb: boolean, anisotropy: number, tileMeters = MATERIAL_TILE_METERS): THREE.DataTexture {
   const texture = new THREE.DataTexture(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size, size, THREE.RGBAFormat);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(1 / MATERIAL_TILE_METERS, 1 / MATERIAL_TILE_METERS);
+  texture.repeat.set(1 / tileMeters, 1 / tileMeters);
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
@@ -120,12 +121,32 @@ export class PbrMaterials {
 
   constructor(private readonly anisotropy: number) {}
 
-  get(region: MaterialRegion, hex: string, finish: Finish): THREE.Material {
-    const key = `${region}|${hex}|${finish}`;
+  private library: TextureLibrary | undefined;
+
+  /** Texturas prontas (public/texturas/). Trocar a biblioteca descarta os materiais montados com a anterior. */
+  setLibrary(library: TextureLibrary | undefined): void {
+    this.library = library;
+    for (const [key, material] of [...this.cache]) {
+      if (key.endsWith('|tex')) {
+        disposeMaterial(material);
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  hasLibrary(): boolean {
+    return this.library !== undefined;
+  }
+
+  /** `textured`: usa as texturas prontas quando houver; sem elas (ou na região sem textura), a receita assada. */
+  get(region: MaterialRegion, hex: string, finish: Finish, textured = false): THREE.Material {
+    const fromLibrary = textured && this.library ? composeTexturedMaps(this.library, region, finish, hex, 512) : undefined;
+    const key = `${region}|${hex}|${finish}${fromLibrary ? '|tex' : ''}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const maps: MaterialMaps = bakeRegionMaps(region, finish, hex);
-    const map = dataTexture(maps.baseColor, maps.size, true, this.anisotropy);
+    const maps: MaterialMaps = fromLibrary ?? bakeRegionMaps(region, finish, hex);
+    const tile = fromLibrary?.tileMeters ?? MATERIAL_TILE_METERS;
+    const map = dataTexture(maps.baseColor, maps.size, true, this.anisotropy, tile);
     let material: THREE.Material;
     if (region === 'emissivo') {
       material = new THREE.MeshStandardMaterial({
@@ -140,10 +161,10 @@ export class PbrMaterials {
       const coat = clearcoatFor(finish, region);
       material = new THREE.MeshPhysicalMaterial({
         map,
-        normalMap: dataTexture(maps.normal, maps.size, false, this.anisotropy),
+        normalMap: dataTexture(maps.normal, maps.size, false, this.anisotropy, tile),
         normalScale: new THREE.Vector2(0.9, 0.9),
         // O mapa já traz os valores: os fatores ficam em 1 para não multiplicar duas vezes (glTF faz igual).
-        roughnessMap: dataTexture(maps.metallicRoughness, maps.size, false, this.anisotropy),
+        roughnessMap: dataTexture(maps.metallicRoughness, maps.size, false, this.anisotropy, tile),
         metalnessMap: null,
         roughness: 1,
         metalness: 1,
@@ -159,11 +180,13 @@ export class PbrMaterials {
   }
 
   dispose(): void {
-    for (const material of this.cache.values()) {
-      const m = material as THREE.MeshPhysicalMaterial;
-      for (const tex of new Set([m.map, m.normalMap, m.roughnessMap, m.emissiveMap])) tex?.dispose();
-      material.dispose();
-    }
+    for (const material of this.cache.values()) disposeMaterial(material);
     this.cache.clear();
   }
+}
+
+function disposeMaterial(material: THREE.Material): void {
+  const m = material as THREE.MeshPhysicalMaterial;
+  for (const tex of new Set([m.map, m.normalMap, m.roughnessMap, m.emissiveMap])) tex?.dispose();
+  material.dispose();
 }

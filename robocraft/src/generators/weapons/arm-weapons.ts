@@ -257,7 +257,7 @@ export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
       radiusBottom: radius * 1.12,
       radiusTop: radius * 1.12,
       sides: sides(sketch, 6),
-      caps: false,
+      // Fechado: com poucos lados (LOD2) o anel e o cano têm o mesmo perfil e não se cruzariam.
     });
   }
   if (level >= 3) {

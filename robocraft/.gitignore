@@ -3,3 +3,7 @@ dist/
 out/
 *.log
 .DS_Store
+
+# Texturas prontas: cada pessoa copia as suas (npm run texturas -- <pasta>). Não vão para o Git.
+public/texturas/*
+!public/texturas/LEIAME.md

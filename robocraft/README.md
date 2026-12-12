@@ -53,6 +53,8 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 
   ![Em cima o estilo desenho, embaixo o PBR, na miniatura em software](docs/pbr.png)
 - **Sem peça solta** (desde a versão 6): todo detalhe afunda na superfície em que encosta, e um teste confere que cada peça, em toda raridade e LOD, e cada robô montado, também nas proporções extremas, é um bloco só. As mãos ficaram 30% maiores, com dedos encaixados na palma.
+- **Mãos articuladas** (desde a versão 7): pulso com colar, palma com dorso blindado, barra dos nós dos dedos, quatro dedos de três gomos ligados por pinos de junta e polegar com bola na base. Cada família tem sua pose: punho fechado, luva meio aberta e garra aberta com pontas afiadas.
+- **Texturas externas opcionais**: o Studio procura em `public/texturas/` quatro conjuntos (plástico branco, metal gunmetal, metal pintado lascado e painéis) mais uma máscara de desgaste. A cor é tingida pela paleta do robô, os painéis entram na normal da placa e a máscara mistura o desgaste. Com os arquivos no lugar, aparece o botão **Texturas** e o GLB baixado leva os mapas compostos. Sem eles, tudo volta aos mapas assados. Os arquivos ficam fora do Git, para não redistribuir imagens licenciadas: rode `npm run texturas -- <pasta>` para copiá-los. A lista de nomes está em `public/texturas/LEIAME.md`.
 - **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`. Os mapas PBR vão dentro do arquivo em PNG, com `KHR_texture_transform` e verniz por `KHR_materials_clearcoat`. `exportRobotGlb(robo, { texturas: false })` grava só os fatores.
 - **Miniatura PNG isométrica** feita em software, sem navegador, no estilo desenho ou `style: 'pbr'` (lê os mesmos mapas).
 - **RoboCraft Studio**, o editor no navegador, com o mesmo desenho do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel **Personalização** com quatro abas:
@@ -72,10 +74,11 @@ Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochi
 
 ```bash
 npm install
-npm test          # 53 testes
+npm test          # 57 testes
 npm run typecheck
 npm run bake      # gera exemplos em out/ (GLB, receita JSON, PNG, LOD)
 npm run dev       # RoboCraft Studio em http://127.0.0.1:3020
+npm run texturas -- <pasta>   # copia texturas externas para public/texturas
 ```
 
 `npm run bake -- minha-seed` muda a seed dos exemplos.

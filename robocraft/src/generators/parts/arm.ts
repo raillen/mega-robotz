@@ -184,83 +184,134 @@ function scaleFrom(builder: MeshBuilder, start: number, pivot: readonly [number,
 }
 
 /**
- * Mão grande de brinquedo, como nas referências do Medarot R (Gokudo, R-Robby, Iron Kobushi, Hanumonkey).
+ * Mão de action figure, como na folha de mãos do Seedream (envato/referencias/maos-folha.png) e nas do Medarot R:
+ * miolo da palma em metal escuro, dorso blindado na cor principal com placa lateral de destaque, e dedos
+ * articulados de três gomos separados por pinos de junta. A pose vem do traço da família: punho fechado,
+ * mão meio fechada (luva) ou garra aberta com pontas afiadas.
  * A mão pende do pulso com a palma virada para o corpo (-X) e o dorso para fora (+X); os quatro dedos
- * ficam em fila de trás para a frente (Z) e o polegar fica na frente, por cima dos dedos.
- * Cada volume se sobrepõe ao vizinho: nada fica solto.
+ * ficam em fila de trás para a frente (Z) e o polegar fica na frente.
+ * Cada gomo entra no pino vizinho: nada fica solto.
  */
 function buildHand(sketch: PartSketch, trait: HandTrait, axisX: number, wristY: number, hz: number, bulk: number): void {
   const { regions } = sketch;
   const b = Math.max(0.92, Math.min(1.12, bulk));
   const width = 0.104 * b; // de trás para a frente: os quatro dedos
-  const thick = 0.066 * b; // da palma ao dorso
-  const skin = trait === 'luva' ? regions.acento : regions.placa;
+  const thick = 0.06 * b; // da palma ao dorso
   const lowDetail = sketch.lod === 2;
+  const pinSides = sides(sketch, 8);
 
-  // Pulso: junta esférica que entra no antebraço.
+  // Pulso: junta esférica que entra no antebraço, e um colar curto até a palma.
   pushEllipsoid(regions.junta, { center: [axisX, wristY - 0.006, hz], radii: [0.03, 0.026, 0.032] });
+  if (!lowDetail) pushCylinder(regions.junta, { center: [axisX, wristY - 0.026, hz], length: 0.022, radiusBottom: 0.024, radiusTop: 0.027, sides: sides(sketch, 10) });
 
-  // Palma: bloco arredondado, mais largo que o pulso.
-  const palmY = wristY - 0.05;
-  pushEllipsoid(skin, { center: [axisX + 0.004, palmY, hz], radii: [thick / 2, 0.036, width / 2], exponent: 0.5 });
+  // Palma: miolo de metal escuro, quase quadrado.
+  const palmY = wristY - 0.052;
+  const palmH = 0.034;
+  pushEllipsoid(regions.junta, { center: [axisX, palmY, hz], radii: [thick / 2, palmH, width / 2], exponent: 0.4 });
+  // Dorso blindado na cor principal, por cima do miolo.
+  pushEllipsoid(regions.placa, { center: [axisX + thick * 0.3, palmY + 0.004, hz - 0.002], radii: [thick * 0.26, palmH + 0.004, width * 0.52], exponent: 0.42 });
+  // Placa lateral de destaque no lado do mindinho (atrás), como a peça vermelha das referências.
+  if (!lowDetail) {
+    pushEllipsoid(regions.acento, { center: [axisX + 0.006, palmY + 0.006, hz - width * 0.5], radii: [thick * 0.46, palmH * 0.86, 0.012], exponent: 0.5 });
+    // Friso de destaque no dorso.
+    const y = palmY + 0.014;
+    const at = attachCenter(sketch, [axisX + 0.3, y, hz], [-1, 0, 0], 0.006, [axisX + thick / 2 + 0.004, y, hz], 0.6, ['placa']);
+    pushBox(regions.acento, at, [0.006, 0.01, width * 0.34]);
+  }
 
-  const fingerZ = (i: number): number => hz + (i - 1.5) * width * 0.245;
-  const fingerR = width * 0.13;
-  switch (trait) {
-    case 'punho': {
-      // Mão cerrada: cada dedo dobra para dentro (-X) em dois gomos; nó dos dedos coberto por uma placa.
-      for (let i = 0; i < 4; i += 1) {
-        const z = fingerZ(i);
-        pushEllipsoid(regions.placa, { center: [axisX + 0.008, palmY - 0.038, z], radii: [thick * 0.48, 0.028, fingerR], exponent: 0.62 });
-        if (!lowDetail) pushEllipsoid(regions.placa, { center: [axisX - 0.02, palmY - 0.03, z], radii: [0.022, 0.024, fingerR * 0.92], exponent: 0.7 });
-      }
-      // Placa do nó dos dedos (soqueira) na cor de destaque, por fora e por baixo do punho.
-      pushEllipsoid(regions.acento, { center: [axisX + thick * 0.36, palmY - 0.03, hz], radii: [0.018, 0.034, width * 0.53], exponent: 0.55 });
-      buildThumb(sketch, regions.placa, axisX, palmY, hz + width * 0.44, true);
-      break;
-    }
-    case 'luva': {
-      // Luva lisa (mitene): os dedos juntos num bloco que curva para dentro, com sulcos entre eles.
-      pushEllipsoid(skin, { center: [axisX + 0.002, palmY - 0.045, hz], radii: [thick * 0.5, 0.04, width * 0.5], exponent: 0.55 });
-      pushEllipsoid(skin, { center: [axisX - 0.016, palmY - 0.07, hz], radii: [thick * 0.36, 0.024, width * 0.47], exponent: 0.65 });
-      if (!lowDetail) {
-        for (let i = 1; i < 4; i += 1) {
-          const z = hz + (i - 2) * width * 0.245;
-          const at = attachCenter(sketch, [axisX + 0.2, palmY - 0.05, z], [-1, 0, 0], 0.006, [axisX + thick / 2, palmY - 0.05, z], 0.7, ['acento']);
-          pushBox(regions.junta, at, [0.006, 0.05, 0.005]);
+  // Barra dos nós dos dedos: o eixo onde os quatro dedos giram.
+  const knuckleY = palmY - palmH + 0.004;
+  const knuckleX = axisX - 0.004;
+  pushCylinder(regions.junta, { center: [knuckleX, knuckleY, hz], length: width * 0.94, radiusBottom: 0.011, radiusTop: 0.011, sides: pinSides, axis: 'z' });
+
+  // Curvatura de cada gomo (somada ao anterior). 0 aponta para baixo; positivo dobra para a palma (-X).
+  const pose = HAND_POSES[trait];
+  const lengths = [0.04, 0.031, 0.026];
+  const fingerScale = [0.8, 0.95, 1, 0.94]; // mindinho atrás, indicador na frente
+  const fw = width * 0.205;
+  const fx = thick * 0.42;
+  for (let i = 0; i < 4; i += 1) {
+    const z0 = hz + (i - 1.5) * width * 0.25;
+    const fan = (i - 1.5) * pose.fan;
+    let point: [number, number, number] = [knuckleX, knuckleY, z0];
+    let angle = 0;
+    for (let s = 0; s < 3; s += 1) {
+      angle += pose.curl[s] ?? 0;
+      const len = (lengths[s] ?? 0.02) * (fingerScale[i] ?? 1);
+      const next: [number, number, number] = [point[0] - Math.sin(angle) * len, point[1] - Math.cos(angle) * len, point[2] + fan * len];
+      const last = s === 2;
+      const region = pose.segment(s, regions);
+      const taper = last && pose.pointed ? 0.15 : 0.86;
+      if (lowDetail) {
+        // LOD2: o gomo do meio e a ponta viram uma peça só (cabe na faixa PS1).
+        if (s === 1) {
+          angle += pose.curl[2] ?? 0;
+          const len2 = (lengths[2] ?? 0.02) * (fingerScale[i] ?? 1);
+          const tip: [number, number, number] = [next[0] - Math.sin(angle) * len2, next[1] - Math.cos(angle) * len2, next[2] + fan * len2];
+          const t = pose.pointed ? 0.15 : 0.86;
+          pushBeam(pose.segment(2, regions), point, tip, [fx, fw], [fx * t, fw * t]);
+          break;
         }
+        pushBeam(region, point, next, [fx, fw], [fx * taper, fw * taper]);
+      } else {
+        const gap = 0.003;
+        const d = [next[0] - point[0], next[1] - point[1], next[2] - point[2]].map((v) => (v / len) * gap);
+        const from: [number, number, number] = [point[0] + (d[0] ?? 0), point[1] + (d[1] ?? 0), point[2] + (d[2] ?? 0)];
+        pushBeam(region, from, next, [fx, fw * 0.96], [fx * taper, fw * 0.9 * taper]);
+        if (!last) pushCylinder(regions.junta, { center: next, length: fw * 1.06, radiusBottom: fx * 0.38, radiusTop: fx * 0.38, sides: pinSides, axis: 'z' });
       }
-      // Punho da luva: aba larga que cobre a junta do pulso.
-      pushFrustum(skin, { center: [axisX, wristY - 0.004, hz], length: 0.03, bottom: [thick * 1.02, width * 0.98], top: [thick * 1.12, width * 1.06] });
-      buildThumb(sketch, skin, axisX, palmY, hz + width * 0.46, false);
-      break;
-    }
-    case 'garra': {
-      // Três garras curvas na cor de destaque, saindo da ponta da mão e dobrando para dentro.
-      pushEllipsoid(regions.placa, { center: [axisX + 0.002, palmY - 0.03, hz], radii: [thick * 0.46, 0.03, width * 0.46], exponent: 0.6 });
-      for (const k of [-1, 0, 1]) {
-        const z = hz + k * width * 0.32;
-        const root: [number, number, number] = [axisX + 0.006, palmY - 0.04, z];
-        const mid: [number, number, number] = [axisX + 0.012, palmY - 0.095, z + k * 0.006];
-        const tip: [number, number, number] = [axisX - 0.016, palmY - 0.125, z + k * 0.01];
-        pushBeam(regions.acento, root, mid, [0.03, 0.024], [0.022, 0.018]);
-        pushBeam(regions.acento, mid, tip, [0.022, 0.018], [0, 0]);
-      }
-      // Garra do polegar na frente.
-      const tRoot: [number, number, number] = [axisX - 0.012, palmY, hz + width * 0.42];
-      const tMid: [number, number, number] = [axisX - 0.012, palmY - 0.045, hz + width * 0.56];
-      pushEllipsoid(regions.placa, { center: tRoot, radii: [0.02, 0.026, 0.02], exponent: 0.7 });
-      pushBeam(regions.acento, tRoot, tMid, [0.022, 0.02], [0.016, 0.014]);
-      pushBeam(regions.acento, tMid, [axisX - 0.03, palmY - 0.07, hz + width * 0.46], [0.016, 0.014], [0, 0]);
-      break;
+      point = next;
     }
   }
+
+  // Polegar na frente: junta esférica na palma e dois gomos.
+  const base: [number, number, number] = [axisX - thick * 0.2, palmY + 0.012, hz + width * 0.5 + 0.004];
+  pushEllipsoid(regions.junta, { center: base, radii: [0.018, 0.018, 0.018] });
+  const tk = 1.25; // o polegar acompanha os dedos mais longos
+  const t1: [number, number, number] = [base[0] + pose.thumb[0][0] * tk, base[1] + pose.thumb[0][1] * tk, base[2] + pose.thumb[0][2] * tk];
+  const t2: [number, number, number] = [t1[0] + pose.thumb[1][0] * tk, t1[1] + pose.thumb[1][1] * tk, t1[2] + pose.thumb[1][2] * tk];
+  pushBeam(pose.segment(0, regions), base, t1, [0.026, 0.024], [0.022, 0.021]);
+  if (!lowDetail) pushEllipsoid(regions.junta, { center: t1, radii: [0.0105, 0.0105, 0.0105] });
+  pushBeam(pose.segment(2, regions), t1, t2, [0.021, 0.02], pose.pointed ? [0.004, 0.004] : [0.018, 0.017]);
 }
 
-/** Polegar na frente da mão, em dois gomos. Fechado (punho) ele dobra por cima dos dedos. */
-function buildThumb(sketch: PartSketch, region: MeshBuilder, axisX: number, palmY: number, z: number, closed: boolean): void {
-  pushEllipsoid(region, { center: [axisX - 0.008, palmY + 0.004, z], radii: [0.022, 0.03, 0.02], exponent: 0.7 });
-  if (sketch.lod === 2) return;
-  const tip: [number, number, number] = closed ? [axisX - 0.016, palmY - 0.032, z + 0.004] : [axisX - 0.02, palmY - 0.036, z + 0.012];
-  pushEllipsoid(region, { center: tip, radii: [0.018, 0.024, 0.017], exponent: 0.75 });
+interface HandPose {
+  /** Dobra de cada gomo, somada ao anterior (radianos). */
+  readonly curl: readonly [number, number, number];
+  /** Quanto os dedos se abrem em leque (Z por metro de dedo). */
+  readonly fan: number;
+  /** Os dois gomos do polegar, como deslocamentos a partir da base. */
+  readonly thumb: readonly [readonly [number, number, number], readonly [number, number, number]];
+  /** Ponta afiada (garra). */
+  readonly pointed: boolean;
+  /** Cor de cada gomo: 0 junto da palma, 2 na ponta. */
+  readonly segment: (s: number, regions: PartSketch['regions']) => MeshBuilder;
 }
+
+const HAND_POSES: Record<HandTrait, HandPose> = {
+  // Punho cerrado: o primeiro gomo vai para a palma, os outros sobem e voltam para dentro.
+  // O primeiro gomo fica na cor de destaque (a face do soco), como na folha de mãos.
+  punho: {
+    curl: [1.4, 1.5, 1.1],
+    fan: 0,
+    thumb: [[-0.018, -0.022, 0.006], [-0.012, -0.012, -0.03]],
+    pointed: false,
+    segment: (s, r) => (s === 0 ? r.acento : r.placa),
+  },
+  // Mão meio fechada, relaxada: pontas na cor de destaque.
+  luva: {
+    curl: [0.3, 0.6, 0.55],
+    fan: 0.06,
+    thumb: [[-0.016, -0.026, 0.012], [-0.012, -0.024, 0.002]],
+    pointed: false,
+    segment: (s, r) => (s === 2 ? r.acento : r.placa),
+  },
+  // Garra aberta: dedos em leque, pouco dobrados, com a ponta afiada na cor de destaque.
+  garra: {
+    curl: [0.15, 0.35, 0.45],
+    fan: 0.14,
+    thumb: [[-0.01, -0.028, 0.016], [-0.016, -0.026, 0.004]],
+    pointed: true,
+    segment: (s, r) => (s === 2 ? r.acento : r.placa),
+  },
+};

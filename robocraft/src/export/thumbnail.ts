@@ -8,6 +8,7 @@
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { normalize } from '../core/geometry/mesh.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
+import { composeTexturedMaps, type TextureLibrary } from '../core/materials/texture-sets.ts';
 import type { Finish } from '../model/appearance.ts';
 import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type Vec3 } from '../model/contract.ts';
 import { MOTIFS } from '../model/motifs.ts';
@@ -24,6 +25,8 @@ export interface ThumbnailOptions {
   readonly groundShadow?: boolean;
   /** 'desenho' (padrão): cor chapada com contorno. 'pbr': mapas assados, reflexo de estúdio e tom ACES. */
   readonly style?: 'desenho' | 'pbr';
+  /** Só no PBR: texturas prontas no lugar das receitas, onde houver conjunto para a região. */
+  readonly bibliotecaTexturas?: TextureLibrary;
 }
 
 const MAP_CACHE = new Map<string, MaterialMaps>();
@@ -46,8 +49,23 @@ function shrink(data: Uint8ClampedArray, size: number, to: number): Uint8Clamped
   return out;
 }
 
-function mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialMaps {
+type ThumbMaps = MaterialMaps & { readonly tileMeters: number };
+const TEXTURED_CACHE = new WeakMap<TextureLibrary, Map<string, ThumbMaps | null>>();
+
+function mapsFor(region: MaterialRegion, hex: string, finish: Finish, library?: TextureLibrary): ThumbMaps {
   const key = `${region}|${hex}|${finish}`;
+  if (library) {
+    let cache = TEXTURED_CACHE.get(library);
+    if (!cache) TEXTURED_CACHE.set(library, (cache = new Map()));
+    let hit = cache.get(key);
+    if (hit === undefined) {
+      const full = composeTexturedMaps(library, region, finish, hex, PBR_MAP_SIZE);
+      const to = PBR_THUMB_MAP_SIZE * 2; // a textura pronta tem desenho maior que o ruído das receitas
+      hit = full ? { size: to, baseColor: shrink(full.baseColor, full.size, to), normal: shrink(full.normal, full.size, to), metallicRoughness: shrink(full.metallicRoughness, full.size, to), tileMeters: full.tileMeters } : null;
+      cache.set(key, hit);
+    }
+    if (hit) return hit;
+  }
   let maps = MAP_CACHE.get(key);
   if (!maps) {
     const full = bakeRegionMaps(region, finish, hex, 1, PBR_MAP_SIZE);
@@ -55,7 +73,7 @@ function mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialM
     maps = { size: to, baseColor: shrink(full.baseColor, full.size, to), normal: shrink(full.normal, full.size, to), metallicRoughness: shrink(full.metallicRoughness, full.size, to) };
     MAP_CACHE.set(key, maps);
   }
-  return maps;
+  return { ...maps, tileMeters: MATERIAL_TILE_METERS };
 }
 
 const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
@@ -142,7 +160,7 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
   const fill = normalize([-0.6, 0.2, -0.3]);
   for (const { mesh, offset, region, color: hex, scale: meshScale } of meshes) {
     const base = hexToRgb(hex);
-    const maps = pbr ? mapsFor(region, hex, finish) : null;
+    const maps = pbr ? mapsFor(region, hex, finish, options.bibliotecaTexturas) : null;
     const coat = clearcoatFor(finish, region);
     // A junta (Tinpet) é metal cinza: brilho mais duro que a carcaça.
     const g = region === 'junta' ? { spec: Math.max(gloss.spec, 0.55), power: 34 } : gloss;
@@ -184,7 +202,8 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
       };
       // PBR aproximado: textura pela UV (projeção de caixa em metros), normal do mapa no eixo da caixa,
       // difuso de Lambert, brilho de Blinn-Phong pela rugosidade, Fresnel de Schlick e reflexo do estúdio.
-      const uv = (i: number): readonly [number, number] => [(mesh.uvs[i * 2] ?? 0) / MATERIAL_TILE_METERS, (mesh.uvs[i * 2 + 1] ?? 0) / MATERIAL_TILE_METERS];
+      const tile = maps?.tileMeters ?? MATERIAL_TILE_METERS;
+      const uv = (i: number): readonly [number, number] => [(mesh.uvs[i * 2] ?? 0) / tile, (mesh.uvs[i * 2 + 1] ?? 0) / tile];
       const ua = uv(ia);
       const ub = uv(ib);
       const uc = uv(ic);

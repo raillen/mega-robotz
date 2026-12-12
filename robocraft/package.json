@@ -13,7 +13,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "bake": "tsx src/cli/bake.ts"
+    "bake": "tsx src/cli/bake.ts",
+    "texturas": "tsx src/cli/texturas.ts"
   },
   "dependencies": {
     "three": "0.187.0"

@@ -7,6 +7,7 @@
 
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS } from '../core/materials/recipes.ts';
+import { composeTexturedMaps, type TextureLibrary } from '../core/materials/texture-sets.ts';
 import { finishPbr, type Finish } from '../model/appearance.ts';
 import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Palette, type Vec3 } from '../model/contract.ts';
 import type { GeneratedPart } from '../model/contract.ts';
@@ -39,6 +40,8 @@ export const GLB_MAP_SIZE = 128;
 export interface GlbOptions {
   /** Grava os mapas PBR assados dentro do arquivo. Padrão: sim. Sem eles, só os fatores de cor, metal e rugosidade. */
   readonly texturas?: boolean;
+  /** Texturas prontas (public/texturas/) no lugar das receitas, onde houver conjunto para a região. */
+  readonly bibliotecaTexturas?: TextureLibrary;
 }
 
 interface GltfNode {
@@ -62,6 +65,7 @@ interface Writer {
   readonly materialIndex: Map<string, number>;
   readonly finish: Finish;
   readonly textures: boolean;
+  readonly library: TextureLibrary | undefined;
   readonly images: { bufferView: number; mimeType: 'image/png' }[];
   readonly textureList: { sampler: 0; source: number }[];
   readonly extensions: Set<string>;
@@ -90,8 +94,10 @@ function materialFor(writer: Writer, region: MaterialRegion, hex: string): numbe
   const [r, g, b] = hexToLinear(hex);
   const pbr = finishPbr(writer.finish, region);
   if (writer.textures) {
-    const maps = bakeRegionMaps(region, writer.finish, hex, 1, GLB_MAP_SIZE);
-    const transform = { KHR_texture_transform: { scale: [1 / MATERIAL_TILE_METERS, 1 / MATERIAL_TILE_METERS] } };
+    const textured = writer.library ? composeTexturedMaps(writer.library, region, writer.finish, hex, GLB_MAP_SIZE * 2) : undefined;
+    const maps = textured ?? bakeRegionMaps(region, writer.finish, hex, 1, GLB_MAP_SIZE);
+    const tile = textured?.tileMeters ?? MATERIAL_TILE_METERS;
+    const transform = { KHR_texture_transform: { scale: [1 / tile, 1 / tile] } };
     writer.extensions.add('KHR_texture_transform');
     const texture = (rgba: Uint8ClampedArray): { index: number; extensions: typeof transform } => {
       const view = addView(writer, encodePngRgba(maps.size, maps.size, rgba));
@@ -257,6 +263,7 @@ function createWriter(finish: Finish, options: GlbOptions): Writer {
     materialIndex: new Map(),
     finish,
     textures: options.texturas ?? true,
+    library: options.bibliotecaTexturas,
     images: [],
     textureList: [],
     extensions: new Set(),

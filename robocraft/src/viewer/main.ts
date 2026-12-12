@@ -10,6 +10,8 @@ import { createStudio } from '../studio/studio.ts';
 import { icon } from './icons.ts';
 import { createPanel } from './panel.ts';
 import { createViewport, type Theme, type ViewName } from './viewport.ts';
+import { loadTextureLibrary } from './texture-library.ts';
+import type { TextureLibrary } from '../core/materials/texture-sets.ts';
 
 const VERSION = '0.2.0';
 
@@ -101,7 +103,8 @@ function applyTheme(): void {
 }
 
 // ---------- Barra da câmera ----------
-type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'desenho' | 'contorno' | 'pontos' | 'envelopes';
+let texturesLoaded = false;
+type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'desenho' | 'texturas' | 'contorno' | 'pontos' | 'envelopes';
 const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: string; toggle?: boolean; sepAfter?: boolean }[] = [
   { id: 'zoom-mais', icon: 'zoomIn', label: 'Aproximar' },
   { id: 'zoom-menos', icon: 'zoomOut', label: 'Afastar' },
@@ -111,6 +114,7 @@ const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: str
   { id: 'iso', icon: 'iso', label: 'Vista isométrica (3)', sepAfter: true },
   { id: 'girar', icon: 'rotate', label: 'Girar o robô (T)', toggle: true },
   { id: 'desenho', icon: 'shader', label: 'Estilo desenho (sem PBR)', toggle: true },
+  { id: 'texturas', icon: 'texture', label: 'Texturas prontas (public/texturas)', toggle: true },
   { id: 'contorno', icon: 'outline', label: 'Contorno nas quinas', toggle: true },
   { id: 'pontos', icon: 'points', label: 'Pontos de tiro e de impacto', toggle: true },
   { id: 'envelopes', icon: 'box', label: 'Caixas dos encaixes', toggle: true },
@@ -121,6 +125,7 @@ function toolState(id: ToolId): boolean {
   const o = viewport.options();
   if (id === 'girar') return viewport.turntable();
   if (id === 'desenho') return o.estilo === 'desenho';
+  if (id === 'texturas') return o.texturas && texturesLoaded;
   if (id === 'contorno') return o.contorno;
   if (id === 'pontos') return o.pontos;
   if (id === 'envelopes') return o.envelopes;
@@ -143,6 +148,8 @@ function renderToolbar(): void {
   const bar = el('barra-camera');
   const nodes: Node[] = [];
   for (const tool of TOOLS) {
+    // O botão das texturas só aparece quando há texturas em public/texturas/.
+    if (tool.id === 'texturas' && !texturesLoaded) continue;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'icon-btn';
@@ -233,7 +240,7 @@ for (const item of menu.querySelectorAll<HTMLButtonElement>('button')) {
     setMenu(false);
     const action = item.dataset['acao'];
     if (action === 'glb') {
-      download(`${slug()}.glb`, exportRobotGlb(currentRobot()) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
+      download(`${slug()}.glb`, exportRobotGlb(currentRobot(), textureLibrary ? { bibliotecaTexturas: textureLibrary } : {}) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
       toast('Modelo 3D baixado.');
     } else if (action === 'png') {
       rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512 }), 512).toBlob((blob) => {
@@ -319,3 +326,15 @@ function refresh(): void {
 studio.subscribe(refresh);
 applyTheme();
 refresh();
+
+// ---------- Texturas prontas ----------
+// Se houver texturas em public/texturas/, o PBR passa a usá-las (e o GLB exportado também).
+let textureLibrary: TextureLibrary | undefined;
+void loadTextureLibrary().then((library) => {
+  if (!library) return;
+  textureLibrary = library;
+  texturesLoaded = true;
+  viewport?.setTextureLibrary(library);
+  renderToolbar();
+  toast(`Texturas prontas carregadas: ${Object.keys(library.sets).length} conjuntos`);
+});
