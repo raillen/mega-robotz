@@ -32,6 +32,7 @@
         <div id="menu-shader" class="menu menu-down float-card" role="menu" hidden></div>
       </div>
       <div class="float-card pill-group">
+        <button type="button" id="btn-som" class="icon-btn" data-action="toggle-audio" aria-label="Silenciar efeitos sonoros (M)" title="Silenciar efeitos sonoros (M)"></button>
         <button type="button" id="btn-tema" class="icon-btn"></button>
       </div>
     </div>
@@ -41,6 +42,10 @@
     </div>
 
     <div class="hud hud-br">
+      <div class="menu-wrap">
+        <button type="button" id="btn-acao" class="float-card dock-btn" aria-haspopup="menu" aria-expanded="false" title="Testar animações de ação (Espaço)"></button>
+        <div id="menu-acao" class="menu float-card" role="menu" hidden></div>
+      </div>
       <button type="button" id="btn-aleatorio" class="float-card dock-btn" title="Robô aleatório (R)"></button>
       <div class="menu-wrap">
         <button type="button" id="btn-arquivo" class="float-card dock-btn primary" aria-haspopup="menu" aria-expanded="false"></button>
@@ -62,8 +67,11 @@
       <p>Tudo o que você muda aqui (peças, cores, acabamento, proporções) fica na receita. Baixe a receita para abrir o mesmo robô depois, ou o modelo .glb para usar em outro programa.</p>
       <h3>Atalhos</h3>
       <dl class="shortcuts">
+        <dt><kbd>Espaço</kbd></dt><dd>Alternar animação de teste</dd>
+        <dt><kbd>B</kbd></dt><dd>Mostrar / ocultar esqueleto (Rig)</dd>
         <dt><kbd>R</kbd></dt><dd>Robô aleatório</dd>
         <dt><kbd>S</kbd></dt><dd>Alternar shader</dd>
+        <dt><kbd>M</kbd></dt><dd>Ativar / silenciar efeitos sonoros</dd>
         <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd>
         <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Refazer</dd>
         <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Vista de frente, de lado e isométrica</dd>

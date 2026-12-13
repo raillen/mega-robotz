@@ -77,12 +77,40 @@ import {
   type WingType,
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
+import {
+  PBR_LIMITS,
+  PBR_MAP_CHANNELS,
+  PBR_MAP_CHANNEL_META,
+  PBR_MATERIAL_PRESETS,
+  PBR_REGION_SCOPES,
+  PBR_REGION_SCOPE_LABELS,
+  PBR_TEXTURE_PRESETS,
+  PBR_TEXTURE_PRESET_LABELS,
+  PBR_WEATHERING_PRESETS,
+  defaultPbrFor,
+  hasAnyCustomPbr,
+  resolveEffectivePbr,
+  slotHasCustomPbr,
+  type PbrLayerOverride,
+  type PbrRegionScope,
+  type PbrTexturePresetId,
+} from '../model/pbr-material.ts';
 import { WEAPON_SPECS } from '../model/weapons.ts';
 import type { DispatchOptions, Studio, StudioCommand } from '../studio/studio.ts';
+import type { SoundEngine } from './audio.ts';
 import { icon } from './icons.ts';
+import { bakePbrChannelPreviewUrl, loadUploadedPbrImage, type RenderStyle } from './pbr.ts';
+import {
+  ANIMATION_OPTIONS,
+  buildAvailableAnimations,
+  resolveRobotAnimationProfile,
+  type AnimationId,
+  type AnimationOption,
+} from './rig.ts';
 import { familyThumb, partThumb, presetThumb } from './thumbs.ts';
+import type { RigStats } from './viewport.ts';
 
-export type TabId = 'modelos' | 'pecas' | 'subpecas' | 'corpo' | 'cores';
+export type TabId = 'modelos' | 'pecas' | 'subpecas' | 'corpo' | 'cores' | 'animacao';
 type ModelFilterId = 'todos' | 'animais' | 'multipiernas' | 'combate' | 'classicos';
 
 const MODEL_FILTERS: readonly { id: ModelFilterId; label: string }[] = [
@@ -113,6 +141,7 @@ const TABS: readonly { id: TabId; label: string; icon: Parameters<typeof icon>[0
   { id: 'subpecas', label: 'Subpeças', icon: 'sparkle' },
   { id: 'corpo', label: 'Corpo', icon: 'body' },
   { id: 'cores', label: 'Cores', icon: 'palette' },
+  { id: 'animacao', label: 'Animação', icon: 'play' },
 ];
 
 /** Estritamente os 6 slots substituíveis (pernas em par). Cauda/asas/mochila são subpeças do tronco, NÃO um 7º slot! */
@@ -248,16 +277,49 @@ function weaponLabel(model: PartModel): string {
   return `${WEAPON_SPECS[model.categoria].label}${variant}`;
 }
 
+export interface AnimationControls {
+  readonly getAnimation: () => AnimationId;
+  readonly setAnimation: (id: AnimationId) => void;
+  readonly getAvailableAnimations: () => readonly AnimationOption[];
+  readonly getSpeed: () => number;
+  readonly setSpeed: (speed: number) => void;
+  readonly getWind: () => number;
+  readonly setWind: (wind: number) => void;
+  readonly getShowSkeleton: () => boolean;
+  readonly setShowSkeleton: (on: boolean) => void;
+  readonly rigStats: () => RigStats | null;
+  readonly getShader?: () => RenderStyle;
+  readonly setShader?: (style: RenderStyle) => void;
+  readonly sound?: SoundEngine;
+}
+
 export interface Panel {
   readonly render: () => void;
   readonly setTab: (tab: TabId) => void;
 }
 
-export function createPanel(host: HTMLElement, studio: Studio, toast: (message: string) => void): Panel {
+export function createPanel(
+  host: HTMLElement,
+  studio: Studio,
+  toast: (message: string) => void,
+  animControls?: AnimationControls,
+): Panel {
   let tab: TabId = 'modelos';
   let modelFilter: ModelFilterId = 'todos';
-  const open = new Set<string>(['tronco', 'sub-cabeca', 'sub-cauda', 'plano-corporal', 'tronco-ombros', 'cores-regioes']);
+  const open = new Set<string>([
+    'tronco',
+    'sub-cabeca',
+    'sub-cauda',
+    'plano-corporal',
+    'tronco-ombros',
+    'cores-regioes',
+    'pbr-material',
+    'pbr-imagens',
+    'anim-acoes',
+    'anim-rig',
+  ]);
   let paintTarget: LootSlotId | 'robo' = 'robo';
+  let pbrRegion: PbrRegionScope = 'todas';
   let quiet = false;
 
   const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Seções da personalização' });
@@ -291,9 +353,29 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
     body,
   );
 
+  const sound = animControls?.sound;
+
   function run(command: StudioCommand, options?: DispatchOptions): void {
     const result = studio.dispatch(command, options);
-    if (!result.ok && result.message) toast(result.message);
+    if (!result.ok && result.message) {
+      toast(result.message);
+      return;
+    }
+    if (options?.mergeKey) {
+      sound?.playSliderTick();
+    } else if (command.type === 'personalizacao.preset' || command.type === 'pbr.preset') {
+      sound?.playPresetPick();
+    } else if (
+      command.type === 'peca.trocar' ||
+      command.type === 'robo.familia' ||
+      command.type === 'personalizacao.definir'
+    ) {
+      sound?.playPartSwap();
+    } else if (command.type === 'robo.proximaSeed') {
+      sound?.playRandomize();
+    } else {
+      sound?.playUiClick();
+    }
   }
 
   function patchCustom(patch: RobotCustomizationInput, mergeKey?: string): void {
@@ -905,7 +987,7 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
     ];
   }
 
-  // ---------- 5. Cores (Robô inteiro + estritamente os 6 slots substituíveis) ----------
+  // ---------- 5. Cores + Materiais PBR avançados + Imagens PBR ----------
   function renderCores(): HTMLElement[] {
     const robot = studio.robot();
     const appearance = robot.appearance;
@@ -914,22 +996,35 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
     const shown: Palette = placed?.palette ?? robot.framePalette;
     const overrides = paintTarget === 'robo' ? appearance.cores : (appearance.coresPorEncaixe[paintTarget] ?? {});
     const slotArg = paintTarget === 'robo' ? {} : { slot: paintTarget };
+    const targetLabel = paintTarget === 'robo' ? 'Robô inteiro' : SLOT_LABELS[paintTarget];
 
-    const targets = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': 'Onde pintar' });
-    for (const target of ['robo', ...LOOT_SLOT_IDS] as const) {
-      const selected = target === paintTarget;
-      const custom = target !== 'robo' && appearance.coresPorEncaixe[target] !== undefined;
-      const chip = h(
-        'button',
-        { type: 'button', role: 'radio', 'aria-checked': String(selected), class: `chip${selected ? ' on' : ''}${custom ? ' custom' : ''}` },
-        target === 'robo' ? 'Robô inteiro' : SLOT_LABELS[target],
-      );
-      chip.addEventListener('click', () => {
-        paintTarget = target;
-        render();
-      });
-      targets.append(chip);
-    }
+    const buildTargetChips = (ariaLabel: string): HTMLElement => {
+      const wrap = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': ariaLabel });
+      for (const target of ['robo', ...LOOT_SLOT_IDS] as const) {
+        const selected = target === paintTarget;
+        const custom =
+          target !== 'robo' &&
+          (appearance.coresPorEncaixe[target] !== undefined || slotHasCustomPbr(appearance.pbr, target));
+        const chip = h(
+          'button',
+          {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': String(selected),
+            class: `chip${selected ? ' on' : ''}${custom ? ' custom' : ''}`,
+          },
+          target === 'robo' ? 'Robô inteiro' : SLOT_LABELS[target],
+        );
+        chip.addEventListener('click', () => {
+          paintTarget = target;
+          render();
+        });
+        wrap.append(chip);
+      }
+      return wrap;
+    };
+
+    const targets = buildTargetChips('Onde pintar');
 
     const regions = MATERIAL_REGIONS.map((region) => {
       const input = h('input', { type: 'color', value: shown[region].toLowerCase(), 'aria-label': `Cor de ${REGION_LABELS[region].nome}` });
@@ -954,6 +1049,277 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
       );
     });
 
+    // ----- Material PBR (Rugosidade, Metalidade, Brilho, Relevo, Escala UV + Presets) -----
+    const previewRegion: MaterialRegion = pbrRegion === 'todas' ? 'placa' : pbrRegion;
+    const effectivePbr = resolveEffectivePbr(
+      appearance.pbr,
+      appearance.acabamento,
+      previewRegion,
+      paintTarget === 'robo' ? undefined : paintTarget,
+    );
+    const directLayer: PbrLayerOverride | undefined =
+      paintTarget === 'robo' ? appearance.pbr.robo[pbrRegion] : appearance.pbr.porEncaixe[paintTarget]?.[pbrRegion];
+    const basePbr = defaultPbrFor(appearance.acabamento, previewRegion);
+
+    const pbrSlider = (
+      field: 'rugosidade' | 'metalicidade' | 'brilho' | 'forcaNormal' | 'escalaTextura' | 'desgaste' | 'ferrugem' | 'amassado',
+      label: string,
+      value: number,
+      range: readonly [number, number],
+      step: number,
+      defaultVal: number,
+      format: (v: number) => string,
+    ): HTMLElement => {
+      const output = h('output', { class: 'mono' }, format(value));
+      const slider = h('input', {
+        type: 'range',
+        min: String(range[0]),
+        max: String(range[1]),
+        step: String(step),
+        value: String(value),
+        'aria-label': `${label} PBR (${targetLabel})`,
+        'data-pbr-slider': field,
+      });
+      slider.addEventListener('input', () => {
+        const next = Number(slider.value);
+        quiet = true;
+        output.textContent = format(next);
+        run(
+          { type: 'pbr.definir', ...slotArg, regiao: pbrRegion, patch: { [field]: next } },
+          { mergeKey: `pbr:${paintTarget}:${pbrRegion}:${field}` },
+        );
+        quiet = false;
+      });
+      slider.addEventListener('change', render);
+      const hasOverride = directLayer?.[field] !== undefined;
+      const reset = iconButton('reset', `Voltar ${label} ao padrão`, () => {
+        run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: field });
+      });
+      if (!hasOverride && Math.abs(value - defaultVal) < 1e-4) reset.disabled = true;
+      return h('div', { class: 'slider-row' }, h('span', { class: 'label' }, label), slider, output, reset);
+    };
+
+    const pbrRegionPicker = chipPicker(
+      'Região do material PBR',
+      PBR_REGION_SCOPES.map((r) => ({ value: r, label: PBR_REGION_SCOPE_LABELS[r] })),
+      pbrRegion,
+      (next) => {
+        pbrRegion = next;
+        render();
+      },
+    );
+
+    const pbrPresetGrid = h('div', { class: 'pbr-preset-grid', role: 'group', 'aria-label': 'Presets rápidos de material PBR' });
+    for (const preset of PBR_MATERIAL_PRESETS) {
+      const isMatch =
+        effectivePbr.customRugosidade &&
+        effectivePbr.customMetalicidade &&
+        Math.abs(effectivePbr.rugosidade - (preset.patch.rugosidade ?? -1)) < 0.02 &&
+        Math.abs(effectivePbr.metalicidade - (preset.patch.metalicidade ?? -1)) < 0.02 &&
+        Math.abs(effectivePbr.brilho - (preset.patch.brilho ?? -1)) < 0.02;
+      const swatch = h('span', { class: 'pbr-preset-swatch', 'aria-hidden': 'true' });
+      swatch.style.background = preset.preview.bg;
+      const card = h(
+        'button',
+        {
+          type: 'button',
+          class: `pbr-preset-card${isMatch ? ' on' : ''}`,
+          'data-pbr-preset': preset.id,
+          title: preset.dica,
+        },
+        swatch,
+        h('span', { class: 'pbr-preset-text' }, h('strong', {}, preset.nome), h('small', {}, preset.dica)),
+      );
+      card.addEventListener('click', () => {
+        run({ type: 'pbr.preset', ...slotArg, regiao: pbrRegion, presetId: preset.id });
+        toast(`PBR "${preset.nome}" aplicado em ${targetLabel}.`);
+      });
+      pbrPresetGrid.append(card);
+    }
+
+    const activeShader = animControls?.getShader?.() ?? 'pbr';
+    const shaderNotice: HTMLElement[] = [];
+    if (activeShader !== 'pbr' && animControls?.setShader) {
+      const switchBtn = h('button', { type: 'button', class: 'btn' }, 'Ativar PBR Estúdio');
+      switchBtn.addEventListener('click', () => {
+        animControls.setShader?.('pbr');
+        render();
+        toast('Shader alterado para PBR Estúdio.');
+      });
+      shaderNotice.push(
+        h(
+          'div',
+          { class: 'pbr-banner' },
+          h('span', {}, 'Você está em outro shader. Ative o PBR Estúdio para ver reflexos, rugosidade e mapas completos.'),
+          switchBtn,
+        ),
+      );
+    }
+
+    const clearTargetPbr = h('button', { type: 'button', class: 'btn ghost' }, paintTarget === 'robo' ? 'Restaurar robô' : `Restaurar ${SLOT_LABELS[paintTarget]}`);
+    clearTargetPbr.disabled = !directLayer && !(paintTarget !== 'robo' && slotHasCustomPbr(appearance.pbr, paintTarget));
+    clearTargetPbr.addEventListener('click', () => {
+      run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion });
+      toast(`Material PBR de ${targetLabel} restaurado.`);
+    });
+
+    const clearAllPbr = h('button', { type: 'button', class: 'btn ghost' }, 'Resetar todo PBR');
+    clearAllPbr.disabled = !hasAnyCustomPbr(appearance.pbr);
+    clearAllPbr.addEventListener('click', () => {
+      run({ type: 'pbr.limpar' });
+      toast('Todos os materiais PBR restaurados ao padrão.');
+    });
+
+    const activeWeatherPreset =
+      PBR_WEATHERING_PRESETS.find(
+        (wp) =>
+          Math.abs(effectivePbr.desgaste - wp.desgaste) < 0.04 &&
+          Math.abs(effectivePbr.ferrugem - wp.ferrugem) < 0.04 &&
+          Math.abs(effectivePbr.amassado - wp.amassado) < 0.04,
+      )?.id ?? '';
+
+    const weatheringChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Efeitos rápidos de desgaste na superfície' });
+    for (const wp of PBR_WEATHERING_PRESETS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: `chip${activeWeatherPreset === wp.id ? ' on' : ''}`,
+          'data-weather-preset': wp.id,
+        },
+        wp.label,
+      );
+      btn.addEventListener('click', () => {
+        run({
+          type: 'pbr.definir',
+          ...slotArg,
+          regiao: pbrRegion,
+          patch: { desgaste: wp.desgaste, ferrugem: wp.ferrugem, amassado: wp.amassado },
+        });
+        toast(`Efeito "${wp.label}" aplicado em ${targetLabel}.`);
+      });
+      weatheringChips.append(btn);
+    }
+
+    const pbrControlsContent = (): HTMLElement[] => [
+      ...shaderNotice,
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Alvo do material'), buildTargetChips('Alvo do material PBR')),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Região da superfície'), pbrRegionPicker),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Presets PBR rápidos'), pbrPresetGrid),
+      pbrSlider('rugosidade', 'Rugosidade', effectivePbr.rugosidade, PBR_LIMITS.rugosidade, 0.01, basePbr.rugosidade, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('metalicidade', 'Metalidade', effectivePbr.metalicidade, PBR_LIMITS.metalicidade, 0.01, basePbr.metalicidade, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('brilho', 'Brilho', effectivePbr.brilho, PBR_LIMITS.brilho, 0.01, basePbr.brilho, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('forcaNormal', 'Relevo', effectivePbr.forcaNormal, PBR_LIMITS.forcaNormal, 0.05, basePbr.forcaNormal, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('escalaTextura', 'Escala UV', effectivePbr.escalaTextura, PBR_LIMITS.escalaTextura, 0.05, basePbr.escalaTextura, (v) => `${v.toFixed(2)}×`),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Desgaste & efeitos na textura'), weatheringChips),
+      pbrSlider('desgaste', 'Desgaste', effectivePbr.desgaste, PBR_LIMITS.desgaste, 0.01, basePbr.desgaste, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('ferrugem', 'Ferrugem', effectivePbr.ferrugem, PBR_LIMITS.ferrugem, 0.01, basePbr.ferrugem, (v) => `${Math.round(v * 100)}%`),
+      pbrSlider('amassado', 'Amassado', effectivePbr.amassado, PBR_LIMITS.amassado, 0.01, basePbr.amassado, (v) => `${Math.round(v * 100)}%`),
+      h('div', { class: 'row' }, clearTargetPbr, clearAllPbr),
+    ];
+
+    // ----- Imagens PBR (Biblioteca procedural + Upload/Troca livre por canal) -----
+    const customImgCount = PBR_MAP_CHANNELS.filter((ch) => Boolean(effectivePbr.imagens[ch])).length;
+    const textureChips = chipPicker(
+      'Biblioteca de texturas PBR procedurais',
+      PBR_TEXTURE_PRESETS.map((id) => ({ value: id, label: PBR_TEXTURE_PRESET_LABELS[id] })),
+      effectivePbr.texturaPreset,
+      (preset: PbrTexturePresetId) => {
+        if (preset === 'padrao') {
+          run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: 'texturaPreset' });
+        } else {
+          run({ type: 'pbr.definir', ...slotArg, regiao: pbrRegion, patch: { texturaPreset: preset } });
+        }
+        toast(`Textura "${PBR_TEXTURE_PRESET_LABELS[preset]}" aplicada em ${targetLabel}.`);
+      },
+    );
+
+    const mapGrid = h('div', { class: 'pbr-map-grid' });
+    for (const channel of PBR_MAP_CHANNELS) {
+      const meta = PBR_MAP_CHANNEL_META[channel];
+      const hasCustom = Boolean(effectivePbr.imagens[channel]);
+      const directCustom = Boolean(directLayer?.imagens?.[channel]);
+      const previewUrl = bakePbrChannelPreviewUrl(
+        previewRegion,
+        appearance.acabamento,
+        shown[previewRegion],
+        effectivePbr.texturaPreset,
+        channel,
+        effectivePbr,
+      );
+
+      const thumb = h('img', {
+        class: 'pbr-map-thumb',
+        src: previewUrl,
+        alt: `Prévia do mapa ${meta.label}`,
+        width: '64',
+        height: '64',
+      });
+
+      const fileInput = h('input', {
+        type: 'file',
+        accept: 'image/png,image/jpeg,image/webp',
+        class: 'sr-only',
+        'aria-label': `Carregar imagem para ${meta.label}`,
+        'data-pbr-file': channel,
+      });
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        if (!file) return;
+        try {
+          const dataUrl = await loadUploadedPbrImage(file, 512);
+          run({ type: 'pbr.imagem', ...slotArg, regiao: pbrRegion, canal: channel, dataUrl });
+          toast(`Imagem "${meta.shortLabel}" aplicada em ${targetLabel}.`);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Não foi possível carregar essa imagem PBR.');
+        }
+      });
+
+      const swapBtn = h(
+        'button',
+        { type: 'button', class: 'btn pbr-map-btn', title: meta.hint, 'data-pbr-swap': channel },
+        h('span', { html: icon('image', 13) }),
+        'Trocar',
+      );
+      swapBtn.addEventListener('click', () => fileInput.click());
+
+      const clearBtn = iconButton(
+        'trash',
+        `Remover imagem personalizada de ${meta.label}`,
+        () => {
+          run({ type: 'pbr.imagem', ...slotArg, regiao: pbrRegion, canal: channel, dataUrl: null });
+          toast(`Mapa "${meta.shortLabel}" voltou ao procedural.`);
+        },
+        'pbr-map-clear',
+      );
+      clearBtn.disabled = !directCustom && !hasCustom;
+
+      const card = h(
+        'div',
+        { class: `pbr-map-card${hasCustom ? ' custom' : ''}`, 'data-pbr-channel': channel },
+        h(
+          'div',
+          { class: 'pbr-map-head' },
+          thumb,
+          h(
+            'div',
+            { class: 'pbr-map-meta' },
+            h('strong', {}, meta.label),
+            h('span', { class: `pbr-map-badge${hasCustom ? ' on' : ''}` }, hasCustom ? 'Personalizada' : 'Procedural'),
+          ),
+        ),
+        h('div', { class: 'pbr-map-actions' }, swapBtn, clearBtn, fileInput),
+      );
+      mapGrid.append(card);
+    }
+
+    const pbrMaterialSub = `${targetLabel} · Rug ${Math.round(effectivePbr.rugosidade * 100)}% · Met ${Math.round(effectivePbr.metalicidade * 100)}% · Bri ${Math.round(effectivePbr.brilho * 100)}%`;
+    const pbrImagesSub =
+      customImgCount > 0
+        ? `${targetLabel} · ${customImgCount} imagem(ns) personalizada(s)`
+        : `${targetLabel} · ${PBR_TEXTURE_PRESET_LABELS[effectivePbr.texturaPreset]}`;
+
     const paletteCard = (name: string, palette: Palette, onPick: () => void): HTMLElement => {
       const card = h('button', { type: 'button', class: 'palette-card' }, swatchStrip(palette), h('span', {}, name));
       card.addEventListener('click', onPick);
@@ -976,6 +1342,16 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
     clear.addEventListener('click', () => run({ type: 'cores.limpar', ...slotArg }));
 
     return [
+      section('pbr-material', 'Material PBR', pbrMaterialSub, pbrControlsContent),
+      section('pbr-imagens', 'Imagens PBR (Mapas)', pbrImagesSub, () => [
+        h('div', { class: 'field' }, h('span', { class: 'label' }, 'Textura procedural da biblioteca'), textureChips),
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Trocar imagens PBR por canal (PNG, JPG, WebP)'),
+          mapGrid,
+        ),
+      ]),
       section('cores-modo', 'Esquema', `${MODE_LABELS[appearance.modoCores]} · ${FINISH_LABELS[appearance.acabamento]}`, () => [
         h(
           'div',
@@ -1000,9 +1376,139 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
           ),
         ),
       ]),
-      section('cores-regioes', 'Pintura', paintTarget === 'robo' ? 'Robô inteiro' : SLOT_LABELS[paintTarget], () => [targets, ...regions, h('div', { class: 'row' }, randomize, clear)]),
+      section('cores-regioes', 'Pintura', targetLabel, () => [targets, ...regions, h('div', { class: 'row' }, randomize, clear)]),
       section('cores-fabrica', 'Paletas de fábrica', 'As cores de cada família', () => [factory]),
       section('cores-prontas', 'Paletas prontas', 'Herói, vilão, camuflado e outras', () => [presets]),
+    ];
+  }
+
+  // ---------- 6. Animação Contextual, Rig Esquelético & Física de Capa ----------
+  function renderAnimacao(): HTMLElement[] {
+    const activeAnim: AnimationId = animControls?.getAnimation() ?? 'parado';
+    const speed = animControls?.getSpeed() ?? 1.0;
+    const wind = animControls?.getWind() ?? 1.0;
+    const showSkel = animControls?.getShowSkeleton() ?? false;
+    const stats = animControls?.rigStats() ?? null;
+    const profile = resolveRobotAnimationProfile(studio.robot());
+    const available: readonly AnimationOption[] =
+      animControls?.getAvailableAnimations() ?? buildAvailableAnimations(profile);
+    const activeMeta = available.find((a) => a.id === activeAnim) ?? available[0] ?? ANIMATION_OPTIONS[0]!;
+
+    const actionGrid = h('div', { class: 'anim-grid', role: 'radiogroup', 'aria-label': 'Animações de teste do robô' });
+    for (const opt of available) {
+      const selected = opt.id === activeAnim;
+      const rightSlot = selected
+        ? h('span', { class: 'anim-check', html: icon('check', 12) })
+        : opt.badge
+          ? h('span', { class: 'anim-tag' }, opt.badge)
+          : '';
+      const card = h(
+        'button',
+        {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selected),
+          class: `anim-card${selected ? ' on' : ''}`,
+          'data-anim': opt.id,
+        },
+        h('span', { class: 'anim-card-top' }, h('strong', {}, opt.label), rightSlot),
+        h('small', {}, opt.description),
+      );
+      card.addEventListener('click', () => {
+        animControls?.setAnimation(opt.id);
+        render();
+      });
+      actionGrid.append(card);
+    }
+
+    const skelBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: `btn${showSkel ? ' primary' : ''}`,
+        'aria-pressed': String(showSkel),
+      },
+      h('span', { html: icon('bone', 15) }),
+      showSkel ? 'Ocultar esqueleto (Rig)' : 'Mostrar esqueleto (Rig)',
+    );
+    skelBtn.addEventListener('click', () => {
+      animControls?.setShowSkeleton(!showSkel);
+      render();
+    });
+
+    const hasCape = stats?.hasCapePhysics ?? false;
+    const capeBtn = h(
+      'button',
+      { type: 'button', class: `btn${hasCape ? ' ghost' : ''}` },
+      h('span', { html: icon('wind', 15) }),
+      hasCape ? 'Capa física ativa' : 'Equipar capa física',
+    );
+    capeBtn.addEventListener('click', () => {
+      if (hasCape) {
+        patchCustom({ dorso: { tipo: 'nenhum' } });
+        toast('Capa removida.');
+      } else {
+        patchCustom({ dorso: { tipo: 'capa' } });
+        toast('Capa física Verlet equipada! Teste em Corrida ou Pulo.');
+      }
+    });
+
+    const statGrid = h(
+      'div',
+      { class: 'rig-stats-grid' },
+      h('div', { class: 'rig-stat' }, h('span', {}, 'Ossos no rig'), h('strong', { class: 'mono' }, String(stats?.boneCount ?? 0))),
+      h('div', { class: 'rig-stat' }, h('span', {}, 'Dedos (mãos)'), h('strong', { class: 'mono' }, String(stats?.fingerBoneCount ?? 0))),
+      h('div', { class: 'rig-stat' }, h('span', {}, 'Patas / dedos'), h('strong', { class: 'mono' }, String(stats?.pawBoneCount ?? 0))),
+      h('div', { class: 'rig-stat' }, h('span', {}, 'Cauda (vértebras)'), h('strong', { class: 'mono' }, String(stats?.tailBoneCount ?? 0))),
+    );
+
+    const profileSummary = `${stats?.profileLabel ?? profile.profileLabel} · ${available.length} ações`;
+    const contextHint = !profile.hasAnyFirearm
+      ? 'Sem arma de fogo equipada: o disparo fica oculto e o combate usa as armas reais e o corpo do robô. Adicione cauda de escorpião, asas ou armas para liberar novas ações.'
+      : 'Locomoção, combate, disparo e ataques extras (cauda, voo, cabeça, escudo) adaptam-se automaticamente às peças e acessórios equipados.';
+
+    return [
+      section('anim-acoes', 'Animações de teste', `${activeMeta.label} · ${profileSummary}`, () => [
+        actionGrid,
+        h('p', { class: 'hint' }, contextHint),
+        makeSlider(
+          'Velocidade',
+          speed,
+          0.25,
+          2.0,
+          0.05,
+          1.0,
+          (v) => `${v.toFixed(2)}×`,
+          (v) => animControls?.setSpeed(v),
+          'anim-speed',
+        ),
+        makeSlider(
+          'Vento (capa)',
+          wind,
+          0,
+          2.5,
+          0.1,
+          1.0,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => animControls?.setWind(v),
+          'anim-wind',
+        ),
+      ]),
+      section(
+        'anim-rig',
+        'Rig esquelético & Física',
+        hasCape ? 'Rig ativo · Capa Verlet ativa' : 'Rig ativo · Dedos, patas e cauda',
+        () => [
+          statGrid,
+          h('div', { class: 'row' }, skelBtn),
+          h('div', { class: 'row' }, capeBtn),
+          h(
+            'p',
+            { class: 'hint' },
+            'Cada robô possui esqueleto real com 5 dedos individuais por mão, articulação de tornozelo e dedos nas patas, 5 vértebras na cauda e simulação Verlet de tecido nas capas.',
+          ),
+        ],
+      ),
     ];
   }
 
@@ -1034,13 +1540,18 @@ export function createPanel(host: HTMLElement, studio: Studio, toast: (message: 
             ? renderSubpecas()
             : tab === 'corpo'
               ? renderCorpo()
-              : renderCores();
+              : tab === 'cores'
+                ? renderCores()
+                : renderAnimacao();
     body.replaceChildren(...content);
     body.scrollTop = scroll;
   }
 
   function setTab(next: TabId): void {
-    if (next !== tab) body.scrollTop = 0;
+    if (next !== tab) {
+      body.scrollTop = 0;
+      sound?.playTabSwitch();
+    }
     tab = next;
     render();
   }

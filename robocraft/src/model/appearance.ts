@@ -10,6 +10,7 @@
 import { MOTIFS } from './motifs.ts';
 import { MATERIAL_REGIONS, SLOT_IDS, type MaterialRegion, type Palette, type SlotId, type Vec3, type VisualFamily } from './contract.ts';
 import { DEFAULT_CUSTOMIZATION, resolveCustomization, type RobotCustomization, type RobotCustomizationInput } from './customization.ts';
+import { DEFAULT_PBR_CONFIG, resolvePbrConfig, type PbrConfig, type PbrConfigInput } from './pbr-material.ts';
 
 export const PALETTE_MODES = ['por_peca', 'unica'] as const;
 export type PaletteMode = (typeof PALETTE_MODES)[number];
@@ -52,12 +53,15 @@ export interface Appearance {
   readonly proporcoes: Proportions;
   /** Personalização profunda: plano corporal, largura/ombros independentes, cabeça, cauda pélvica, armas-braço e pés animais. */
   readonly personalizacao: RobotCustomization;
+  /** Controles avançados PBR: rugosidade, metalicidade, brilho/verniz, texturas procedurais e imagens customizadas por peça ou robô inteiro. */
+  readonly pbr: PbrConfig;
 }
 
 /** Aparência como vem numa receita: tudo opcional, e uma receita antiga com só parte das proporções continua valendo. */
-export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes' | 'personalizacao'>> & {
+export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes' | 'personalizacao' | 'pbr'>> & {
   readonly proporcoes?: Readonly<Partial<Proportions>>;
   readonly personalizacao?: RobotCustomizationInput;
+  readonly pbr?: PbrConfigInput;
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -67,6 +71,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   acabamento: 'acetinado',
   proporcoes: DEFAULT_PROPORTIONS,
   personalizacao: DEFAULT_CUSTOMIZATION,
+  pbr: DEFAULT_PBR_CONFIG,
 };
 
 /** Paletas prontas para o painel de cores. Além destas, cada família tem a sua de fábrica. */
@@ -118,7 +123,8 @@ export function resolveAppearance(input?: AppearanceInput | null): Appearance {
     if (Object.keys(cleaned).length > 0) coresPorEncaixe[slot] = cleaned;
   }
   const personalizacao = resolveCustomization(input.personalizacao);
-  return { modoCores, acabamento, proporcoes, cores: cleanPalette(input.cores), coresPorEncaixe, personalizacao };
+  const pbr = resolvePbrConfig(input.pbr);
+  return { modoCores, acabamento, proporcoes, cores: cleanPalette(input.cores), coresPorEncaixe, personalizacao, pbr };
 }
 
 /** Paleta final de uma peça: fábrica (da família da peça ou da cabeça) + cores do robô + cores do encaixe. */

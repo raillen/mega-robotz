@@ -126,6 +126,9 @@ export const LEG_LOCOMOTIONS = [
   'esteira',
   'rodas',
   'flutuante',
+  'anel_orbital',
+  'espiral_energia',
+  'pods_flutuantes',
 ] as const;
 export type LegLocomotion = (typeof LEG_LOCOMOTIONS)[number];
 
@@ -492,7 +495,10 @@ export const LEG_LOCOMOTION_LABELS: Readonly<Record<LegLocomotion, string>> = {
   mola: 'Molas (salto)',
   esteira: 'Esteira',
   rodas: 'Rodas',
-  flutuante: 'Flutuante',
+  flutuante: 'Saia antigrav',
+  anel_orbital: 'Anel orbital',
+  espiral_energia: 'Espectro plasma',
+  pods_flutuantes: 'Tríade reatores',
 };
 
 export const FOOT_TYPE_LABELS: Readonly<Record<FootType, string>> = {
@@ -800,6 +806,23 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
       pernas: { locomocao: 'cauda_cobra', pe: 'padrao', dedos: 3, tamanhoGarra: 1 },
     },
   },
+  {
+    id: 'espectro_orbital',
+    nome: 'Espectro Orbital',
+    subtitulo: 'Flutuante sem pernas · anel orbital, lâmina + canhão',
+    familia: 'cavaleiro',
+    paleta: { placa: '#E2E8F0', acento: '#6366F1', junta: '#1E2433', emissivo: '#38BDF8' },
+    personalizacao: {
+      tronco: { plano: 'hover', largura: 0.84, profundidade: 0.94, postura: 4, aberturaOmbros: 0.82, anguloOmbros: 4, aberturaQuadris: 0.9 },
+      cabeca: { escalaX: 1.0, escalaY: 1.04, escalaZ: 1.02, cranio: 'padrao', olhosQtd: 'padrao', olhosForma: 'visor', boca: 'nenhuma', chifre: 'curvo', chifreTamanho: 1.15, orelha: 'antena', crista: 'moicano' },
+      cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
+      asas: { tipo: 'jato', envergadura: 1.18 },
+      dorso: { tipo: 'propulsor' },
+      bracoDireito: { modo: 'lamina', mao: 'padrao', comprimento: 1.02, grossura: 0.96 },
+      bracoEsquerdo: { modo: 'canhao', mao: 'padrao', comprimento: 0.98, grossura: 0.96 },
+      pernas: { locomocao: 'anel_orbital', pe: 'padrao', dedos: 3, tamanhoGarra: 1 },
+    },
+  },
 ];
 
 /** Orçamentos derivados ao vivo (seção 3.4 do documento). */
@@ -889,11 +912,18 @@ export function computeRobotStats(custom: RobotCustomization, triangleCount: num
     velocidade = 90;
     estabilidade = 66;
     massa += 4;
-  } else if (plano === 'hover' || loc === 'flutuante') {
-    capacidadeCarga = 80;
-    velocidade = 90;
-    estabilidade = 64;
+  } else if (
+    plano === 'hover' ||
+    loc === 'flutuante' ||
+    loc === 'anel_orbital' ||
+    loc === 'espiral_energia' ||
+    loc === 'pods_flutuantes'
+  ) {
+    capacidadeCarga = loc === 'pods_flutuantes' ? 92 : 82;
+    velocidade = loc === 'espiral_energia' ? 96 : 92;
+    estabilidade = loc === 'anel_orbital' ? 76 : 68;
     energiaUsada += 20;
+    energiaMax += 15;
   }
 
   for (const mode of [armR, armL]) {

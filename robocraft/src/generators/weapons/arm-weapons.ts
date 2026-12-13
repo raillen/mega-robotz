@@ -3,6 +3,15 @@
 // sem peças finas sem tampa (caps: false) ou pontas flutuantes.
 
 import { pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
+import {
+  pushBoltRow,
+  pushHelixLoft,
+  pushHydraulicPiston,
+  pushOpticLens,
+  pushSculptedBlade,
+  pushThrusterBell,
+  pushVentGrille,
+} from '../../core/geometry/mecha-details.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { ImpactVariant, PartModel } from '../../model/catalog.ts';
 import type { MountMode } from '../../model/contract.ts';
@@ -24,71 +33,88 @@ function forearmFront(sketch: PartSketch, arm: ArmFrame, y: number, sink = 0.008
   return frontZ(sketch, arm.axisX, y, arm.forearmFrontZ, ['placa']) - sink;
 }
 
-/** Lâmina: espada blindada no punho (com guarda-mão chanfrada e gume) ou lâmina tonfa montada no antebraço. */
+/** Lâmina: espada blindada esculpida com guarda-mão, bisel hexagonal/diamante e fio energizado (nunca parece vara!). */
 export function buildBlade(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
   const { model, level, rng } = options;
   const vespa = motif(model.familia).esguio;
-  const width = (vespa ? 0.048 : 0.076) * rng.nextRange(0.92, 1.08);
-  const thickness = vespa ? 0.014 : 0.022;
+  const width = (vespa ? 0.086 : 0.118) * rng.nextRange(0.95, 1.04);
+  const thickness = vespa ? 0.022 : 0.03;
 
   if (options.mount === 'mao') {
-    // Colarinho de acoplamento entrando no punho + guarda-mão chanfrada.
-    pushCylinder(sketch.regions.junta, { center: [arm.axisX, arm.wristY - 0.02, arm.forearmCenterZ], length: 0.056, radiusBottom: 0.036, radiusTop: 0.038, sides: sides(sketch, 10) });
+    // Colarinho de acoplamento + empunhadura reforçada + guarda-mão esculpida em V (tsuba mecha).
+    pushCylinder(sketch.regions.junta, { center: [arm.axisX, arm.wristY - 0.02, arm.forearmCenterZ], length: 0.056, radiusBottom: 0.038, radiusTop: 0.04, sides: sides(sketch, 10) });
     pushFrustum(sketch.regions.acento, {
-      center: [arm.axisX, arm.wristY - 0.056, arm.forearmCenterZ],
-      length: 0.028,
-      top: [0.046, width + 0.046],
-      bottom: [0.038, width + 0.028],
+      center: [arm.axisX, arm.wristY - 0.054, arm.forearmCenterZ],
+      length: 0.034,
+      top: [0.056, width + 0.052],
+      bottom: [0.044, width + 0.034],
     });
-    const baseY = arm.wristY - 0.064;
-    const length = Math.min(0.36, 0.24 + model.peso * 0.025) * rng.nextRange(0.95, 1.0);
-    // Lâmina principal + nervura central (fuller) de reforço.
-    pushFrustum(sketch.regions.placa, {
-      center: [arm.axisX, baseY - length / 2, arm.forearmCenterZ],
+    if (sketch.lod < 2) {
+      // Abas laterais angulares da guarda protegendo o punho + núcleo energético no ricasso.
+      for (const side of [-1, 1]) {
+        pushBeam(
+          sketch.regions.placa,
+          [arm.axisX, arm.wristY - 0.05, arm.forearmCenterZ + side * (width * 0.42)],
+          [arm.axisX, arm.wristY - 0.088, arm.forearmCenterZ + side * (width * 0.68)],
+          [0.03, 0.024],
+          [0.014, 0.014],
+        );
+      }
+      pushBox(sketch.regions.emissivo, [arm.axisX, arm.wristY - 0.054, arm.forearmCenterZ], [0.06, 0.014, width * 0.62]);
+    }
+    const baseY = arm.wristY - 0.062;
+    const length = Math.min(0.35, 0.25 + model.peso * 0.022) * rng.nextRange(0.96, 1.0);
+    // Lâmina forjada de seção diamante/katana larga com bisel nítido, espinha metálica e gume contrastante!
+    pushSculptedBlade(sketch, {
+      base: [arm.axisX, baseY, arm.forearmCenterZ],
       length,
-      bottom: [thickness * 0.45, width * (vespa ? 0.14 : 0.4)],
-      top: [thickness, width],
+      width,
+      thickness,
+      curve: vespa ? 0.024 : 0.012,
+      orientation: 'down',
+      style: vespa ? 'katana' : 'broadsword',
+      bladeRegion: 'placa',
+      edgeRegion: level >= 2 ? 'emissivo' : 'acento',
+      spineRib: true,
+      edgeStrip: true,
     });
-    if (sketch.lod === 0) {
-      pushFrustum(sketch.regions.junta, {
-        center: [arm.axisX, baseY - length * 0.4, arm.forearmCenterZ],
-        length: length * 0.72,
-        bottom: [thickness * 0.85, width * 0.22],
-        top: [thickness * 1.12, width * 0.36],
-      });
-    }
-    if (level >= 2) {
-      // Fio energizado encaixado no gume frontal da lâmina.
-      pushFrustum(sketch.regions.acento, {
-        center: [arm.axisX, baseY - length * 0.44, arm.forearmCenterZ + width * 0.36],
-        length: length * 0.78,
-        bottom: [thickness * 0.45, 0.012],
-        top: [thickness * 0.65, 0.016],
-      });
-    }
     addPoint(sketch, 'ponta_lamina', [arm.axisX, baseY - length, arm.forearmCenterZ], DOWN);
     addPoint(sketch, 'base_lamina', [arm.axisX, baseY, arm.forearmCenterZ], DOWN, true);
     return;
   }
 
-  // Lâmina de antebraço (ferrão / tonfa): trilho duplo aparafusado na lateral real do antebraço.
+  // Lâmina de antebraço (tonfa / adaga de combate Rokusho): caixa emissora aparafusada + lâmina biselada larga!
   const topY = arm.forearmTopY - 0.02;
   const face = sideX(sketch, 1, topY - 0.08, arm.forearmCenterZ, arm.forearmOuterX, ['placa']);
-  const x = Math.min(0.126, face + thickness / 2 + 0.004);
-  const length = Math.min(0.62, 0.46 + model.peso * 0.03);
-  // Presilha dupla robusta afundada na lateral do antebraço.
-  pushBox(sketch.regions.junta, [x - 0.006, topY - 0.09, arm.forearmCenterZ], [thickness + 0.016, 0.14, 0.056]);
-  pushFrustum(sketch.regions.placa, {
-    center: [x, topY - length / 2, arm.forearmCenterZ + 0.01],
-    length,
-    bottom: [thickness * 0.45, width * 0.18],
-    top: [thickness, width],
+  const x = Math.min(0.118, face + thickness * 0.42 + 0.004);
+  const length = Math.min(0.56, 0.44 + model.peso * 0.024);
+  const tonfaW = Math.min(0.118, width * 1.04);
+  // Suporte/emissor blindado preso ao antebraço com guarda protetora.
+  pushFrustum(sketch.regions.junta, {
+    center: [x - 0.008, topY - 0.085, arm.forearmCenterZ],
+    length: 0.16,
+    bottom: [thickness + 0.022, 0.086],
+    top: [thickness + 0.018, 0.072],
   });
-  if (level >= 2) {
-    pushBox(sketch.regions.emissivo, [x, topY - length * 0.36, arm.forearmCenterZ + width * 0.34 + 0.01], [thickness * 0.85, length * 0.44, 0.01]);
+  pushBox(sketch.regions.acento, [x, topY - 0.145, arm.forearmCenterZ + 0.012], [thickness + 0.018, 0.036, tonfaW * 1.1]);
+  if (sketch.lod === 0) {
+    pushBox(sketch.regions.emissivo, [x + thickness * 0.3, topY - 0.145, arm.forearmCenterZ + 0.012], [0.012, 0.014, tonfaW * 0.72]);
   }
-  addPoint(sketch, 'ponta_lamina', [x, topY - length, arm.forearmCenterZ + 0.01], DOWN);
-  addPoint(sketch, 'base_lamina', [x, topY - 0.06, arm.forearmCenterZ], DOWN, true);
+  pushSculptedBlade(sketch, {
+    base: [x, topY - 0.14, arm.forearmCenterZ + 0.014],
+    length: Math.max(0.32, length - 0.1),
+    width: tonfaW,
+    thickness: Math.min(0.024, thickness),
+    curve: 0.016,
+    orientation: 'down',
+    style: 'tonfa',
+    bladeRegion: 'placa',
+    edgeRegion: level >= 2 ? 'emissivo' : 'acento',
+    spineRib: true,
+    edgeStrip: true,
+  });
+  addPoint(sketch, 'ponta_lamina', [x, topY - length, arm.forearmCenterZ + 0.014], DOWN);
+  addPoint(sketch, 'base_lamina', [x, topY - 0.14, arm.forearmCenterZ + 0.014], DOWN, true);
 }
 
 /** Tiro: revólver/rifle integrado no punho com tambor, camisa ventilada, freio de boca e mira com suporte real. */
@@ -123,6 +149,21 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
       radiusTop: bodyW * 0.58,
       sides: sides(sketch, 14),
     });
+    if (sketch.lod === 0) {
+      // 6 câmaras caneladas ao redor do tambor do revólver (assinatura Metabee!).
+      const drumY = bodyTop - bodyLength * 0.56;
+      const fluteR = bodyW * 0.48;
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i / 6) * Math.PI * 2;
+        pushCylinder(sketch.regions.acento, {
+          center: [arm.axisX + Math.cos(a) * fluteR, drumY, z + Math.sin(a) * fluteR],
+          length: 0.05,
+          radiusBottom: bodyW * 0.16,
+          radiusTop: bodyW * 0.16,
+          sides: 8,
+        });
+      }
+    }
     pushFrustum(sketch.regions.placa, {
       center: [arm.axisX, bodyTop - bodyLength + 0.022, z],
       length: 0.044,
@@ -131,7 +172,7 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
     });
   }
 
-  // Cano principal com camisa protetora na base (entra 2 cm no corpo).
+  // Cano principal com camisa protetora ventilada na base (entra 2 cm no corpo).
   const barrelTop = bodyTop - bodyLength + 0.02;
   const barrelLength = Math.min(0.3, 0.09 + model.alcance * 0.034) * rng.nextRange(0.96, 1.04);
   const radius = (vespa ? 0.015 : 0.023) * rng.nextRange(0.95, 1.05);
@@ -143,14 +184,29 @@ export function buildGun(sketch: PartSketch, arm: ArmFrame, options: WeaponBuild
     sides: sides(sketch, 10),
   });
   if (sketch.lod === 0) {
-    // Camisa superior de refrigeração do cano.
+    // Camisa superior de refrigeração do cano + aletas dissipadoras + trilho de mira.
+    const jacketLen = barrelLength * 0.44;
+    const jacketY = barrelTop - barrelLength * 0.28;
     pushCylinder(sketch.regions.placa, {
-      center: [arm.axisX, barrelTop - barrelLength * 0.28, z],
-      length: barrelLength * 0.42,
+      center: [arm.axisX, jacketY, z],
+      length: jacketLen,
       radiusBottom: radius * 1.32,
       radiusTop: radius * 1.36,
-      sides: sides(sketch, 8),
+      sides: 12,
     });
+    for (let i = 0; i < 3; i += 1) {
+      const ry = jacketY + jacketLen * 0.3 - i * (jacketLen * 0.3);
+      pushCylinder(sketch.regions.junta, {
+        center: [arm.axisX, ry, z],
+        length: 0.01,
+        radiusBottom: radius * 1.44,
+        radiusTop: radius * 1.44,
+        sides: 10,
+      });
+    }
+    // Mira óptica compacta montada na face frontal do receptor.
+    const sightZ = Math.min(0.205, z + bodyW * 0.56);
+    pushOpticLens(sketch, [arm.axisX, bodyTop - 0.035, sightZ], 0.012, 0.016, 'z', 1);
   }
   if (level >= 1) {
     // Freio de boca esculpido.
@@ -211,9 +267,13 @@ export function buildMissilePod(sketch: PartSketch, arm: ArmFrame, options: Weap
     bottom: [podW, podD],
     top: [podW * 0.9, podD * 0.86],
   });
-  // Listra de aviso ancorada na face lateral do casulo.
+  // Listra de aviso ancorada na face lateral do casulo + sensor de mira + grade traseira no LOD0.
   const stripeAt = attachCenter(sketch, [arm.axisX + 0.3, podCenter[1], podCenter[2]], [-1, 0, 0], 0.01, [arm.axisX + podW / 2, podCenter[1], podCenter[2]], 0.7, ['placa']);
   pushBox(sketch.regions.acento, [Math.min(0.132, stripeAt[0]), stripeAt[1], stripeAt[2]], [0.01, podH * 0.58, podD * 0.5]);
+  if (sketch.lod === 0) {
+    pushOpticLens(sketch, [arm.axisX, podTop - 0.026, Math.min(0.206, podCenter[2] + podD / 2 - 0.002)], 0.013, 0.016, 'z', 1);
+    pushVentGrille(sketch, [arm.axisX, podCenter[1] - 0.01, Math.min(0.21, podCenter[2] + podD / 2 - 0.002)], [podW * 0.66, podH * 0.32, 0.014], 'z', 3);
+  }
 
   const bottomY = podTop - podH;
   let index = 0;
@@ -266,11 +326,20 @@ export function buildLaser(sketch: PartSketch, arm: ArmFrame, options: WeaponBui
     radiusTop: radius,
     sides: sides(sketch, 10),
   });
-  // Aletas dissipadoras de calor.
+  // Aletas dissipadoras de calor + bobinas de capacitor emissivas entre as aletas no LOD0.
   const fins = vespa ? 2 : 3;
   for (let i = 0; i < fins; i += 1) {
     const y = top - 0.042 - i * 0.036;
     pushBox(sketch.regions.junta, [arm.axisX, y, z], [radius * 2.45, 0.014, radius * 2.45]);
+    if (sketch.lod === 0 && i + 1 < fins) {
+      pushCylinder(sketch.regions.emissivo, {
+        center: [arm.axisX, y - 0.018, z],
+        length: 0.014,
+        radiusBottom: radius * 1.1,
+        radiusTop: radius * 1.1,
+        sides: 12,
+      });
+    }
   }
   // Colarinho da lente + cristal emissivo cravado dentro da boca do cano.
   pushCylinder(sketch.regions.acento, {
@@ -336,6 +405,11 @@ export function buildGatling(sketch: PartSketch, arm: ArmFrame, options: WeaponB
   if (sketch.lod < 2) {
     pushBeam(sketch.regions.acento, [ammoX - 0.006, top - 0.055, arm.forearmCenterZ + 0.016], [arm.axisX + housingR * 0.45, top - 0.06, cz - 0.005], [0.026, 0.02], [0.024, 0.02]);
   }
+  if (sketch.lod === 0) {
+    // Rebites da caixa de munição + grade de ventilação lateral do motor giratório.
+    pushBoltRow(sketch, [Math.min(0.132, ammoX + 0.014), top - 0.025, arm.forearmCenterZ - 0.018], [Math.min(0.132, ammoX + 0.014), top - 0.025, arm.forearmCenterZ + 0.018], 3, 0.0045);
+    pushVentGrille(sketch, [arm.axisX, top - housingH * 0.5, Math.min(0.21, cz + housingR - 0.004)], [housingR * 1.1, housingH * 0.48, 0.014], 'z', 3);
+  }
 
   // Canos sólidos (caps: true!) entrando fundo na carcaça.
   const barrelSides = sketch.lod === 0 ? 6 : 4;
@@ -391,6 +465,18 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
         const dz = (i - 1.5) * (w * 0.23);
         pushBox(sketch.regions.junta, [arm.axisX + w * 0.44, start - h * 0.72, z + 0.004 + dz], [0.022, h * 0.46, w * 0.19]);
       }
+      // Pistões de recuo no dorso do soco-foguete + mini propulsor traseiro.
+      pushHydraulicPiston(sketch, [arm.axisX, arm.wristY + 0.02, z - w * 0.36], [arm.axisX, start - h * 0.5, z - w * 0.36], 0.01);
+      pushThrusterBell(sketch, {
+        center: [arm.axisX, start - h * 0.34, Math.max(-0.118, z - w * 0.54)],
+        length: 0.044,
+        throatRadius: 0.016,
+        exitRadius: 0.024,
+        axis: 'z',
+        exhaustDir: -1,
+        ribs: 4,
+        glow: true,
+      });
     }
     // Polegar pesado na face interna.
     pushBeam(sketch.regions.placa, [arm.axisX - w * 0.34, start - h * 0.24, z + w * 0.22], [arm.axisX - w * 0.38, start - h * 0.76, z + w * 0.34], [0.034, 0.034], [0.028, 0.03]);
@@ -402,7 +488,7 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
   }
 
   if (variant === 'martelo') {
-    // Martelo de guerra: cabo reforçado, bloco central chanfrado e duas bigornas de impacto.
+    // Martelo de guerra: cabo reforçado, bloco central chanfrado, duas bigornas e propulsor de impacto traseiro!
     const handle = 0.145;
     pushCylinder(sketch.regions.junta, { center: [arm.axisX, start - handle / 2, z], length: handle + 0.02, radiusBottom: 0.018, radiusTop: 0.02, sides: sides(sketch, 8) });
     const headY = start - handle - 0.042;
@@ -415,6 +501,21 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
       const faceAt = attachCenter(sketch, [arm.axisX, headY, z + side], [0, 0, -side], 0.022, [arm.axisX, headY, z + side * (headL / 2)], 0.68, ['placa']);
       pushBox(sketch.regions.acento, faceAt, [headW * 1.1, 0.112, 0.022]);
     }
+    if (sketch.lod === 0) {
+      // Propulsor a jato na traseira do martelo (rocket-hammer!) + parafusos laterais.
+      const backZ = Math.max(-0.125, z - headL / 2 - 0.012);
+      pushThrusterBell(sketch, {
+        center: [arm.axisX, headY, backZ],
+        length: 0.034,
+        throatRadius: 0.02,
+        exitRadius: 0.028,
+        axis: 'z',
+        exhaustDir: -1,
+        ribs: 4,
+        glow: true,
+      });
+      pushBoltRow(sketch, [Math.min(0.132, arm.axisX + headW * 0.48), headY + 0.028, z - headL * 0.25], [Math.min(0.132, arm.axisX + headW * 0.48), headY + 0.028, z + headL * 0.25], 3, 0.005);
+    }
     if (level >= 3) {
       pushBox(sketch.regions.emissivo, [Math.min(0.132, arm.axisX + headW / 2 + 0.002), headY, z], [0.01, 0.032, headL * 0.48]);
     }
@@ -422,7 +523,7 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
     return;
   }
 
-  // Broca Mecha redesenhada: caixa rotativa blindada + núcleo cônico + 4 anéis cortantes escalonados/espiralados!
+  // Broca Mecha redesenhada: caixa rotativa blindada + núcleo cônico + DUAS lâminas helicoidais 3D contínuas no LOD0!
   const collarR = Math.min(0.062, 0.058 * b);
   pushCylinder(sketch.regions.junta, { center: [arm.axisX, start - 0.012, z], length: 0.032, radiusBottom: collarR * 0.92, radiusTop: collarR * 0.85, sides: sides(sketch, 10) });
   pushCylinder(sketch.regions.acento, { center: [arm.axisX, start - 0.03, z], length: 0.028, radiusBottom: collarR * 1.04, radiusTop: collarR * 0.98, sides: sides(sketch, 10) });
@@ -434,21 +535,40 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
     length: coneL,
     radiusBottom: 0.004,
     radiusTop: collarR * 0.96,
-    sides: sides(sketch, 10),
+    sides: sides(sketch, 12),
   });
-  // 4 estágios de flanges cortantes concêntricos (lê imediatamente como broca industrial de super robô!).
-  const tiers = sketch.lod >= 2 ? 2 : 4;
-  for (let i = 0; i < tiers; i += 1) {
-    const t = (i + 0.65) / (tiers + 0.6);
-    const y = coneTop - coneL * t;
-    const baseR = collarR * 0.96 * (1 - t);
-    pushCylinder(i % 2 === 0 ? sketch.regions.junta : sketch.regions.acento, {
-      center: [arm.axisX, y, z],
-      length: coneL / (tiers * 2.1),
-      radiusBottom: baseR * 0.88,
-      radiusTop: baseR * 1.24,
-      sides: sides(sketch, 8),
-    });
+  if (sketch.lod === 0) {
+    // Dupla espiral helicoidal verdadeira abraçando o cone da broca (Gurren Lagann / Medabots industrial drill!).
+    for (const [idx, phase] of [0, Math.PI].entries()) {
+      pushHelixLoft(idx === 0 ? sketch.regions.acento : sketch.regions.junta, {
+        center: [arm.axisX, 0, z],
+        topY: coneTop - 0.006,
+        bottomY: coneTop - coneL + 0.012,
+        radiusTop: collarR * 0.9,
+        radiusBottom: 0.007,
+        tubeRadiusTop: 0.012,
+        tubeRadiusBottom: 0.003,
+        turns: 2.8,
+        phaseOffset: phase,
+        stepsPerTurn: 14,
+        segments: 8,
+        exponent: 0.55,
+      });
+    }
+  } else {
+    const tiers = sketch.lod >= 2 ? 2 : 4;
+    for (let i = 0; i < tiers; i += 1) {
+      const t = (i + 0.65) / (tiers + 0.6);
+      const y = coneTop - coneL * t;
+      const baseR = collarR * 0.96 * (1 - t);
+      pushCylinder(i % 2 === 0 ? sketch.regions.junta : sketch.regions.acento, {
+        center: [arm.axisX, y, z],
+        length: coneL / (tiers * 2.1),
+        radiusBottom: baseR * 0.88,
+        radiusTop: baseR * 1.24,
+        sides: sides(sketch, 8),
+      });
+    }
   }
   if (level >= 2) {
     pushEllipsoid(sketch.regions.emissivo, { center: [arm.axisX, start - 0.022, z + collarR * 0.88], radii: [0.012, 0.008, 0.01] });

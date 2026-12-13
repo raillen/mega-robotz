@@ -8,9 +8,10 @@
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS } from '../core/materials/recipes.ts';
 import { finishPbr, type Finish } from '../model/appearance.ts';
-import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Palette, type Vec3 } from '../model/contract.ts';
+import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type NamedPoint, type Palette, type SlotId, type Vec3 } from '../model/contract.ts';
 import type { GeneratedPart } from '../model/contract.ts';
 import { MOTIFS } from '../model/motifs.ts';
+import { DEFAULT_PBR_CONFIG, resolveEffectivePbr, type PbrConfig } from '../model/pbr-material.ts';
 import type { Robot } from '../generators/robot.ts';
 
 export type { Palette } from '../model/contract.ts';
@@ -74,9 +75,10 @@ interface Writer {
   readonly meshes: { name: string; primitives: { attributes: Record<string, number>; indices: number; material: number }[] }[];
   readonly nodes: GltfNode[];
   readonly materials: Record<string, unknown>[];
-  /** Material por "região|cor|acabamento": peças com a mesma cor dividem o material. */
+  /** Material por "região|cor|acabamento|pbrKey": peças com o mesmo material dividem a entrada no GLB. */
   readonly materialIndex: Map<string, number>;
   readonly finish: Finish;
+  readonly pbr: PbrConfig;
   readonly textures: boolean;
   readonly images: { bufferView: number; mimeType: 'image/png' }[];
   readonly textureList: { sampler: 0; source: number }[];
@@ -99,15 +101,21 @@ function addView(writer: Writer, bytes: Uint8Array, target?: number): number {
   return writer.bufferViews.length - 1;
 }
 
-function materialFor(writer: Writer, region: MaterialRegion, hex: string): number {
-  const key = `${region}|${hex.toUpperCase()}|${writer.finish}`;
+function materialFor(writer: Writer, region: MaterialRegion, hex: string, slot?: SlotId): number {
+  const effective = resolveEffectivePbr(writer.pbr, writer.finish, region, slot);
+  const key = `${region}|${hex.toUpperCase()}|${writer.finish}|${effective.cacheKey}`;
   const existing = writer.materialIndex.get(key);
   if (existing !== undefined) return existing;
   const [r, g, b] = hexToLinear(hex);
   const pbr = finishPbr(writer.finish, region);
   if (writer.textures) {
-    const maps = bakeRegionMaps(region, writer.finish, hex, 1, GLB_MAP_SIZE);
-    const transform = { KHR_texture_transform: { scale: [1 / MATERIAL_TILE_METERS, 1 / MATERIAL_TILE_METERS] } };
+    const maps = bakeRegionMaps(region, writer.finish, hex, 1, GLB_MAP_SIZE, effective.texturaPreset, {
+      desgaste: effective.desgaste,
+      ferrugem: effective.ferrugem,
+      amassado: effective.amassado,
+    });
+    const uvScale = effective.escalaTextura / MATERIAL_TILE_METERS;
+    const transform = { KHR_texture_transform: { scale: [uvScale, uvScale] } };
     writer.extensions.add('KHR_texture_transform');
     const texture = (rgba: Uint8ClampedArray): { index: number; extensions: typeof transform } => {
       const view = addView(writer, encodePngRgba(maps.size, maps.size, rgba));
@@ -117,36 +125,71 @@ function materialFor(writer: Writer, region: MaterialRegion, hex: string): numbe
     };
     const color = texture(maps.baseColor);
     if (region === 'emissivo') {
+      const glow = effective.customBrilho ? Math.min(1, 0.35 + effective.brilho * 0.65) : 1;
       writer.materials.push({
         name: `${region}:${hex.toUpperCase()}`,
         pbrMetallicRoughness: { baseColorFactor: [0.006, 0.007, 0.008, 1], metallicFactor: 0, roughnessFactor: 0.35 },
         emissiveTexture: color,
-        emissiveFactor: [1, 1, 1],
+        emissiveFactor: [glow, glow, glow],
       });
     } else {
-      const coat = clearcoatFor(writer.finish, region);
+      let mrRgba = maps.metallicRoughness;
+      let metallicFactor = 1;
+      let roughnessFactor = 1;
+      if (effective.customRugosidade || effective.customMetalicidade) {
+        const customMr = new Uint8ClampedArray(maps.metallicRoughness.length);
+        for (let i = 0; i < maps.size * maps.size; i += 1) {
+          customMr[i * 4] = 255;
+          customMr[i * 4 + 1] = effective.customRugosidade ? (maps.roughnessDetail[i * 4 + 1] ?? 235) : (maps.metallicRoughness[i * 4 + 1] ?? 128);
+          customMr[i * 4 + 2] = effective.customMetalicidade ? 255 : (maps.metallicRoughness[i * 4 + 2] ?? 0);
+          customMr[i * 4 + 3] = 255;
+        }
+        mrRgba = customMr;
+        if (effective.customRugosidade) roughnessFactor = effective.rugosidade;
+        if (effective.customMetalicidade) metallicFactor = effective.metalicidade;
+      }
+      const rawCoat = effective.customBrilho
+        ? { clearcoat: effective.brilho, clearcoatRoughness: Math.max(0.03, 0.36 - effective.brilho * 0.32) }
+        : clearcoatFor(writer.finish, region);
+      const coatAtten = Math.max(0.06, 1 - effective.ferrugem * 0.86 - effective.desgaste * 0.32);
+      const coat = {
+        clearcoat: rawCoat.clearcoat * coatAtten,
+        clearcoatRoughness: Math.min(0.95, rawCoat.clearcoatRoughness + effective.ferrugem * 0.45),
+      };
       if (coat.clearcoat > 0) writer.extensions.add('KHR_materials_clearcoat');
+      const normalTex = texture(maps.normal);
       writer.materials.push({
         name: `${region}:${hex.toUpperCase()}`,
-        // Os mapas já trazem a cor, o metal e a rugosidade: os fatores ficam neutros.
-        pbrMetallicRoughness: { baseColorTexture: color, metallicRoughnessTexture: texture(maps.metallicRoughness), metallicFactor: 1, roughnessFactor: 1 },
-        normalTexture: texture(maps.normal),
+        pbrMetallicRoughness: { baseColorTexture: color, metallicRoughnessTexture: texture(mrRgba), metallicFactor, roughnessFactor },
+        normalTexture: effective.isCustomized ? { ...normalTex, scale: effective.forcaNormal } : normalTex,
         ...(coat.clearcoat > 0 ? { extensions: { KHR_materials_clearcoat: { clearcoatFactor: coat.clearcoat, clearcoatRoughnessFactor: coat.clearcoatRoughness } } } : {}),
       });
     }
     writer.materialIndex.set(key, writer.materials.length - 1);
     return writer.materials.length - 1;
   }
+  const coat =
+    region !== 'emissivo' && effective.customBrilho
+      ? { clearcoat: effective.brilho, clearcoatRoughness: Math.max(0.03, 0.36 - effective.brilho * 0.32) }
+      : null;
+  if (coat && coat.clearcoat > 0) writer.extensions.add('KHR_materials_clearcoat');
   writer.materials.push({
     name: `${region}:${hex.toUpperCase()}`,
-    pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: pbr.metallic, roughnessFactor: pbr.roughness },
+    pbrMetallicRoughness: {
+      baseColorFactor: [r, g, b, 1],
+      metallicFactor: effective.customMetalicidade ? effective.metalicidade : pbr.metallic,
+      roughnessFactor: effective.customRugosidade ? effective.rugosidade : pbr.roughness,
+    },
     ...(region === 'emissivo' ? { emissiveFactor: [r, g, b] } : {}),
+    ...(coat && coat.clearcoat > 0
+      ? { extensions: { KHR_materials_clearcoat: { clearcoatFactor: coat.clearcoat, clearcoatRoughnessFactor: coat.clearcoatRoughness } } }
+      : {}),
   });
   writer.materialIndex.set(key, writer.materials.length - 1);
   return writer.materials.length - 1;
 }
 
-function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialRegion, MeshData>>, palette: Palette): number | undefined {
+function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialRegion, MeshData>>, palette: Palette, slot?: SlotId): number | undefined {
   const primitives: Writer['meshes'][number]['primitives'] = [];
   MATERIAL_REGIONS.forEach((region) => {
     const mesh = regions[region];
@@ -176,7 +219,7 @@ function addMesh(writer: Writer, name: string, regions: Partial<Record<MaterialR
     primitives.push({
       attributes: { POSITION: posAccessor, NORMAL: norAccessor, TEXCOORD_0: uvAccessor },
       indices: idxAccessor,
-      material: materialFor(writer, region, palette[region]),
+      material: materialFor(writer, region, palette[region], slot),
     });
   });
   if (primitives.length === 0) return undefined;
@@ -203,9 +246,10 @@ function partNode(
   palette: Palette,
   scale: Vec3 = [1, 1, 1],
   rotation: Vec3 = [0, 0, 0],
+  slot?: SlotId,
 ): number {
   const children = pointNodes(writer, part.points);
-  const mesh = addMesh(writer, name, part.regions, palette);
+  const mesh = addMesh(writer, name, part.regions, palette, slot);
   const hasRot = rotation.some((v) => Math.abs(v) > 1e-6);
   const node: GltfNode = {
     name,
@@ -271,7 +315,7 @@ function encode(writer: Writer, rootNodes: number[], sceneExtras: Record<string,
   return out;
 }
 
-function createWriter(finish: Finish, options: GlbOptions): Writer {
+function createWriter(finish: Finish, options: GlbOptions, pbr: PbrConfig = DEFAULT_PBR_CONFIG): Writer {
   return {
     chunks: [],
     byteLength: 0,
@@ -282,6 +326,7 @@ function createWriter(finish: Finish, options: GlbOptions): Writer {
     materials: [],
     materialIndex: new Map(),
     finish,
+    pbr,
     textures: options.texturas ?? true,
     images: [],
     textureList: [],
@@ -291,10 +336,10 @@ function createWriter(finish: Finish, options: GlbOptions): Writer {
 
 /**
  * Robô inteiro: raiz "robo" -> "chassi" (armação) e "encaixe:<slot>" -> pontos.
- * As cores e o acabamento vêm da aparência do robô; as proporções viram a escala de cada nó de encaixe.
+ * As cores, acabamento e materiais PBR vêm da aparência do robô; as proporções viram a escala de cada nó de encaixe.
  */
 export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Array {
-  const writer = createWriter(robot.appearance.acabamento, options);
+  const writer = createWriter(robot.appearance.acabamento, options, robot.appearance.pbr);
   const children: number[] = [];
   const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame }, robot.framePalette);
   const frameNode: GltfNode = { name: 'chassi' };
@@ -302,10 +347,10 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
   writer.nodes.push(frameNode);
   children.push(writer.nodes.length - 1);
   for (const placed of robot.parts) {
-    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part, placed.palette, placed.scale, placed.rotation));
+    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part, placed.palette, placed.scale, placed.rotation, placed.slot));
   }
   for (const attach of robot.attachments) {
-    const mesh = addMesh(writer, `anexo:${attach.id}`, attach.regions, attach.palette);
+    const mesh = addMesh(writer, `anexo:${attach.id}`, attach.regions, attach.palette, 'tronco');
     const hasRot = attach.rotation.some((v) => Math.abs(v) > 1e-6);
     const node: GltfNode = {
       name: `anexo:${attach.id}`,

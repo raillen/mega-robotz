@@ -1,8 +1,10 @@
 // A cena 3D do RoboCraft Studio:
 // - 5 shaders em tempo real (PBR Estúdio, Estilizado HQ, Anime / Cel, Retrô PS1, Holograma GLSL)
-// - Animações suaves e coreografadas de entrada ao sortear robô ou trocar peças individuais
-// - Sistema de partículas 3D (faíscas luminosas + anel de energia expansivo nas cores do robô)
-// - Detecção automática de software WebGL para pacing suave sem travar navegadores headless.
+// - Rig esquelético completo (THREE.Skeleton + THREE.SkinnedMesh) incluindo tronco, braços com 5 dedos individuais,
+//   pernas/patas com dedos/garras articulados, cauda em 5 vértebras e asas dorsais
+// - Simulação física Verlet em tempo real para capas esvoaçantes (clássica e personalizada)
+// - 6 animações de teste ao vivo (Parado, Caminhada, Corrida, Pulo, Combate, Disparo) com projéteis, clarão e faíscas
+// - Animações coreografadas de entrada ao sortear robô ou trocar peças + sistema de partículas 3D.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -11,6 +13,15 @@ import type { Robot } from '../generators/robot.ts';
 import type { Finish } from '../model/appearance.ts';
 import { slotEnvelope } from '../model/chassis.ts';
 import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type SlotId, type Vec3 } from '../model/contract.ts';
+import { effectiveArmMode, effectiveLegLocomotion } from '../model/customization.ts';
+import { MOTIFS } from '../model/motifs.ts';
+import { resolveEffectivePbr, type EffectivePbr } from '../model/pbr-material.ts';
+import {
+  classifyFootstepKind,
+  classifyThrusterMode,
+  type SoundEngine,
+} from './audio.ts';
+import { createLiveCapeCloth, type ClothCollider, type LiveCapeCloth } from './cloth.ts';
 import {
   computeSlotDiff,
   createShockwave,
@@ -23,8 +34,37 @@ import {
   type SlotAnimation,
 } from './fx.ts';
 import { bakeStudioEnvironment, PbrMaterials, renderStyleMeta, type RenderStyle } from './pbr.ts';
+import {
+  ANIMATION_OPTIONS,
+  applyPoseToRig,
+  buildAvailableAnimations,
+  buildSkinnedGeometry,
+  computeArmSkinWeights,
+  computeLegSkinWeights,
+  computePositionsBounds,
+  computeTailSkinWeights,
+  computeTorsoSkinWeights,
+  computeWingSkinWeights,
+  createArmBones,
+  createLegBones,
+  createTailBones,
+  createTorsoBones,
+  createWingBones,
+  ensureValidAnimation,
+  evaluateAnimationPose,
+  resolveRobotAnimationProfile,
+  type AnimationId,
+  type AnimationOption,
+  type ArmRigBones,
+  type CharacterRig,
+  type LegRigBones,
+  type SkinWeightsResult,
+  type TailRigBones,
+  type WingRigBones,
+} from './rig.ts';
 
-export type { RenderStyle };
+export type { RenderStyle, AnimationId, AnimationOption };
+export { ANIMATION_OPTIONS };
 export type ViewName = 'frente' | 'lado' | 'iso';
 export type Theme = 'claro' | 'escuro';
 
@@ -33,6 +73,21 @@ export interface ViewportOptions {
   readonly envelopes: boolean;
   readonly contorno: boolean;
   readonly estilo: RenderStyle;
+}
+
+export interface RigStats {
+  readonly boneCount: number;
+  readonly fingerBoneCount: number;
+  readonly tailBoneCount: number;
+  readonly pawBoneCount: number;
+  readonly hasCapePhysics: boolean;
+  readonly animation: AnimationId;
+  readonly animSpeed: number;
+  readonly windStrength: number;
+  readonly showSkeleton: boolean;
+  readonly activeProjectiles: number;
+  readonly profileLabel: string;
+  readonly availableAnimations: readonly AnimationOption[];
 }
 
 export interface Viewport {
@@ -46,6 +101,16 @@ export interface Viewport {
   readonly turntable: () => boolean;
   readonly setTheme: (theme: Theme) => void;
   readonly focusPoint: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => void;
+  readonly setAnimation: (id: AnimationId) => void;
+  readonly animation: () => AnimationId;
+  readonly availableAnimations: () => readonly AnimationOption[];
+  readonly setAnimSpeed: (speed: number) => void;
+  readonly animSpeed: () => number;
+  readonly setWind: (strength: number) => void;
+  readonly wind: () => number;
+  readonly setShowSkeleton: (on: boolean) => void;
+  readonly showSkeleton: () => boolean;
+  readonly rigStats: () => RigStats;
   readonly fxStats: () => { activeAnimations: number; activeParticles: number; shockwaveActive: boolean; style: RenderStyle };
 }
 
@@ -90,7 +155,7 @@ function toGeometry(mesh: MeshData): THREE.BufferGeometry {
 const OUTLINE_WIDTH = 0.0062;
 
 /** Contorno de desenho animado por casca invertida com normais soldadas por posição. */
-function outlineGeometry(mesh: MeshData): THREE.BufferGeometry {
+function outlineGeometry(mesh: MeshData, skinWeights?: SkinWeightsResult): THREE.BufferGeometry {
   const count = mesh.positions.length / 3;
   const key = (i: number): string =>
     `${Math.round((mesh.positions[i * 3] ?? 0) * 1e4)},${Math.round((mesh.positions[i * 3 + 1] ?? 0) * 1e4)},${Math.round((mesh.positions[i * 3 + 2] ?? 0) * 1e4)}`;
@@ -112,10 +177,14 @@ function outlineGeometry(mesh: MeshData): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(inflated, 3));
   geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  if (skinWeights) {
+    geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinWeights.skinIndices, 4));
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights.skinWeights, 4));
+  }
   return geometry;
 }
 
-/** Garante faíscas sempre luminosas e saturadas (nunca cinza/preto sobre o fundo claro!). */
+/** Garante faíscas e projéteis sempre luminosos e saturados. */
 function hexToRgb01(hex: string): readonly [number, number, number] {
   const c = new THREE.Color(hex);
   const hsl = { h: 0, s: 0, l: 0 };
@@ -128,7 +197,7 @@ function hexToRgb01(hex: string): readonly [number, number, number] {
 
 function disposeGroup(group: THREE.Object3D): void {
   group.traverse((child) => {
-    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments || child instanceof THREE.Points) {
       child.geometry.dispose();
       const mat = child.material as THREE.Material | THREE.Material[];
       for (const m of Array.isArray(mat) ? mat : [mat]) if (!m.userData.cached) m.dispose();
@@ -137,9 +206,151 @@ function disposeGroup(group: THREE.Object3D): void {
   group.clear();
 }
 
+/** Combina as posições de todas as regiões de uma peça para estimar limites e comprimento de cauda/pernas. */
+function mergeRegionPositions(regions: Readonly<Partial<Record<MaterialRegion, MeshData>>>): Float32Array {
+  let total = 0;
+  for (const r of MATERIAL_REGIONS) {
+    const m = regions[r];
+    if (m) total += m.positions.length;
+  }
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const r of MATERIAL_REGIONS) {
+    const m = regions[r];
+    if (!m) continue;
+    out.set(m.positions, offset);
+    offset += m.positions.length;
+  }
+  return out;
+}
+
+interface ActiveProjectile {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  active: boolean;
+}
+
+interface SkeletonOverlay {
+  readonly group: THREE.Group;
+  readonly lines: THREE.LineSegments;
+  readonly joints: THREE.Points;
+  readonly bonePairs: readonly (readonly [THREE.Object3D, THREE.Object3D])[];
+  readonly boneNodes: readonly THREE.Object3D[];
+  update(): void;
+}
+
+const _tmpA = new THREE.Vector3();
+const _tmpB = new THREE.Vector3();
+const _chestQuat = new THREE.Quaternion();
+const _worldPos = new THREE.Vector3();
+const _worldDir = new THREE.Vector3();
+const _robotQuat = new THREE.Quaternion();
+
+/** Cria um overlay de esqueleto de alto contraste (linhas ciano + juntas douradas visíveis até nos dedos e cauda). */
+function createSkeletonOverlay(rig: CharacterRig): SkeletonOverlay {
+  const group = new THREE.Group();
+  group.name = 'rig_overlay';
+  group.renderOrder = 30;
+
+  const bonePairs: [THREE.Object3D, THREE.Object3D][] = [];
+  const boneSet = new Set<THREE.Object3D>();
+
+  const collectBoneChain = (rootBone: THREE.Bone, parentAnchor?: THREE.Object3D): void => {
+    if (parentAnchor) {
+      bonePairs.push([parentAnchor, rootBone]);
+      boneSet.add(parentAnchor);
+    }
+    rootBone.traverse((node) => {
+      if (node instanceof THREE.Bone) {
+        boneSet.add(node);
+        if (node !== rootBone && node.parent instanceof THREE.Bone) {
+          bonePairs.push([node.parent, node]);
+        }
+      }
+    });
+  };
+
+  collectBoneChain(rig.torso.root);
+  bonePairs.push([rig.torso.chest, rig.headAnchor]);
+  boneSet.add(rig.headAnchor);
+
+  if (rig.armL) collectBoneChain(rig.armL.root, rig.torso.chest);
+  if (rig.armR) collectBoneChain(rig.armR.root, rig.torso.chest);
+  if (rig.legL) collectBoneChain(rig.legL.root, rig.torso.pelvis);
+  if (rig.legR) collectBoneChain(rig.legR.root, rig.torso.pelvis);
+  if (rig.tail) collectBoneChain(rig.tail.root, rig.torso.pelvis);
+  if (rig.wings) collectBoneChain(rig.wings.root, rig.torso.chest);
+
+  const boneNodes = [...boneSet];
+  const linePos = new Float32Array(Math.max(1, bonePairs.length) * 6);
+  const lineGeo = new THREE.BufferGeometry();
+  const lineAttr = new THREE.BufferAttribute(linePos, 3);
+  lineAttr.setUsage(THREE.DynamicDrawUsage);
+  lineGeo.setAttribute('position', lineAttr);
+
+  const lineMat = new THREE.LineBasicMaterial({
+    color: '#06b6d4',
+    depthTest: false,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const lines = new THREE.LineSegments(lineGeo, lineMat);
+  lines.frustumCulled = false;
+  lines.renderOrder = 30;
+  group.add(lines);
+
+  const jointPos = new Float32Array(Math.max(1, boneNodes.length) * 3);
+  const jointGeo = new THREE.BufferGeometry();
+  const jointAttr = new THREE.BufferAttribute(jointPos, 3);
+  jointAttr.setUsage(THREE.DynamicDrawUsage);
+  jointGeo.setAttribute('position', jointAttr);
+
+  const jointMat = new THREE.PointsMaterial({
+    color: '#f59e0b',
+    size: 7.5,
+    sizeAttenuation: false,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  const joints = new THREE.Points(jointGeo, jointMat);
+  joints.frustumCulled = false;
+  joints.renderOrder = 31;
+  group.add(joints);
+
+  const update = (): void => {
+    for (let i = 0; i < bonePairs.length; i += 1) {
+      const [a, b] = bonePairs[i]!;
+      a.getWorldPosition(_tmpA);
+      b.getWorldPosition(_tmpB);
+      const o = i * 6;
+      linePos[o] = _tmpA.x;
+      linePos[o + 1] = _tmpA.y;
+      linePos[o + 2] = _tmpA.z;
+      linePos[o + 3] = _tmpB.x;
+      linePos[o + 4] = _tmpB.y;
+      linePos[o + 5] = _tmpB.z;
+    }
+    lineAttr.needsUpdate = true;
+
+    for (let i = 0; i < boneNodes.length; i += 1) {
+      boneNodes[i]!.getWorldPosition(_tmpA);
+      const o = i * 3;
+      jointPos[o] = _tmpA.x;
+      jointPos[o + 1] = _tmpA.y;
+      jointPos[o + 2] = _tmpA.z;
+    }
+    jointAttr.needsUpdate = true;
+  };
+
+  return { group, lines, joints, bonePairs, boneNodes, update };
+}
+
 /** Cria a cena 3D. Devolve null quando o navegador não tem WebGL. */
-export function createViewport(container: HTMLElement): Viewport | null {
-  // Detecta software WebGL antes de criar o renderer definitivo para ajustar antialias/pixelRatio sem mudar o visual.
+export function createViewport(container: HTMLElement, sound?: SoundEngine): Viewport | null {
   const probeCanvas = document.createElement('canvas');
   const probeGl = probeCanvas.getContext('webgl2') ?? probeCanvas.getContext('webgl');
   const isSoftwareGl = probeGl ? detectSoftwareWebGL(probeGl) : false;
@@ -177,13 +388,11 @@ export function createViewport(container: HTMLElement): Viewport | null {
   fill.position.set(-3.8, 1.9, 3.4);
   scene.add(fill);
 
-  // Ambiente de estúdio PMREM (VehicleCraft) e biblioteca de 5 shaders.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const studioEnvironment = bakeStudioEnvironment(pmrem);
   pmrem.dispose();
   const shaders = new PbrMaterials(isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
-  /** Iluminação e tone mapping calibrados por shader. */
   function applyStyle(style: RenderStyle): void {
     if (style === 'pbr') {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -220,7 +429,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
       rim.intensity = 0.7;
       fill.visible = false;
     } else {
-      // Holograma: ShaderMaterial próprio autoiluminado.
       renderer.toneMapping = THREE.NoToneMapping;
       scene.environment = null;
       hemi.intensity = 0.6;
@@ -232,7 +440,8 @@ export function createViewport(container: HTMLElement): Viewport | null {
 
   // ---------- Piso e plataforma ----------
   const floor = new THREE.Group();
-  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), new THREE.MeshBasicMaterial({ map: makeShadowTexture(), transparent: true, depthWrite: false }));
+  const shadowMat = new THREE.MeshBasicMaterial({ map: makeShadowTexture(), transparent: true, depthWrite: false, opacity: 1 });
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), shadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.002;
   floor.add(shadow);
@@ -253,8 +462,41 @@ export function createViewport(container: HTMLElement): Viewport | null {
   const robotGroup = new THREE.Group();
   scene.add(robotGroup);
 
+  const rigOverlayRoot = new THREE.Group();
+  scene.add(rigOverlayRoot);
+
+  // ---------- Pool de Projéteis & Clarões de Boca (Animação de Disparo) ----------
+  const projectileGroup = new THREE.Group();
+  scene.add(projectileGroup);
+  const boltGeo = new THREE.CylinderGeometry(0.017, 0.017, 0.28, 7);
+  boltGeo.rotateX(Math.PI / 2);
+  const projectiles: ActiveProjectile[] = [];
+  for (let i = 0; i < 20; i += 1) {
+    const mat = new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.95 });
+    const mesh = new THREE.Mesh(boltGeo, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 14;
+    projectileGroup.add(mesh);
+    projectiles.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.85, active: false });
+  }
+
+  const muzzleGeo = new THREE.SphereGeometry(0.068, 10, 8);
+  const muzzleMatL = new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0, depthWrite: false });
+  const muzzleMatR = new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0, depthWrite: false });
+  const muzzleMatD = new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0, depthWrite: false });
+  const muzzleL = new THREE.Mesh(muzzleGeo, muzzleMatL);
+  const muzzleR = new THREE.Mesh(muzzleGeo, muzzleMatR);
+  const muzzleD = new THREE.Mesh(muzzleGeo, muzzleMatD);
+  muzzleL.visible = false;
+  muzzleR.visible = false;
+  muzzleD.visible = false;
+  muzzleL.renderOrder = 16;
+  muzzleR.renderOrder = 16;
+  muzzleD.renderOrder = 16;
+  scene.add(muzzleL, muzzleR, muzzleD);
+
   // ---------- Sistema de partículas 3D (faíscas estrela 4 pontas GLSL) e anel de energia ----------
-  const particlePool = new ParticlePool(180);
+  const particlePool = new ParticlePool(220);
   const particleGeo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(particlePool.positions, 3);
   const colAttr = new THREE.BufferAttribute(particlePool.colors, 3);
@@ -298,7 +540,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
         vec2 p = gl_PointCoord * 2.0 - 1.0;
         float dist = length(p);
         if (dist > 1.0) discard;
-        // Estrela de 4 pontas + núcleo incandescente branco nítido (zero manchas cinzas no tema claro!).
         float star = exp(-abs(p.x) * 7.0) * exp(-abs(p.y) * 2.2) + exp(-abs(p.y) * 7.0) * exp(-abs(p.x) * 2.2);
         float core = exp(-dist * dist * 10.0);
         float halo = exp(-dist * dist * 3.4) * 0.55;
@@ -343,15 +584,98 @@ export function createViewport(container: HTMLElement): Viewport | null {
   let activeAnims: SlotAnimation[] = [];
   const slotNodes = new Map<SlotId, { group: THREE.Group; basePos: Vec3; baseRot: Vec3; baseScale: Vec3 }>();
 
-  function addMesh(parent: THREE.Object3D, mesh: MeshData, region: MaterialRegion, hex: string, finish: Finish): void {
+  // Estado do rig, animações de teste e física de capa
+  let activeAnimation: AnimationId = 'parado';
+  let animTime = 0;
+  let animSpeed = 1.0;
+  let windStrength = 1.0;
+  let showSkeleton = false;
+  let currentRig: CharacterRig | null = null;
+  let currentOverlay: SkeletonOverlay | null = null;
+  let liveCapes: LiveCapeCloth[] = [];
+
+  // Memória de borda de disparo/golpe/pulo/passos/cauda/cabeça para eventos de VFX e Áudio
+  let prevFireL = 0;
+  let prevFireR = 0;
+  let prevFireD = 0;
+  let prevStrike = 0;
+  let prevTailStrike = 0;
+  let prevHeadStrike = 0;
+  let prevAirHeight = 0;
+  let prevStepL = 0;
+  let prevStepR = 0;
+  let prevJump = 0;
+  let prevLand = 0;
+  let thrusterTimer = 0;
+
+  function addStaticMesh(
+    parent: THREE.Object3D,
+    mesh: MeshData,
+    region: MaterialRegion,
+    hex: string,
+    finish: Finish,
+    effective?: EffectivePbr,
+  ): void {
     const geometry = toGeometry(mesh);
-    const mat = shaders.get(region, hex, finish, options.estilo);
+    const mat = shaders.get(region, hex, finish, options.estilo, effective);
     const node = new THREE.Mesh(geometry, mat);
     parent.add(node);
     if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma') {
       const hull = new THREE.Mesh(outlineGeometry(mesh), new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide }));
       parent.add(hull);
     }
+  }
+
+  function addSkinnedMesh(
+    parent: THREE.Object3D,
+    mesh: MeshData,
+    weights: SkinWeightsResult,
+    skeleton: THREE.Skeleton,
+    region: MaterialRegion,
+    hex: string,
+    finish: Finish,
+    pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton }[],
+    effective?: EffectivePbr,
+  ): void {
+    const geometry = buildSkinnedGeometry(mesh, weights);
+    const mat = shaders.get(region, hex, finish, options.estilo, effective);
+    const node = new THREE.SkinnedMesh(geometry, mat);
+    node.frustumCulled = false;
+    parent.add(node);
+    pendingBind.push({ mesh: node, skeleton });
+
+    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma') {
+      const hullGeo = outlineGeometry(mesh, weights);
+      const hullMat = new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide });
+      const hull = new THREE.SkinnedMesh(hullGeo, hullMat);
+      hull.frustumCulled = false;
+      parent.add(hull);
+      pendingBind.push({ mesh: hull, skeleton });
+    }
+  }
+
+  function clearProjectiles(): void {
+    for (const p of projectiles) {
+      p.active = false;
+      p.mesh.visible = false;
+    }
+    muzzleL.visible = false;
+    muzzleR.visible = false;
+    muzzleD.visible = false;
+  }
+
+  function spawnProjectile(origin: THREE.Vector3, dir: THREE.Vector3, hexColor: string): void {
+    const slot = projectiles.find((p) => !p.active) ?? projectiles[0]!;
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = 0.72;
+    slot.mesh.visible = true;
+    slot.mesh.position.copy(origin);
+    slot.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+    slot.vel.copy(dir).multiplyScalar(6.4);
+    const [r, g, b] = hexToRgb01(hexColor);
+    slot.mat.color.setRGB(r, g, b);
+    slot.mat.opacity = 1;
   }
 
   function applyAnimationsToNodes(): void {
@@ -373,23 +697,118 @@ export function createViewport(container: HTMLElement): Viewport | null {
     }
   }
 
+  function mountCapeCloth(
+    parent: THREE.Object3D,
+    anchor: Vec3,
+    colorHex: string,
+    colliders: readonly ClothCollider[],
+    floorY: number,
+    effective?: EffectivePbr,
+  ): void {
+    const cape = createLiveCapeCloth(
+      {
+        cols: 15,
+        rows: 18,
+        topWidth: 0.34,
+        bottomWidth: 0.58,
+        length: 0.88,
+        anchor,
+      },
+      colorHex,
+      colliders,
+      floorY,
+    );
+    if (options.estilo === 'holograma') {
+      cape.material.color.set('#22d3ee').lerp(new THREE.Color(colorHex), 0.35);
+      cape.material.emissive.set('#06b6d4');
+      cape.material.emissiveIntensity = 0.65;
+      cape.material.transparent = true;
+      cape.material.opacity = 0.62;
+    } else if (options.estilo === 'desenho') {
+      cape.material.roughness = 0.92;
+      cape.material.metalness = 0;
+    } else {
+      cape.material.roughness = effective?.customRugosidade ? effective.rugosidade : 0.76;
+      cape.material.metalness = effective?.customMetalicidade ? effective.metalicidade : 0.08;
+      if (effective?.customBrilho) {
+        cape.material.clearcoat = effective.brilho * 0.65;
+        cape.material.clearcoatRoughness = Math.max(0.08, 0.5 - effective.brilho * 0.4);
+      }
+    }
+    parent.add(cape.mesh);
+    liveCapes.push(cape);
+  }
+
   function draw(): void {
+    for (const cape of liveCapes) cape.dispose();
+    liveCapes = [];
     disposeGroup(robotGroup);
+    disposeGroup(rigOverlayRoot);
     slotNodes.clear();
+    currentRig = null;
+    currentOverlay = null;
+    clearProjectiles();
+
     const robot = current;
     if (!robot) return;
+
+    shaders.beginBuild();
     const finish = robot.appearance.acabamento;
-    addMesh(robotGroup, robot.frame, 'junta', robot.framePalette.junta, finish);
-    for (const placed of robot.parts) {
-      const group = new THREE.Group();
-      group.position.set(...placed.socket);
-      group.rotation.set(...placed.rotation);
-      group.scale.set(...placed.scale);
-      group.name = `encaixe:${placed.slot}`;
-      for (const region of MATERIAL_REGIONS) {
-        const mesh = placed.part.regions[region];
-        if (mesh) addMesh(group, mesh, region, placed.palette[region], finish);
-      }
+    const pbrCfg = robot.appearance.pbr;
+    const pbrFor = (region: MaterialRegion, slot?: SlotId): EffectivePbr => resolveEffectivePbr(pbrCfg, finish, region, slot);
+    const custom = robot.appearance.personalizacao;
+    const bodyPlan = custom.tronco.plano;
+    const locomotion = effectiveLegLocomotion(custom);
+    const horizontalPlan = bodyPlan === 'quadrupede' || bodyPlan === 'aranha' || bodyPlan === 'centopeia';
+
+    const torsoPlaced = robot.parts.find((p) => p.slot === 'tronco');
+    const torsoPos: Vec3 = torsoPlaced?.socket ?? [0, 0.9, 0];
+    const torsoScale: Vec3 = torsoPlaced?.scale ?? [1, 1, 1];
+
+    // Hierarquia de âncoras do rig:
+    // robotGroup -> pelvisAnchor (torso, frame, pernas, cauda) -> chestAnchor (cabeça, braços, asas, mochila, capa)
+    const pelvisAnchor = new THREE.Group();
+    pelvisAnchor.name = 'rig_pelvis_anchor';
+    pelvisAnchor.position.set(torsoPos[0], torsoPos[1], torsoPos[2]);
+    robotGroup.add(pelvisAnchor);
+
+    const chestRelY = horizontalPlan ? 0.14 * torsoScale[1] : 0.24 * torsoScale[1];
+    const chestRelZ = horizontalPlan ? 0.16 * torsoScale[2] : 0;
+    const chestWorld: Vec3 = [torsoPos[0], torsoPos[1] + chestRelY, torsoPos[2] + chestRelZ];
+
+    const chestAnchor = new THREE.Group();
+    chestAnchor.name = 'rig_chest_anchor';
+    chestAnchor.position.set(0, chestRelY, chestRelZ);
+    pelvisAnchor.add(chestAnchor);
+
+    const headPlaced = robot.parts.find((p) => p.slot === 'cabeca');
+    const headSocket: Vec3 = headPlaced?.socket ?? [0, torsoPos[1] + 0.5, 0];
+    const headRelChest: Vec3 = [headSocket[0] - chestWorld[0], headSocket[1] - chestWorld[1], headSocket[2] - chestWorld[2]];
+
+    const headAnchor = new THREE.Group();
+    headAnchor.name = 'rig_head_anchor';
+    headAnchor.position.set(headRelChest[0], headRelChest[1], headRelChest[2]);
+    chestAnchor.add(headAnchor);
+
+    // Armação interna Tinpet acompanha a pelve durante pulo/corrida!
+    const frameGroup = new THREE.Group();
+    frameGroup.name = 'rig_frame';
+    frameGroup.position.set(-torsoPos[0], -torsoPos[1], -torsoPos[2]);
+    addStaticMesh(frameGroup, robot.frame, 'junta', robot.framePalette.junta, finish, pbrFor('junta', 'tronco'));
+    pelvisAnchor.add(frameGroup);
+
+    const torsoBones = createTorsoBones(bodyPlan);
+    let armLBones: ArmRigBones | undefined;
+    let armRBones: ArmRigBones | undefined;
+    let legLBones: LegRigBones | undefined;
+    let legRBones: LegRigBones | undefined;
+    let tailBones: TailRigBones | undefined;
+    let wingBones: WingRigBones | undefined;
+
+    const skeletonsToInit: THREE.Skeleton[] = [];
+    const pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton }[] = [];
+
+    const addPartOverlays = (group: THREE.Group, placed: Robot['parts'][number]): void => {
       if (options.pontos) {
         for (const point of placed.part.points) {
           const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.014), new THREE.MeshBasicMaterial({ color: '#ff4fd8', depthTest: false }));
@@ -406,26 +825,296 @@ export function createViewport(container: HTMLElement): Viewport | null {
         box.position.set((env.min[0] + env.max[0]) / 2, (env.min[1] + env.max[1]) / 2, (env.min[2] + env.max[2]) / 2);
         group.add(box);
       }
-      robotGroup.add(group);
-      slotNodes.set(placed.slot, { group, basePos: placed.socket, baseRot: placed.rotation, baseScale: placed.scale });
+    };
+
+    // Pontos de boca de arma para animação de Disparo
+    const muzzleLocalL = new THREE.Vector3(0, -0.14, 0.14);
+    const muzzleLocalR = new THREE.Vector3(0, -0.14, 0.14);
+    let muzzleBoneL: THREE.Bone | undefined;
+    let muzzleBoneR: THREE.Bone | undefined;
+
+    for (const placed of robot.parts) {
+      const slot = placed.slot;
+      const group = new THREE.Group();
+      group.rotation.set(...placed.rotation);
+      group.scale.set(...placed.scale);
+      group.name = `encaixe:${slot}`;
+
+      let parentAnchor: THREE.Group = pelvisAnchor;
+      let localPos: Vec3 = [placed.socket[0] - torsoPos[0], placed.socket[1] - torsoPos[1], placed.socket[2] - torsoPos[2]];
+
+      if (slot === 'cabeca') {
+        parentAnchor = headAnchor;
+        localPos = [0, 0, 0];
+      } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito' || slot === 'acessorio') {
+        parentAnchor = chestAnchor;
+        localPos = [placed.socket[0] - chestWorld[0], placed.socket[1] - chestWorld[1], placed.socket[2] - chestWorld[2]];
+      }
+
+      group.position.set(localPos[0], localPos[1], localPos[2]);
+      parentAnchor.add(group);
+      slotNodes.set(slot, { group, basePos: localPos, baseRot: placed.rotation, baseScale: placed.scale });
+
+      if (slot === 'tronco') {
+        group.add(torsoBones.root);
+        skeletonsToInit.push(torsoBones.skeleton);
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = placed.part.regions[region];
+          if (!mesh) continue;
+          const weights = computeTorsoSkinWeights(mesh.positions, bodyPlan);
+          addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+        }
+      } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
+        const isLeft = slot === 'bracoEsquerdo';
+        const armMode = effectiveArmMode(custom, isLeft ? 'bracoEsquerdo' : 'bracoDireito');
+        const bones = createArmBones(isLeft ? 'esquerda' : 'direita', armMode);
+        if (isLeft) armLBones = bones;
+        else armRBones = bones;
+        group.add(bones.root);
+        skeletonsToInit.push(bones.skeleton);
+
+        // Localiza ponto de disparo real da arma (bazooka usa o cano frontal no antebraço!)
+        const targetVec = isLeft ? muzzleLocalL : muzzleLocalR;
+        if (armMode === 'bazooka') {
+          if (isLeft) muzzleBoneL = bones.forearm;
+          else muzzleBoneR = bones.forearm;
+          targetVec.set(bones.sideSign * 0.02, -0.015, 0.48);
+        } else {
+          if (isLeft) muzzleBoneL = bones.hand;
+          else muzzleBoneR = bones.hand;
+          const firePt = placed.part.points.find((pt) => pt.id === 'saida_disparo' || pt.id.startsWith('saida'));
+          if (firePt) {
+            targetVec.set(
+              firePt.position[0] - (bones.forearm.position.x + bones.hand.position.x),
+              firePt.position[1] - (bones.forearm.position.y + bones.hand.position.y),
+              firePt.position[2] - (bones.forearm.position.z + bones.hand.position.z),
+            );
+          }
+        }
+
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = placed.part.regions[region];
+          if (!mesh) continue;
+          const weights = computeArmSkinWeights(mesh.positions, armMode);
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+        }
+      } else if (slot === 'pernaEsquerda' || slot === 'pernaDireita') {
+        const isLeft = slot === 'pernaEsquerda';
+        const allPos = mergeRegionPositions(placed.part.regions);
+        const bounds = computePositionsBounds(allPos);
+        const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds);
+        if (isLeft) legLBones = bones;
+        else legRBones = bones;
+        group.add(bones.root);
+        skeletonsToInit.push(bones.skeleton);
+
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = placed.part.regions[region];
+          if (!mesh) continue;
+          const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds);
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+        }
+      } else if (slot === 'acessorio') {
+        const backKind = MOTIFS[placed.part.recipe.familia].costas;
+        const isClassicCape = backKind === 'capa' && Object.keys(placed.part.regions).length > 0;
+        const isClassicWings =
+          (backKind === 'asas_inseto' || backKind === 'asas_ave' || backKind === 'asas_morcego') &&
+          Object.keys(placed.part.regions).length > 0;
+        const isClassicTail = backKind === 'cauda' && Object.keys(placed.part.regions).length > 0;
+
+        if (isClassicCape) {
+          // Mantém o manto/fechos blindados nos ombros e substitui a placa rígida de tecido por física Verlet real!
+          for (const region of MATERIAL_REGIONS) {
+            const mesh = placed.part.regions[region];
+            if (!mesh || region === 'acento') continue;
+            addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'));
+          }
+          const scaleY = Math.max(0.4, placed.scale[1]);
+          const floorLocalY = -placed.socket[1] / scaleY + 0.04;
+          const colliders: ClothCollider[] = [
+            { center: [0, -0.06, 0.06], radius: 0.16 },
+            { center: [0, -0.34, 0.04], radius: 0.17 },
+            { center: [0, -0.64, 0.02], radius: 0.16 },
+          ];
+          mountCapeCloth(group, [0, 0.098, -0.125], placed.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
+        } else if (isClassicWings && !wingBones) {
+          wingBones = createWingBones();
+          group.add(wingBones.root);
+          skeletonsToInit.push(wingBones.skeleton);
+          for (const region of MATERIAL_REGIONS) {
+            const mesh = placed.part.regions[region];
+            if (!mesh) continue;
+            const weights = computeWingSkinWeights(mesh.positions);
+            addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+          }
+        } else if (isClassicTail && !tailBones) {
+          const allPos = mergeRegionPositions(placed.part.regions);
+          const { maxLength, tipDir } = computeTailSkinWeights(allPos);
+          tailBones = createTailBones(maxLength, tipDir);
+          group.add(tailBones.root);
+          skeletonsToInit.push(tailBones.skeleton);
+          for (const region of MATERIAL_REGIONS) {
+            const mesh = placed.part.regions[region];
+            if (!mesh) continue;
+            const { weights } = computeTailSkinWeights(mesh.positions);
+            addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+          }
+        } else {
+          for (const region of MATERIAL_REGIONS) {
+            const mesh = placed.part.regions[region];
+            if (mesh) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'));
+          }
+        }
+      } else {
+        // Cabeça acompanha headAnchor rigidamente (sem distorcer viseira/bico/chifres)
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = placed.part.regions[region];
+          if (mesh) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, slot));
+        }
+      }
+
+      addPartOverlays(group, placed);
     }
-    // Renderiza subpeças anatômicas (cauda na pelve/garupa, asas no dorso alto, pod nas costas).
+
+    // Subpeças anatômicas: cauda pélvica (rig 5 vértebras), asas dorsais (rig 2 asas), pod/capa nas costas (física Verlet!)
     for (const attach of robot.attachments) {
       const group = new THREE.Group();
-      group.position.set(...attach.position);
       group.rotation.set(...attach.rotation);
       group.scale.set(...attach.scale);
       group.name = `anexo:${attach.id}`;
-      for (const region of MATERIAL_REGIONS) {
-        const mesh = attach.regions[region];
-        if (mesh) addMesh(group, mesh, region, attach.palette[region], finish);
+
+      const onPelvis = attach.id === 'tail';
+      const parentAnchor = onPelvis ? pelvisAnchor : chestAnchor;
+      const refWorld = onPelvis ? torsoPos : chestWorld;
+      group.position.set(attach.position[0] - refWorld[0], attach.position[1] - refWorld[1], attach.position[2] - refWorld[2]);
+      parentAnchor.add(group);
+
+      if (attach.id === 'tail') {
+        const allPos = mergeRegionPositions(attach.regions);
+        const { maxLength, tipDir } = computeTailSkinWeights(allPos);
+        tailBones = createTailBones(maxLength, tipDir);
+        group.add(tailBones.root);
+        skeletonsToInit.push(tailBones.skeleton);
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = attach.regions[region];
+          if (!mesh) continue;
+          const { weights } = computeTailSkinWeights(mesh.positions);
+          addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+        }
+      } else if (attach.id === 'wings') {
+        wingBones = createWingBones();
+        group.add(wingBones.root);
+        skeletonsToInit.push(wingBones.skeleton);
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = attach.regions[region];
+          if (!mesh) continue;
+          const weights = computeWingSkinWeights(mesh.positions);
+          addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+        }
+      } else if (attach.id === 'backPod' && custom.dorso.tipo === 'capa') {
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = attach.regions[region];
+          if (!mesh || region === 'acento') continue;
+          addStaticMesh(group, mesh, region, attach.palette[region], finish, pbrFor(region, 'tronco'));
+        }
+        const scaleY = Math.max(0.4, attach.scale[1]);
+        const floorLocalY = -attach.position[1] / scaleY + 0.04;
+        const colliders: ClothCollider[] = [
+          { center: [0, -0.06, 0.12], radius: 0.16 },
+          { center: [0, -0.34, 0.1], radius: 0.17 },
+          { center: [0, -0.64, 0.08], radius: 0.16 },
+        ];
+        mountCapeCloth(group, [0, 0.08, -0.058], attach.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
+      } else {
+        for (const region of MATERIAL_REGIONS) {
+          const mesh = attach.regions[region];
+          if (mesh) addStaticMesh(group, mesh, region, attach.palette[region], finish, pbrFor(region, 'tronco'));
+        }
       }
-      robotGroup.add(group);
     }
-    // Ajusta altura do alvo da câmera suavemente para planos baixos (aranha, centopeia, quadrúpede).
-    const plan = robot.appearance.personalizacao.tronco.plano;
-    target.y = plan === 'centopeia' ? 0.42 : plan === 'aranha' ? 0.56 : plan === 'quadrupede' ? 0.68 : 0.86;
+
+    shaders.pruneUnused();
+
+    // Inicializa matrizes de mundo em pose de repouso (T/A-pose exata) e vincula cada SkinnedMesh ao seu Skeleton!
+    robotGroup.updateMatrixWorld(true);
+    for (const skel of skeletonsToInit) {
+      skel.calculateInverses();
+    }
+    for (const item of pendingBind) {
+      item.mesh.bind(item.skeleton, item.mesh.matrixWorld);
+    }
+
+    const rigCtx = resolveRobotAnimationProfile(robot);
+    const availableAnimations = buildAvailableAnimations(rigCtx);
+    activeAnimation = ensureValidAnimation(activeAnimation, availableAnimations);
+
+    const effLeft = rigCtx.leftArmMode;
+    const effRight = rigCtx.rightArmMode;
+    const leftHasFingers = effLeft === 'padrao' || effLeft === 'membro';
+    const rightHasFingers = effRight === 'padrao' || effRight === 'membro';
+    const leftIsPaw = effLeft === 'pata';
+    const rightIsPaw = effRight === 'pata';
+
+    const armBonesCount = (armLBones ? 8 : 0) + (armRBones ? 8 : 0);
+    const legBonesCount =
+      (legLBones ? legLBones.skeleton.bones.length : 0) + (legRBones ? legRBones.skeleton.bones.length : 0);
+    const tailBoneCount = tailBones ? 5 : 0;
+    const wingBonesCount = wingBones ? 3 : 0;
+    const fingerBoneCount = (armLBones && leftHasFingers ? 5 : 0) + (armRBones && rightHasFingers ? 5 : 0);
+    const pawBoneCount =
+      (legLBones ? 2 : 0) + (legRBones ? 2 : 0) + (armLBones && leftIsPaw ? 2 : 0) + (armRBones && rightIsPaw ? 2 : 0);
+
+    // Ponto de boca do canhão dorsal relativo a chestAnchor (quando equipado com canhao_dorsal)
+    const backAttach = robot.attachments.find((a) => a.id === 'backPod');
+    const dorsalMuzzleLocal = backAttach
+      ? new THREE.Vector3(
+          backAttach.position[0] - chestWorld[0],
+          backAttach.position[1] - chestWorld[1] + 0.16,
+          backAttach.position[2] - chestWorld[2] + 0.44,
+        )
+      : new THREE.Vector3(0, 0.24, 0.28);
+
+    currentRig = {
+      root: robotGroup,
+      pelvisAnchor,
+      chestAnchor,
+      headAnchor,
+      torso: torsoBones,
+      ...(armLBones ? { armL: armLBones } : {}),
+      ...(armRBones ? { armR: armRBones } : {}),
+      ...(legLBones ? { legL: legLBones } : {}),
+      ...(legRBones ? { legR: legRBones } : {}),
+      ...(tailBones ? { tail: tailBones } : {}),
+      ...(wingBones ? { wings: wingBones } : {}),
+      boneCount: 3 + 1 + armBonesCount + legBonesCount + tailBoneCount + wingBonesCount,
+      fingerBoneCount,
+      tailBoneCount,
+      pawBoneCount,
+      helperGroup: rigOverlayRoot,
+      context: rigCtx,
+      availableAnimations,
+      basePelvisPos: new THREE.Vector3(torsoPos[0], torsoPos[1], torsoPos[2]),
+      baseHeadRelChest: new THREE.Vector3(headRelChest[0], headRelChest[1], headRelChest[2]),
+      muzzleLocalL,
+      muzzleLocalR,
+      ...(muzzleBoneL ? { muzzleBoneL } : {}),
+      ...(muzzleBoneR ? { muzzleBoneR } : {}),
+      dorsalMuzzleLocal,
+    };
+
+    currentOverlay = createSkeletonOverlay(currentRig);
+    currentOverlay.group.visible = showSkeleton;
+    rigOverlayRoot.add(currentOverlay.group);
+
+    // Ajusta altura do alvo da câmera suavemente para planos baixos
+    target.y = bodyPlan === 'centopeia' ? 0.42 : bodyPlan === 'aranha' ? 0.56 : bodyPlan === 'quadrupede' ? 0.68 : 0.86;
+
+    // Aplica a pose inicial imediatamente (sem salto visual no primeiro frame)
+    const initialPose = evaluateAnimationPose(activeAnimation, animTime, rigCtx);
+    applyPoseToRig(currentRig, initialPose);
     applyAnimationsToNodes();
+    robotGroup.updateMatrixWorld(true);
+    if (showSkeleton) currentOverlay.update();
   }
 
   function triggerFxForRobot(robot: Robot): void {
@@ -438,7 +1127,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
 
     activeAnims = createSlotAnimations(mode, changed);
 
-    // Cores dinâmicas das partículas puxadas diretamente da paleta emissiva e de destaque do robô!
     const torso = robot.parts.find((p) => p.slot === 'tronco') ?? robot.parts[0];
     const primaryHex = torso?.palette.emissivo ?? '#14b8a6';
     const secondaryHex = torso?.palette.acento ?? '#f59e0b';
@@ -446,7 +1134,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
     const secondaryRgb = hexToRgb01(secondaryHex);
 
     if (mode === 'assemble') {
-      // Explosão festiva de montagem completa: base + núcleo central + cabeça.
       particlePool.burst({
         origin: [0, 0.16, 0],
         count: 52,
@@ -469,7 +1156,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
       });
       triggerShockwave(shockwave, [0, 0.015, 0], 1.55, primaryHex);
     } else {
-      // Troca cirúrgica de peça: rajada de faíscas exatamente no encaixe trocado!
       for (const slot of changed) {
         const placed = robot.parts.find((p) => p.slot === slot);
         if (!placed) continue;
@@ -521,7 +1207,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
     camera.top = half;
     camera.bottom = -half;
     camera.updateProjectionMatrix();
-    // Escala o tamanho das faíscas para manter leitura nítida em 390px e 1440px.
     particleUniforms.uBaseSize.value = Math.max(11, Math.min(20, Math.min(width, height) * 0.022));
     particleUniforms.uPixelRatio.value = renderer.getPixelRatio();
   }
@@ -530,7 +1215,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
   resize();
   setView('iso');
 
-  // Loop de renderização com performance.now() (sem THREE.Clock depreciado) e pacing suave em software WebGL.
   let lastTime = performance.now();
   const startTime = lastTime;
   let rafId = 0;
@@ -541,17 +1225,316 @@ export function createViewport(container: HTMLElement): Viewport | null {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
     const elapsed = (now - startTime) / 1000;
+    animTime += dt * animSpeed;
 
     shaders.update(elapsed);
 
     if (spinning) robotGroup.rotation.y += dt * 0.6;
 
+    // 1. Atualiza rig esquelético + física de capa + VFX de ações (disparo, combate, pulo)
+    if (currentRig && current) {
+      const pose = evaluateAnimationPose(activeAnimation, animTime, currentRig.context);
+      applyPoseToRig(currentRig, pose);
+
+      // Escala e suaviza sombra de contato no chão durante pulo ou voo!
+      const sScale = Math.max(0.42, 1 - pose.airHeight * 0.48);
+      shadow.scale.set(sScale, sScale, 1);
+      shadowMat.opacity = Math.max(0.22, 1 - pose.airHeight * 0.65);
+
+      robotGroup.updateMatrixWorld(true);
+
+      // Física Verlet em tempo real nas capas (reage à gravidade + movimento do peito + fluxo de ar da corrida/pulo/vento!)
+      if (liveCapes.length > 0) {
+        currentRig.chestAnchor.getWorldQuaternion(_chestQuat);
+        for (const cape of liveCapes) {
+          cape.update(dt * Math.max(0.5, animSpeed), _chestQuat, pose.clothAirflow, windStrength);
+        }
+      }
+
+      // VFX de Disparo (clarão de boca + projéteis energéticos + faíscas)
+      const torso = current.parts.find((p) => p.slot === 'tronco') ?? current.parts[0];
+      const energyHex = torso?.palette.emissivo ?? '#38bdf8';
+      const accentHex = torso?.palette.acento ?? '#f59e0b';
+      const energyRgb = hexToRgb01(energyHex);
+      const accentRgb = hexToRgb01(accentHex);
+
+      robotGroup.getWorldQuaternion(_robotQuat);
+      _worldDir.set(0, 0, 1).applyQuaternion(_robotQuat).normalize();
+
+      if (pose.firePulseL > 0.05 && currentRig.muzzleBoneL) {
+        _worldPos.copy(currentRig.muzzleLocalL);
+        currentRig.muzzleBoneL.localToWorld(_worldPos);
+        muzzleL.visible = true;
+        muzzleL.position.copy(_worldPos);
+        const s = 0.65 + pose.firePulseL * 0.95;
+        muzzleL.scale.set(s, s, s);
+        muzzleMatL.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatL.opacity = pose.firePulseL * 0.92;
+        if (prevFireL <= 0.7 && pose.firePulseL > 0.7) {
+          spawnProjectile(_worldPos, _worldDir, energyHex);
+          sound?.playWeaponFire(currentRig.context.rangedLeft ?? 'tiro');
+          particlePool.burst({
+            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+            count: 14,
+            spread: 0.08,
+            speedMin: 0.9,
+            speedMax: 2.3,
+            primaryRgb: energyRgb,
+            secondaryRgb: accentRgb,
+            upwardBias: 0.25,
+          });
+        }
+      } else {
+        muzzleL.visible = false;
+      }
+
+      if (pose.firePulseR > 0.05 && currentRig.muzzleBoneR) {
+        _worldPos.copy(currentRig.muzzleLocalR);
+        currentRig.muzzleBoneR.localToWorld(_worldPos);
+        muzzleR.visible = true;
+        muzzleR.position.copy(_worldPos);
+        const s = 0.65 + pose.firePulseR * 0.95;
+        muzzleR.scale.set(s, s, s);
+        muzzleMatR.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatR.opacity = pose.firePulseR * 0.92;
+        if (prevFireR <= 0.7 && pose.firePulseR > 0.7) {
+          spawnProjectile(_worldPos, _worldDir, energyHex);
+          sound?.playWeaponFire(currentRig.context.rangedRight ?? 'tiro');
+          particlePool.burst({
+            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+            count: 14,
+            spread: 0.08,
+            speedMin: 0.9,
+            speedMax: 2.3,
+            primaryRgb: energyRgb,
+            secondaryRgb: accentRgb,
+            upwardBias: 0.25,
+          });
+        }
+      } else {
+        muzzleR.visible = false;
+      }
+
+      // Disparo do canhão dorsal (ex.: Lobo Quadrúpede com canhao_dorsal nas costas!)
+      if (pose.firePulseDorsal > 0.05) {
+        _worldPos.copy(currentRig.dorsalMuzzleLocal);
+        currentRig.chestAnchor.localToWorld(_worldPos);
+        muzzleD.visible = true;
+        muzzleD.position.copy(_worldPos);
+        const s = 0.78 + pose.firePulseDorsal * 1.1;
+        muzzleD.scale.set(s, s, s);
+        muzzleMatD.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatD.opacity = pose.firePulseDorsal * 0.94;
+        if (prevFireD <= 0.7 && pose.firePulseDorsal > 0.7) {
+          spawnProjectile(_worldPos, _worldDir, energyHex);
+          sound?.playWeaponFire('dorsal');
+          particlePool.burst({
+            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+            count: 18,
+            spread: 0.1,
+            speedMin: 1.0,
+            speedMax: 2.6,
+            primaryRgb: energyRgb,
+            secondaryRgb: accentRgb,
+            upwardBias: 0.25,
+          });
+        }
+      } else {
+        muzzleD.visible = false;
+      }
+
+      // VFX + Áudio de Combate (faíscas + impacto sonoro da arma exata que desferiu o golpe!)
+      if (pose.strikePulse > 0.65 && prevStrike <= 0.65 && pose.strikeSource !== 'tail' && pose.strikeSource !== 'head') {
+        const isLeftStrike = pose.strikeSource === 'left';
+        const bone = isLeftStrike
+          ? (currentRig.armL?.hand ?? currentRig.chestAnchor)
+          : (currentRig.armR?.hand ?? currentRig.armL?.hand ?? currentRig.chestAnchor);
+        bone.getWorldPosition(_worldPos);
+        const meleeKind = isLeftStrike
+          ? (currentRig.context.meleeLeft ?? currentRig.context.meleeRight ?? 'punho')
+          : (currentRig.context.meleeRight ?? currentRig.context.meleeLeft ?? 'punho');
+        sound?.playMeleeImpact(meleeKind);
+        particlePool.burst({
+          origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+          count: 24,
+          spread: 0.14,
+          speedMin: 1.0,
+          speedMax: 2.6,
+          primaryRgb: accentRgb,
+          secondaryRgb: energyRgb,
+          upwardBias: 0.35,
+        });
+        if (currentRig.context.meleeLeft === 'martelo' || currentRig.context.meleeRight === 'martelo') {
+          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.25, accentHex);
+        }
+      }
+
+      // VFX + Áudio de Ataque de Cauda (ferrão de escorpião com faíscas venenosas / lâmina / clava na ponta da 5ª vértebra!)
+      if (pose.tailStrikePulse > 0.62 && prevTailStrike <= 0.62 && currentRig.tail) {
+        currentRig.tail.chain[4].getWorldPosition(_worldPos);
+        sound?.playMeleeImpact(currentRig.context.tailAttackKind ?? 'chicote');
+        const venomRgb: readonly [number, number, number] =
+          currentRig.context.tailAttackKind === 'escorpiao' ? [0.22, 0.96, 0.45] : energyRgb;
+        particlePool.burst({
+          origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+          count: 30,
+          spread: 0.16,
+          speedMin: 1.1,
+          speedMax: 2.9,
+          primaryRgb: venomRgb,
+          secondaryRgb: accentRgb,
+          upwardBias: 0.2,
+        });
+        if (currentRig.context.tailAttackKind === 'clava') {
+          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.3, accentHex);
+        }
+      }
+
+      // VFX + Áudio de Ataque de Cabeça (bicada / mordida / investida de chifre)
+      if (pose.headStrikePulse > 0.62 && prevHeadStrike <= 0.62) {
+        currentRig.headAnchor.getWorldPosition(_worldPos);
+        _worldPos.addScaledVector(_worldDir, 0.18);
+        sound?.playMeleeImpact(currentRig.context.headAttackKind ?? 'bicada');
+        particlePool.burst({
+          origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+          count: 22,
+          spread: 0.12,
+          speedMin: 1.0,
+          speedMax: 2.5,
+          primaryRgb: accentRgb,
+          secondaryRgb: energyRgb,
+          upwardBias: 0.22,
+        });
+        if (currentRig.context.headAttackKind === 'investida_chifre') {
+          triggerShockwave(shockwave, [0, 0.02, 0.25], 1.15, energyHex);
+        }
+      }
+
+      // Áudio de passos sincronizados com a fase exata da marcha/corrida do perfil do robô
+      if (activeAnimation === 'caminhar' || activeAnimation === 'correr') {
+        const stepKind = classifyFootstepKind(currentRig.context.locomotionProfile);
+        if (pose.stepPulseL > 0.62 && prevStepL <= 0.62) {
+          sound?.playFootstep(stepKind);
+        }
+        if (pose.stepPulseR > 0.62 && prevStepR <= 0.62) {
+          sound?.playFootstep(stepKind);
+        }
+      }
+
+      // Áudio contínuo de propulsores / antigravidade / esteiras de tanque
+      const thrusterMode = classifyThrusterMode(
+        currentRig.context.locomotionProfile,
+        currentRig.context.flightMode === 'asas',
+        activeAnimation,
+      );
+      const thrusterIntensity =
+        thrusterMode === 'off'
+          ? 0
+          : Math.max(
+              pose.thrusterPulse,
+              activeAnimation === 'correr' || activeAnimation === 'voo' ? 0.72 : 0.36,
+            );
+      sound?.updateThruster(thrusterIntensity, thrusterMode);
+
+      // VFX contínuo de propulsores / jatos em voo ou pernas foguete
+      if (pose.thrusterPulse > 0.2) {
+        thrusterTimer += dt;
+        if (thrusterTimer >= 0.075) {
+          thrusterTimer = 0;
+          const thrusterNode = currentRig.legL?.foot ?? currentRig.pelvisAnchor;
+          thrusterNode.getWorldPosition(_worldPos);
+          particlePool.burst({
+            origin: [_worldPos.x, Math.max(0.05, _worldPos.y - 0.04), _worldPos.z - 0.06],
+            count: Math.round(5 + pose.thrusterPulse * 6),
+            spread: 0.12,
+            speedMin: 0.5,
+            speedMax: 1.4,
+            primaryRgb: energyRgb,
+            secondaryRgb: [1, 0.85, 0.35],
+            upwardBias: -0.65,
+          });
+        }
+      } else {
+        thrusterTimer = 0;
+      }
+
+      // VFX + Áudio de Pulo (propulsão na decolagem + onda de choque na aterrissagem)
+      if (activeAnimation === 'pular') {
+        if ((pose.jumpPulse > 0.62 && prevJump <= 0.62) || (pose.airHeight > 0.06 && prevAirHeight <= 0.06)) {
+          if (pose.jumpPulse > 0.62 && prevJump <= 0.62) sound?.playJump();
+          if (pose.airHeight > 0.06 && prevAirHeight <= 0.06) {
+            triggerShockwave(shockwave, [0, 0.02, 0], 1.15, energyHex);
+            particlePool.burst({
+              origin: [0, 0.08, 0],
+              count: 26,
+              spread: 0.25,
+              speedMin: 0.8,
+              speedMax: 2.1,
+              primaryRgb: energyRgb,
+              secondaryRgb: accentRgb,
+              upwardBias: 0.8,
+            });
+          }
+        }
+        if ((pose.landPulse > 0.62 && prevLand <= 0.62) || (pose.airHeight <= 0.04 && prevAirHeight > 0.08)) {
+          if (pose.landPulse > 0.62 && prevLand <= 0.62) {
+            const heavy = currentRig.context.locomotionProfile !== 'ave' && currentRig.context.locomotionProfile !== 'aranha';
+            sound?.playLand(heavy);
+          }
+          if (pose.airHeight <= 0.04 && prevAirHeight > 0.08) {
+            triggerShockwave(shockwave, [0, 0.02, 0], 1.35, accentHex);
+            particlePool.burst({
+              origin: [0, 0.06, 0],
+              count: 28,
+              spread: 0.32,
+              speedMin: 0.9,
+              speedMax: 2.2,
+              primaryRgb: accentRgb,
+              secondaryRgb: energyRgb,
+              upwardBias: 0.4,
+            });
+          }
+        }
+      }
+
+      prevFireL = pose.firePulseL;
+      prevFireR = pose.firePulseR;
+      prevFireD = pose.firePulseDorsal;
+      prevStrike = pose.strikePulse;
+      prevTailStrike = pose.tailStrikePulse;
+      prevHeadStrike = pose.headStrikePulse;
+      prevAirHeight = pose.airHeight;
+      prevStepL = pose.stepPulseL;
+      prevStepR = pose.stepPulseR;
+      prevJump = pose.jumpPulse;
+      prevLand = pose.landPulse;
+
+      if (showSkeleton && currentOverlay) {
+        currentOverlay.update();
+      }
+    }
+
+    // 2. Atualiza projéteis em voo
+    for (const p of projectiles) {
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mat.opacity = Math.max(0, 1 - p.life / p.maxLife);
+    }
+
+    // 3. Animações de encaixe/troca de peça
     if (activeAnims.length > 0) {
       const remaining = stepSlotAnimations(activeAnims, dt);
       applyAnimationsToNodes();
       if (remaining === 0) activeAnims = [];
     }
 
+    // 4. Partículas e onda de energia
     if (particlePool.activeCount > 0) {
       particlePool.step(dt);
       posAttr.needsUpdate = true;
@@ -577,7 +1560,6 @@ export function createViewport(container: HTMLElement): Viewport | null {
 
   function scheduleNext(): void {
     if (isSoftwareGl) {
-      // Pacing leve em software WebGL para manter interatividade e capturas fluidas.
       timerId = window.setTimeout(() => {
         rafId = window.requestAnimationFrame(loop);
       }, 32);
@@ -592,11 +1574,16 @@ export function createViewport(container: HTMLElement): Viewport | null {
   }
   rafId = window.requestAnimationFrame(loop);
 
-  // Mantém limpeza limpa se a página for descartada.
   window.addEventListener('beforeunload', () => {
     window.cancelAnimationFrame(rafId);
     window.clearTimeout(timerId);
+    for (const cape of liveCapes) cape.dispose();
     shaders.dispose();
+    boltGeo.dispose();
+    muzzleGeo.dispose();
+    muzzleMatL.dispose();
+    muzzleMatR.dispose();
+    muzzleMatD.dispose();
     particleGeo.dispose();
     particleMat.dispose();
   });
@@ -660,6 +1647,58 @@ export function createViewport(container: HTMLElement): Viewport | null {
       camera.zoom = zoomLevel;
       camera.updateProjectionMatrix();
       controls.update();
+    },
+    setAnimation(id) {
+      const allowed = currentRig?.availableAnimations ?? ANIMATION_OPTIONS;
+      activeAnimation = ensureValidAnimation(id, allowed);
+      animTime = 0;
+      prevFireL = 0;
+      prevFireR = 0;
+      prevFireD = 0;
+      prevStrike = 0;
+      prevTailStrike = 0;
+      prevHeadStrike = 0;
+      prevAirHeight = 0;
+      prevStepL = 0;
+      prevStepR = 0;
+      prevJump = 0;
+      prevLand = 0;
+      if (activeAnimation === 'parado') sound?.updateThruster(0, 'off');
+      if (activeAnimation !== 'disparar') clearProjectiles();
+    },
+    animation: () => activeAnimation,
+    availableAnimations: () => currentRig?.availableAnimations ?? ANIMATION_OPTIONS,
+    setAnimSpeed(speed) {
+      animSpeed = Math.max(0.25, Math.min(2.5, speed));
+    },
+    animSpeed: () => animSpeed,
+    setWind(strength) {
+      windStrength = Math.max(0, Math.min(2.5, strength));
+    },
+    wind: () => windStrength,
+    setShowSkeleton(on) {
+      showSkeleton = on;
+      if (currentOverlay) {
+        currentOverlay.group.visible = on;
+        if (on) currentOverlay.update();
+      }
+    },
+    showSkeleton: () => showSkeleton,
+    rigStats() {
+      return {
+        boneCount: currentRig?.boneCount ?? 0,
+        fingerBoneCount: currentRig?.fingerBoneCount ?? 0,
+        tailBoneCount: currentRig?.tailBoneCount ?? 0,
+        pawBoneCount: currentRig?.pawBoneCount ?? 0,
+        hasCapePhysics: liveCapes.length > 0,
+        animation: activeAnimation,
+        animSpeed,
+        windStrength,
+        showSkeleton,
+        activeProjectiles: projectiles.filter((p) => p.active).length,
+        profileLabel: currentRig?.context.profileLabel ?? 'Bípede Humanoide',
+        availableAnimations: currentRig?.availableAnimations ?? ANIMATION_OPTIONS,
+      };
     },
     fxStats() {
       return {

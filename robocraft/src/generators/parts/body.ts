@@ -4,6 +4,16 @@
 // para garantir peças 100% sólidas, zero peças flutuantes e estética fiel a Medabots / Medarot R.
 
 import { normalize, pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum, pushPolygon, type MeshBuilder } from '../../core/geometry/mesh.ts';
+import {
+  pushBoltRow,
+  pushCurvedLoft,
+  pushHydraulicPiston,
+  pushJointDrum,
+  pushOpticLens,
+  pushSculptedFeather,
+  pushThrusterBell,
+  pushVentGrille,
+} from '../../core/geometry/mecha-details.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { PartModel } from '../../model/catalog.ts';
 import type { Rarity, Vec3 } from '../../model/contract.ts';
@@ -76,51 +86,149 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
     pushCylinder(sketch.regions.acento, { center: [cx, 0.046, -0.004], length: 0.022, radiusBottom: 0.058, radiusTop: 0.054, sides: sides(sketch, 10) });
   }
 
-  // Cabeça esculpida estilo Medarot R: maxilar blindado + cúpula de capacete + aba frontal.
-  const skullW = Math.min(0.282 * scale, (m.esguio ? 0.228 : 0.26) * bulk * rng.nextRange(0.95, 1.05) * scale, twin ? 2 * (0.148 - Math.abs(cx)) : 1);
-  const skullD = (m.esguio ? 0.238 : 0.262) * (twin ? 0.85 : 1);
+  // Cabeça esculpida estilo Medabots (orgânico-mecha com personalidade!):
+  // Contorno curvo em loft contínuo: queixo afilado expressivo -> bochechas esculpidas -> têmporas largas -> cúpula aerodinâmica recuada.
+  const skullW = Math.min(0.278 * scale, (m.esguio ? 0.232 : 0.264) * bulk * rng.nextRange(0.96, 1.04) * scale, twin ? 2 * (0.146 - Math.abs(cx)) : 1);
+  const skullD = (m.esguio ? 0.242 : 0.266) * (twin ? 0.85 : 1);
   const skullBottom = 0.052;
-  const skullTop = twin ? 0.22 : m.esguio ? 0.262 : 0.258;
-  const domeBase = skullBottom + (skullTop - skullBottom) * 0.48;
+  const skullTop = twin ? 0.222 : m.esguio ? 0.264 : 0.262;
+  const domeBase = skullBottom + (skullTop - skullBottom) * 0.5;
+  const hSpan = skullTop - skullBottom;
 
-  pushFrustum(sketch.regions.placa, {
-    center: [cx, (skullBottom + domeBase + 0.022) / 2, 0],
-    length: domeBase + 0.022 - skullBottom,
-    bottom: [skullW * 0.8, skullD * 0.86],
-    top: [skullW, skullD],
-  });
-  pushEllipsoid(sketch.regions.placa, {
-    center: [cx, domeBase, -0.004],
-    radii: [skullW / 2, skullTop - domeBase, skullD / 2 + 0.004],
-    dome: true,
-    exponent: m.esguio ? 0.82 : 0.68,
-  });
-
-  // Placas de bochecha / capacete em camada (LOD0) para quebrar o aspecto de "ovo liso".
-  if (!twin && sketch.lod === 0) {
-    const cheekY = skullBottom + 0.055;
-    for (const side of [-1, 1]) {
-      const sx = sideX(sketch, side, cheekY, 0.015, cx + side * skullW * 0.46, ['placa']);
-      const cxCheek = Math.max(-0.146, Math.min(0.146, sx - side * 0.008));
-      pushFrustum(sketch.regions.placa, {
-        center: [cxCheek, cheekY, 0.012],
-        length: 0.072,
-        bottom: [0.026, skullD * 0.46],
-        top: [0.022, skullD * 0.56],
-      });
-    }
-    // Aba de capacete acima do visor (testa)
-    const browY = skullBottom + (skullTop - skullBottom) * 0.68;
-    const browZ = surfaceFrontZ(sketch, cx, browY, skullD / 2, ['placa']) - 0.008;
+  if (sketch.lod < 2) {
+    // Casco craniano orgânico-mecha contínuo (elimina o visual de "caixa/ovo genérico")
+    pushCurvedLoft(sketch.regions.placa, {
+      points: [
+        [cx, skullBottom + 0.004, 0.012 * scale],
+        [cx, skullBottom + hSpan * 0.34, 0.006 * scale],
+        [cx, domeBase + 0.008, -0.002 * scale],
+        [cx, skullBottom + hSpan * 0.82, -0.014 * scale],
+        [cx, skullTop, -0.018 * scale],
+      ],
+      radii: [
+        [skullW * 0.31, skullD * 0.34],
+        [skullW * 0.46, skullD * 0.47],
+        [skullW * 0.5, skullD * 0.5],
+        [skullW * 0.42, skullD * 0.44],
+        [skullW * 0.14, skullD * 0.16],
+      ],
+      subdivisions: sketch.lod === 0 ? 3 : 2,
+      segments: sketch.lod === 0 ? 18 : 12,
+      exponent: m.esguio ? 0.88 : 0.78,
+    });
+    // Cúpula superior suave fechando a coroa do capacete sem degraus
+    pushEllipsoid(sketch.regions.placa, {
+      center: [cx, domeBase + 0.006, -0.008 * scale],
+      radii: [skullW * 0.49, (skullTop - domeBase) * 0.96, skullD * 0.49],
+      dome: true,
+      exponent: m.esguio ? 0.88 : 0.78,
+    });
+  } else {
     pushFrustum(sketch.regions.placa, {
-      center: [cx, browY, browZ + 0.01],
-      length: 0.028,
-      bottom: [skullW * 0.72, 0.028],
-      top: [skullW * 0.62, 0.024],
+      center: [cx, (skullBottom + domeBase + 0.022) / 2, 0],
+      length: domeBase + 0.022 - skullBottom,
+      bottom: [skullW * 0.72, skullD * 0.78],
+      top: [skullW, skullD],
+    });
+    pushEllipsoid(sketch.regions.placa, {
+      center: [cx, domeBase, -0.004],
+      radii: [skullW / 2, skullTop - domeBase, skullD / 2 + 0.004],
+      dome: true,
+      exponent: m.esguio ? 0.84 : 0.74,
     });
   }
 
-  const visorY = skullBottom + (skullTop - skullBottom) * 0.54;
+  const visorY = skullBottom + hSpan * 0.52;
+
+  // Arquitetura de capacete Medabots em 3 peças (LOD0):
+  // 1) Aba de testa / cowl aerodinâmico avançando sobre os olhos (dá atitude e sombra real!)
+  // 2) Placas curvas envolventes de bochecha moldando um rosto expressivo (orgânico + mecha)
+  // 3) Crista longitudinal sutil no topo + nuca ventilada
+  if (!twin && sketch.lod === 0) {
+    // Cabos hidráulicos laterais do pescoço entrando na base do crânio.
+    for (const side of [-1, 1]) {
+      pushHydraulicPiston(sketch, [cx + side * 0.042, 0.012, -0.012], [cx + side * 0.054, skullBottom + 0.024, -0.008], 0.0065);
+    }
+
+    // Faixa facial escura recuada (cavidade óptica do rosto — faz os olhos saltarem com expressão!)
+    const recessZ = Math.min(0.175, surfaceFrontZ(sketch, cx, visorY, skullD / 2, ['placa']) - 0.006);
+    pushEllipsoid(sketch.regions.junta, {
+      center: [cx, visorY - 0.002, recessZ - 0.016],
+      radii: [skullW * 0.43, 0.036, 0.034],
+      exponent: 0.74,
+    });
+
+    // Bochechas aerodinâmicas curvas abraçando o maxilar (estilo Metabee / Rokusho)
+    const cheekY = skullBottom + 0.048;
+    for (const side of [-1, 1]) {
+      const sx = sideX(sketch, side, cheekY + 0.01, 0.012, cx + side * skullW * 0.47, ['placa']);
+      const cxCheek = Math.max(-0.144, Math.min(0.144, sx - side * 0.006));
+      const fzCheek = Math.min(0.172, surfaceFrontZ(sketch, cx + side * skullW * 0.3, cheekY, skullD / 2, ['placa']) - 0.002);
+      // Curva orgânica da têmpora até a ponta do maxilar
+      pushCurvedLoft(sketch.regions.placa, {
+        points: [
+          [cxCheek, visorY + 0.028, -0.025],
+          [cxCheek, cheekY + 0.014, 0.032],
+          [Math.max(-0.132, Math.min(0.132, cx + side * skullW * 0.3)), cheekY - 0.008, Math.min(0.174, fzCheek + 0.006)],
+          [cx + side * skullW * 0.16, skullBottom + 0.014, Math.min(0.178, fzCheek + 0.008)],
+        ],
+        radii: [
+          [0.016, 0.026],
+          [0.02, 0.032],
+          [0.019, 0.024],
+          [0.014, 0.016],
+        ],
+        subdivisions: 2,
+        segments: 8,
+        exponent: 0.72,
+      });
+      // Entrada de ar lateral recuada na bochecha do capacete
+      const ventX = Math.max(-0.148, Math.min(0.148, cxCheek + side * 0.008));
+      pushVentGrille(sketch, [ventX, cheekY + 0.002, 0.02], [0.012, 0.032, 0.04], 'x', 3);
+    }
+
+    // Aba de capacete (viseira frontal em V esculpido) projetando-se com atitude sobre o visor + crista central do capacete
+    const browY = visorY + 0.034;
+    const browZ = Math.min(0.172, surfaceFrontZ(sketch, cx, browY, skullD / 2, ['placa']) - 0.004);
+    for (const side of [-1, 1]) {
+      pushCurvedLoft(sketch.regions.placa, {
+        points: [
+          [cx, browY - 0.01, Math.min(0.194, browZ + 0.028)],
+          [cx + side * skullW * 0.24, browY + 0.008, Math.min(0.184, browZ + 0.014)],
+          [Math.max(-0.144, Math.min(0.144, cx + side * skullW * 0.46)), browY + 0.014, Math.min(0.165, browZ - 0.016)],
+        ],
+        radii: [
+          [0.018, 0.018],
+          [0.02, 0.02],
+          [0.015, 0.018],
+        ],
+        subdivisions: 2,
+        segments: 8,
+        exponent: 0.68,
+      });
+    }
+    // Emblema frontal da testa (visor câmera central estilo Medabot/Gundam) + nervura aerodinâmica na cúpula
+    pushFrustum(sketch.regions.acento, {
+      center: [cx, browY + 0.018, Math.min(0.192, browZ + 0.014)],
+      length: 0.03,
+      bottom: [skullW * 0.22, 0.024],
+      top: [skullW * 0.12, 0.018],
+    });
+    pushBox(sketch.regions.emissivo, [cx, browY + 0.018, Math.min(0.204, browZ + 0.026)], [skullW * 0.095, 0.013, 0.008]);
+
+    // Cowl occipital traseiro aerodinâmico + dissipadores de nuca (estritamente dentro de z >= -0.174).
+    const backHit = probeSurface(sketch, [cx, skullBottom + 0.088, -0.5], [0, 0, 1], ['placa']);
+    const backZ = Math.max(-0.148, (backHit?.[2] ?? -skullD / 2) + 0.008);
+    pushEllipsoid(sketch.regions.placa, {
+      center: [cx, skullBottom + 0.088, backZ - 0.008],
+      radii: [skullW * 0.34, 0.052, 0.024],
+      exponent: 0.72,
+    });
+    for (const side of [-1, 1]) {
+      pushBox(sketch.regions.junta, [cx + side * skullW * 0.17, skullBottom + 0.072, Math.max(-0.168, backZ - 0.016)], [0.014, 0.052, 0.016]);
+    }
+  }
+
   // Frente real do rosto: detalhes encostam e afundam 6 mm para conexão perfeita.
   const faceAt = (x: number, y: number): number => surfaceFrontZ(sketch, x, y, skullD / 2, ['placa']) - 0.006;
   const frontZ = faceAt(cx, visorY);
@@ -186,48 +294,150 @@ function buildEyes(
   const hi = sketch.lod < 2;
   switch (m.olhos) {
     case 'visor': {
-      const vw = skullW * (m.esguio ? 0.56 : 0.74);
-      const vh = m.esguio ? 0.032 : 0.028;
-      if (hi) pushBox(dark, [cx, visorY, frontZ + 0.004], [vw + 0.016, vh + 0.012, 0.018]);
-      pushBox(glow, [cx, visorY, frontZ + 0.01], [vw, vh, 0.014]);
-      return frontZ + 0.017;
+      // Visor panorâmico envolvente estilo Medabots (curvo acompanhando o rosto + moldura escura + dupla lente interna)
+      const vw = skullW * (m.esguio ? 0.64 : 0.78);
+      const vh = m.esguio ? 0.036 : 0.034;
+      if (hi) {
+        pushEllipsoid(dark, {
+          center: [cx, visorY, frontZ - 0.004],
+          radii: [vw * 0.56, vh * 0.78, 0.026],
+          exponent: 0.66,
+        });
+      }
+      if (sketch.lod === 0) {
+        // Visor curvo em 3 pontos acompanhando a curvatura orgânica da cabeça!
+        const leftX = cx - vw * 0.46;
+        const rightX = cx + vw * 0.46;
+        const sideZ = Math.min(frontZ + 0.004, faceAt(rightX, visorY + 0.004) + 0.012);
+        pushCurvedLoft(glow, {
+          points: [
+            [leftX, visorY + 0.005, sideZ],
+            [cx, visorY - 0.002, Math.min(0.198, frontZ + 0.016)],
+            [rightX, visorY + 0.005, sideZ],
+          ],
+          radii: [
+            [vh * 0.42, 0.01],
+            [vh * 0.52, 0.013],
+            [vh * 0.42, 0.01],
+          ],
+          subdivisions: 3,
+          segments: 8,
+          exponent: 0.68,
+        });
+        // Ponte nasal central esculpida em V dividindo o visor com personalidade heroica!
+        pushFrustum(sketch.regions.placa, {
+          center: [cx, visorY + 0.004, Math.min(0.204, frontZ + 0.02)],
+          length: vh + 0.014,
+          bottom: [0.012, 0.012],
+          top: [0.024, 0.016],
+        });
+      } else {
+        pushBox(glow, [cx, visorY, frontZ + 0.011], [vw, vh, 0.014]);
+      }
+      return frontZ + 0.02;
     }
     case 'fenda': {
-      const vw = skullW * 0.68;
+      // Visor T de cavaleiro / samurai com expressão incisiva e recorte de bochecha
+      const vw = skullW * 0.74;
       if (hi) {
-        pushBox(dark, [cx, visorY, frontZ + 0.003], [vw + 0.014, 0.022, 0.016]);
-        pushBox(dark, [cx, visorY - 0.028, frontZ + 0.003], [0.022, 0.054, 0.016]);
+        pushEllipsoid(dark, {
+          center: [cx, visorY - 0.006, frontZ - 0.002],
+          radii: [vw * 0.54, 0.028, 0.022],
+          exponent: 0.65,
+        });
+        pushBox(dark, [cx, visorY - 0.028, frontZ + 0.004], [0.026, 0.056, 0.018]);
       }
-      pushBox(glow, [cx, visorY, frontZ + 0.009], [vw, 0.012, 0.012]);
-      pushBox(glow, [cx, visorY - 0.028, frontZ + 0.009], [0.012, 0.048, 0.012]);
-      return frontZ + 0.015;
+      for (const side of [-1, 1]) {
+        const x0 = cx + side * 0.008;
+        const x1 = cx + side * vw * 0.48;
+        const z0 = Math.min(0.198, frontZ + 0.014);
+        const z1 = Math.min(0.192, faceAt(x1, visorY + 0.008) + 0.013);
+        pushBeam(glow, [x0, visorY - 0.004, z0], [x1, visorY + 0.008, z1], [0.018, 0.014], [0.012, 0.012]);
+      }
+      pushBox(glow, [cx, visorY - 0.028, frontZ + 0.01], [0.013, 0.048, 0.013]);
+      return frontZ + 0.018;
     }
     case 'olhos_duplos': {
-      if (hi) pushBox(dark, [cx, visorY, frontZ + 0.003], [skullW * 0.8, 0.036, 0.018]);
-      for (const side of [-1, 1]) {
-        const x0 = cx + side * 0.016;
-        const x1 = cx + side * skullW * 0.39;
-        const z0 = faceAt(x0, visorY - 0.007) + 0.009;
-        const z1 = faceAt(x1, visorY + 0.012) + 0.009;
-        pushBeam(glow, [x0, visorY - 0.007, z0], [x1, visorY + 0.012, z1], [0.03, 0.014], [0.016, 0.014]);
+      // Olhos expressivos estilo Metabee / Rokusho: cavidade escura curva + lentes em amêndoa anguladas + pálpebra superior blindada!
+      if (hi) {
+        pushEllipsoid(dark, {
+          center: [cx, visorY - 0.002, frontZ - 0.004],
+          radii: [skullW * 0.44, 0.032, 0.028],
+          exponent: 0.68,
+        });
       }
-      return frontZ + 0.016;
+      for (const side of [-1, 1]) {
+        const xIn = cx + side * 0.015;
+        const xMid = cx + side * skullW * 0.22;
+        const xOut = cx + side * skullW * 0.41;
+        const zIn = Math.min(0.198, faceAt(xIn, visorY - 0.006) + 0.013);
+        const zMid = Math.min(0.198, faceAt(xMid, visorY + 0.002) + 0.015);
+        const zOut = Math.min(0.192, faceAt(xOut, visorY + 0.014) + 0.012);
+        if (sketch.lod === 0) {
+          // Olho curvo expressivo (mais cheio no meio, afilado com garra no canto externo!)
+          pushCurvedLoft(glow, {
+            points: [
+              [xIn, visorY - 0.007, zIn],
+              [xMid, visorY + 0.001, zMid],
+              [xOut, visorY + 0.013, zOut],
+            ],
+            radii: [
+              [0.011, 0.013],
+              [0.018, 0.015],
+              [0.007, 0.009],
+            ],
+            subdivisions: 2,
+            segments: 8,
+            exponent: 0.72,
+          });
+          // Sobrancelha superior expressiva (acento) moldando o olhar determinado
+          pushBeam(sketch.regions.acento, [xIn - side * 0.004, visorY + 0.011, zIn + 0.002], [xOut, visorY + 0.026, zOut + 0.001], [0.013, 0.012], [0.009, 0.01]);
+        } else {
+          pushBeam(glow, [xIn, visorY - 0.006, zIn], [xOut, visorY + 0.012, zOut], [0.032, 0.015], [0.016, 0.015]);
+        }
+      }
+      if (sketch.lod === 0) {
+        // Ponte nasal heroica entre os olhos
+        pushFrustum(sketch.regions.placa, {
+          center: [cx, visorY - 0.005, Math.min(0.204, frontZ + 0.017)],
+          length: 0.036,
+          bottom: [0.014, 0.014],
+          top: [0.024, 0.018],
+        });
+      }
+      return frontZ + 0.02;
     }
     case 'olhos_compostos': {
-      const r = skullW * 0.165;
+      // Grandes olhos expressivos de inseto/besouro (estilo Arcbeetle / Peppercat) com arco superciliar!
+      const r = skullW * 0.175;
       for (const side of [-1, 1]) {
-        const ex = cx + side * skullW * 0.28;
+        const ex = cx + side * skullW * 0.27;
         const ez = faceAt(ex, visorY);
-        if (hi) pushCylinder(dark, { center: [ex, visorY, ez + 0.002], length: 0.024, radiusBottom: r * 1.15, radiusTop: r * 1.05, sides: sides(sketch, 8), axis: 'z' });
-        pushCylinder(glow, { center: [ex, visorY, ez + 0.009], length: 0.026, radiusBottom: r, radiusTop: r * 0.78, sides: sides(sketch, 8), axis: 'z' });
+        pushOpticLens(sketch, [ex, visorY, Math.min(0.192, ez + 0.006)], r * 0.98, 0.022, 'z', 1);
+        if (sketch.lod === 0) {
+          pushBeam(
+            sketch.regions.acento,
+            [cx + side * 0.014, visorY + r * 0.65, Math.min(0.196, ez + 0.014)],
+            [ex + side * r * 0.85, visorY + r * 1.12, Math.min(0.188, ez + 0.008)],
+            [0.014, 0.013],
+            [0.01, 0.011],
+          );
+        }
       }
       return frontZ + 0.022;
     }
     case 'monoolho': {
-      const r = 0.032 * Math.max(0.8, scale);
-      pushCylinder(dark, { center: [cx, visorY, frontZ + 0.004], length: 0.022, radiusBottom: r * 1.38, radiusTop: r * 1.28, sides: sides(sketch, 10), axis: 'z' });
-      pushCylinder(glow, { center: [cx, visorY, frontZ + 0.012], length: 0.018, radiusBottom: r, radiusTop: r * 0.82, sides: sides(sketch, 10), axis: 'z' });
-      return frontZ + 0.021;
+      // Trilho ciclope escuro envolvente + grande lente óptica central expressiva!
+      const r = 0.034 * Math.max(0.8, scale);
+      if (hi) {
+        pushEllipsoid(dark, {
+          center: [cx, visorY, frontZ - 0.002],
+          radii: [skullW * 0.42, r * 1.18, 0.024],
+          exponent: 0.68,
+        });
+      }
+      pushOpticLens(sketch, [cx, visorY, Math.min(0.194, frontZ + 0.008)], r, 0.022, 'z', 1);
+      return frontZ + 0.022;
     }
   }
 }
@@ -245,55 +455,120 @@ function buildMask(
   const { regions } = sketch;
   switch (m.mascara) {
     case 'liso': {
-      // Queixeira discreta (plate de queixo estilo Gundam/Medabot) no LOD0.
+      // Máscara facial esculpida estilo Gundam / Medabot: placa nasal em cunha, fendas respiradoras e queixeira de destaque!
       if (sketch.lod === 0 && skullW > 0.16) {
-        const cz = faceAt(cx, skullBottom + 0.028);
+        const plateY = skullBottom + 0.044;
+        const pz = faceAt(cx, plateY);
+        pushFrustum(regions.placa, {
+          center: [cx, plateY + 0.006, Math.min(0.19, pz + 0.01)],
+          length: 0.048,
+          bottom: [skullW * 0.36, 0.024],
+          top: [skullW * 0.48, 0.022],
+        });
+        // Duas fendas respiradoras horizontais escuras na máscara facial
+        for (const dy of [-0.006, 0.008]) {
+          pushBox(regions.junta, [cx, plateY + dy, Math.min(0.198, pz + 0.018)], [skullW * 0.24, 0.0055, 0.01]);
+        }
+        // Queixeira chanfrada em destaque
+        const cz = faceAt(cx, skullBottom + 0.02);
         pushFrustum(regions.acento, {
-          center: [cx, skullBottom + 0.026, cz + 0.006],
-          length: 0.032,
-          bottom: [skullW * 0.24, 0.018],
-          top: [skullW * 0.34, 0.022],
+          center: [cx, skullBottom + 0.02, Math.min(0.196, cz + 0.012)],
+          length: 0.028,
+          bottom: [skullW * 0.2, 0.018],
+          top: [skullW * 0.3, 0.022],
         });
       }
       return;
     }
     case 'focinho': {
-      // Focinho profundamente encaixado (entra 15 mm no rosto) e nariz cravado na ponta (nunca flutua!).
-      const snoutY = skullBottom + 0.04;
+      // Focinho esculpido de fera (estilo Zoids/Medabot): ponte nasal blindada, mandíbula inferior articulada, narinas e presas!
+      const snoutY = skullBottom + 0.044;
       const fz = faceAt(cx, snoutY);
-      const snoutLen = 0.072;
-      const snoutCenterZ = fz + snoutLen / 2 - 0.012;
+      const snoutLen = 0.074;
+      const snoutCenterZ = Math.min(0.174, fz + snoutLen / 2 - 0.012);
       pushFrustum(regions.placa, {
-        center: [cx, snoutY, snoutCenterZ],
+        center: [cx, snoutY + 0.004, snoutCenterZ],
         length: snoutLen,
         axis: 'z',
-        bottom: [skullW * 0.56, 0.064],
-        top: [skullW * 0.38, 0.044],
+        bottom: [skullW * 0.56, 0.056],
+        top: [skullW * 0.36, 0.038],
+      });
+      // Mandíbula inferior mecânica escura abaixo do focinho superior
+      pushFrustum(regions.junta, {
+        center: [cx, snoutY - 0.022, snoutCenterZ - 0.006],
+        length: snoutLen * 0.82,
+        axis: 'z',
+        bottom: [skullW * 0.46, 0.026],
+        top: [skullW * 0.3, 0.018],
       });
       if (skullW > 0.14) {
-        // Nariz cravado 8 mm dentro da ponta do focinho.
-        const noseZ = snoutCenterZ + snoutLen / 2 - 0.004;
-        pushBox(regions.junta, [cx, snoutY + 0.01, noseZ], [skullW * 0.24, 0.022, 0.016]);
+        const noseZ = Math.min(0.208, snoutCenterZ + snoutLen / 2 - 0.004);
+        pushBox(regions.junta, [cx, snoutY + 0.014, noseZ], [skullW * 0.22, 0.02, 0.016]);
+        if (sketch.lod === 0) {
+          // Ponte nasal blindada em destaque + par de presas frontais
+          pushFrustum(regions.acento, {
+            center: [cx, snoutY + 0.028, snoutCenterZ],
+            length: snoutLen * 0.85,
+            axis: 'z',
+            bottom: [skullW * 0.26, 0.016],
+            top: [skullW * 0.16, 0.014],
+          });
+          for (const side of [-1, 1]) {
+            pushBeam(
+              regions.acento,
+              [cx + side * skullW * 0.14, snoutY - 0.008, Math.min(0.198, noseZ - 0.014)],
+              [cx + side * skullW * 0.12, snoutY - 0.032, Math.min(0.202, noseZ - 0.01)],
+              [0.011, 0.011],
+              [0.002, 0.002],
+            );
+          }
+        }
       }
       return;
     }
     case 'bico': {
-      // Bico de ave de rapina com mandíbula superior curva e inferior curta.
+      // Bico de ave de rapina com mandíbula superior curva (CurvedLoft no LOD0) e inferior curta.
       const fz = faceAt(cx, visorY - 0.024);
-      pushBeam(regions.acento, [cx, visorY - 0.022, fz - 0.014], [cx, visorY - 0.072, Math.min(0.205, fz + 0.082)], [skullW * 0.48, 0.048], [0.008, 0.008]);
+      if (sketch.lod === 0) {
+        pushCurvedLoft(regions.acento, {
+          points: [
+            [cx, visorY - 0.018, fz - 0.014],
+            [cx, visorY - 0.032, Math.min(0.188, fz + 0.044)],
+            [cx, visorY - 0.072, Math.min(0.205, fz + 0.082)],
+          ],
+          radii: [
+            [skullW * 0.24, 0.024],
+            [skullW * 0.15, 0.018],
+            [0.003, 0.003],
+          ],
+          subdivisions: 2,
+          segments: 10,
+          exponent: 0.65,
+        });
+      } else {
+        pushBeam(regions.acento, [cx, visorY - 0.022, fz - 0.014], [cx, visorY - 0.072, Math.min(0.205, fz + 0.082)], [skullW * 0.48, 0.048], [0.008, 0.008]);
+      }
       if (sketch.lod < 2) {
         pushBeam(regions.junta, [cx, visorY - 0.05, fz - 0.01], [cx, visorY - 0.064, Math.min(0.19, fz + 0.052)], [skullW * 0.32, 0.024], [0.006, 0.006]);
       }
       return;
     }
     case 'mandibula': {
-      // Mandíbula escura blindada e presas nascendo de dentro dela.
-      const jawY = skullBottom + 0.032;
+      // Mandíbula escura blindada com grade respiradora + placa de queixo + presas curvas.
+      const jawY = skullBottom + 0.034;
       const fz = faceAt(cx, jawY);
-      pushBox(regions.junta, [cx, jawY, fz + 0.006], [skullW * 0.62, 0.052, 0.024]);
+      pushFrustum(regions.junta, {
+        center: [cx, jawY, Math.min(0.195, fz + 0.008)],
+        length: 0.054,
+        bottom: [skullW * 0.52, 0.028],
+        top: [skullW * 0.64, 0.032],
+      });
+      if (sketch.lod === 0) {
+        pushVentGrille(sketch, [cx, jawY + 0.004, Math.min(0.204, fz + 0.02)], [skullW * 0.36, 0.026, 0.012], 'z', 2);
+      }
       for (const side of [-1, 1]) {
         const fx = cx + side * skullW * 0.21;
-        pushBeam(regions.acento, [fx, jawY + 0.008, fz + 0.008], [cx + side * skullW * 0.17, skullBottom - 0.016, fz + 0.02], [0.022, 0.018], [0.003, 0.003]);
+        pushBeam(regions.acento, [fx, jawY + 0.01, fz + 0.01], [cx + side * skullW * 0.17, skullBottom - 0.018, Math.min(0.206, fz + 0.024)], [0.022, 0.018], [0.003, 0.003]);
       }
       return;
     }
@@ -345,42 +620,86 @@ function buildCrown(
       return;
     }
     case 'chifre': {
-      // Chifre de besouro-rinoceronte (estilo Metabee/Kabuto): base robusta + haste + ponta bifurcada.
+      // Chifre de besouro-rinoceronte (estilo Metabee/Kabuto): base blindada + haste curva suave + ponta bifurcada.
       const p0 = root(0, frontZ - 0.042);
       const p1 = at(0, top + 0.075, frontZ + 0.014);
       const p2 = at(0, top + 0.15, frontZ - 0.006);
-      pushBeam(accent, p0, p1, [0.084, 0.07], [0.056, 0.048]);
-      pushBeam(accent, p1, p2, [0.056, 0.048], [0.036, 0.032]);
+      if (sketch.lod === 0) {
+        pushCurvedLoft(accent, {
+          points: [p0, p1, p2],
+          radii: [
+            [0.042, 0.035],
+            [0.028, 0.024],
+            [0.018, 0.016],
+          ],
+          subdivisions: 3,
+          segments: 12,
+          exponent: 0.56,
+        });
+        pushCylinder(sketch.regions.junta, { center: [p0[0], p0[1] + 0.016, p0[2]], length: 0.022, radiusBottom: 0.044, radiusTop: 0.038, sides: 12 });
+      } else {
+        pushBeam(accent, p0, p1, [0.084, 0.07], [0.056, 0.048]);
+        pushBeam(accent, p1, p2, [0.056, 0.048], [0.036, 0.032]);
+      }
       for (const side of [-1, 1]) {
         pushBeam(accent, [p2[0], p2[1] - 0.012, p2[2]], at(side * 0.04, top + 0.178, frontZ - 0.036), [0.032, 0.028], [0.003, 0.003]);
       }
       return;
     }
     case 'pincas':
-      // Pinças de besouro-veado (estilo Rokusho/Kuwagata) com dente interno.
+      // Pinças de besouro-veado (estilo Rokusho/Kuwagata) com loft curvo contínuo + dente interno.
       for (const side of [-1, 1]) {
         const p0 = root(side * skullW * 0.26, frontZ - 0.036);
         const p1 = at(side * skullW * 0.54, top + 0.07, frontZ + 0.012);
         const p2 = at(side * skullW * 0.28, top + 0.152, frontZ + 0.028);
-        pushBeam(accent, p0, p1, [0.036, 0.032], [0.03, 0.026]);
-        pushBeam(accent, p1, p2, [0.03, 0.026], [0.006, 0.01]);
+        if (sketch.lod === 0) {
+          pushCurvedLoft(accent, {
+            points: [p0, p1, p2],
+            radii: [
+              [0.018, 0.016],
+              [0.015, 0.013],
+              [0.003, 0.005],
+            ],
+            subdivisions: 3,
+            segments: 10,
+            exponent: 0.55,
+          });
+        } else {
+          pushBeam(accent, p0, p1, [0.036, 0.032], [0.03, 0.026]);
+          pushBeam(accent, p1, p2, [0.03, 0.026], [0.006, 0.01]);
+        }
         const toothRoot = lerp3(p1, p2, 0.22);
         pushBeam(accent, toothRoot, at(side * skullW * 0.34, toothRoot[1] - 0.01, toothRoot[2]), [0.02, 0.016], [0.002, 0.002]);
       }
       return;
     case 'chifres_curvos':
-      // Dois chifres enraizados profundamente nas têmporas via sideX, com colarinho metálico na raiz.
+      // Dois chifres curvos contínuos via Catmull-Rom loft enraizados nas têmporas, com colarinho metálico na raiz.
       for (const side of [-1, 1]) {
         const rootY = top - 0.048;
         const sx = sideX(sketch, side, rootY, -0.005, cx + side * skullW * 0.44, ['placa']);
         const p0: Vec3 = [sx - side * 0.018, rootY, -0.005];
-        const p1 = at(side * (skullW * 0.5 + 0.042), top - 0.008, -0.014);
-        const p2 = at(side * (skullW * 0.5 + 0.052), top + 0.072, -0.038);
-        const p3 = at(side * (skullW * 0.5 + 0.028), top + 0.138, -0.072);
+        const p1 = at(side * (skullW * 0.5 + 0.038), top - 0.008, -0.014);
+        const p2 = at(side * (skullW * 0.5 + 0.046), top + 0.072, -0.038);
+        const p3 = at(side * (skullW * 0.5 + 0.026), top + 0.138, -0.072);
         pushCylinder(sketch.regions.junta, { center: [sx - side * 0.004, rootY + 0.006, -0.006], length: 0.028, radiusBottom: 0.026, radiusTop: 0.024, sides: sides(sketch, 8), axis: 'x' });
-        pushBeam(accent, p0, p1, [0.042, 0.04], [0.034, 0.034]);
-        pushBeam(accent, p1, p2, [0.034, 0.034], [0.022, 0.022]);
-        pushBeam(accent, p2, p3, [0.022, 0.022], [0.003, 0.003]);
+        if (sketch.lod === 0) {
+          pushCurvedLoft(accent, {
+            points: [p0, p1, p2, p3],
+            radii: [
+              [0.021, 0.02],
+              [0.017, 0.017],
+              [0.011, 0.011],
+              [0.002, 0.002],
+            ],
+            subdivisions: 3,
+            segments: 12,
+            exponent: 0.72,
+          });
+        } else {
+          pushBeam(accent, p0, p1, [0.042, 0.04], [0.034, 0.034]);
+          pushBeam(accent, p1, p2, [0.034, 0.034], [0.022, 0.022]);
+          pushBeam(accent, p2, p3, [0.022, 0.022], [0.003, 0.003]);
+        }
       }
       return;
     case 'crista_v': {
@@ -446,7 +765,7 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     }
   }
 
-  // Coluna central robusta + anéis abdominais sobrepostos (sem vãos!) + pistões hidráulicos laterais.
+  // Coluna central robusta + anéis abdominais sobrepostos (sem vãos!) + blindagem abdominal segmentada + pistões hidráulicos.
   pushCylinder(sketch.regions.junta, { center: [0, 0.145, -0.008], length: 0.19, radiusBottom: 0.054, radiusTop: 0.054, sides: sides(sketch, 10) });
   for (let i = 0; i < 3; i += 1) {
     pushCylinder(sketch.regions.junta, {
@@ -456,10 +775,19 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
       radiusTop: 0.068 - i * 0.002,
       sides: sides(sketch, 14),
     });
+    if (sketch.lod === 0) {
+      // Placas abdominais segmentadas (estilo Gunpla/Medabot) sobre a cintura mecânica.
+      pushFrustum(i === 1 ? sketch.regions.acento : sketch.regions.placa, {
+        center: [0, 0.116 + i * 0.032, 0.054],
+        length: 0.026,
+        bottom: [0.088 + i * 0.008, 0.034],
+        top: [0.098 + i * 0.008, 0.036],
+      });
+    }
   }
   if (sketch.lod < 2) {
     for (const side of [-1, 1]) {
-      pushCylinder(sketch.regions.acento, { center: [side * 0.066, 0.145, 0.018], length: 0.145, radiusBottom: 0.015, radiusTop: 0.015, sides: sides(sketch, 6) });
+      pushHydraulicPiston(sketch, [side * 0.07, 0.086, 0.018], [side * 0.076, 0.215, 0.016], 0.012);
     }
   }
 
@@ -485,20 +813,25 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     return (hit?.[2] ?? -chestD / 2) + 0.005;
   };
 
-  // Placas peitorais esculpidas (LOD0) dando volume de armadura de mecha ao tronco.
+  // Placas peitorais esculpidas (LOD0) com entradas de ar (louvers), clavículas e trava dorsal da medalha.
   if (sketch.lod === 0) {
     const pecY = chestBottom + (chestTop - chestBottom) * 0.62;
     for (const side of [-1, 1]) {
       const px = side * chestTopW * 0.24;
       const pz = frontAt(pecY, px);
+      const pecZ = Math.min(0.128, pz + 0.008);
       pushFrustum(sketch.regions.placa, {
-        center: [px, pecY, Math.min(0.132, pz + 0.008)],
+        center: [px, pecY, pecZ],
         length: 0.125,
-        bottom: [chestTopW * 0.3, 0.028],
-        top: [chestTopW * 0.35, 0.032],
+        bottom: [chestTopW * 0.3, 0.026],
+        top: [chestTopW * 0.35, 0.03],
       });
+      // Entrada de ar / dissipador peitoral estilo Gundam/Medabot embutido em cada peitoral.
+      pushVentGrille(sketch, [px, pecY - 0.024, Math.min(0.136, pecZ + 0.01)], [chestTopW * 0.2, 0.044, 0.014], 'z', 3);
+      // Rebites nos cantos superiores do peito.
+      pushBoltRow(sketch, [px - side * 0.02, pecY + 0.046, Math.min(0.138, pecZ + 0.012)], [px + side * 0.024, pecY + 0.046, Math.min(0.138, pecZ + 0.012)], 2, 0.005);
     }
-    // Golas de clavícula blindadas nas laterais do pescoço.
+    // Golas de clavícula blindadas + pistões de pescoço nas laterais do colarinho.
     for (const side of [-1, 1]) {
       pushFrustum(sketch.regions.placa, {
         center: [side * chestTopW * 0.24, chestTop + 0.008, -0.004],
@@ -506,12 +839,23 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
         bottom: [chestTopW * 0.24, chestD * 0.56],
         top: [chestTopW * 0.18, chestD * 0.44],
       });
+      // Dissipadores escapulares traseiros.
+      const backScapZ = Math.max(-0.128, backAt(pecY + 0.02, side * chestTopW * 0.24) - 0.004);
+      pushBox(sketch.regions.junta, [side * chestTopW * 0.24, pecY + 0.02, backScapZ], [chestTopW * 0.18, 0.068, 0.016]);
+    }
+    // Placas vertebrais dorsais na espinha inferior.
+    for (let i = 0; i < 3; i += 1) {
+      const sy = 0.115 + i * 0.036;
+      pushBox(sketch.regions.placa, [0, sy, -0.072], [0.052, 0.026, 0.024]);
     }
   }
 
   // Placa da virilha: sondada na frente real do quadril para nunca flutuar.
   const groinZ = surfaceFrontZ(sketch, 0, 0.056, 0.08, ['placa']) - 0.006;
   pushFrustum(sketch.regions.acento, { center: [0, 0.056, groinZ + 0.009], length: 0.086, bottom: [0.052, 0.022], top: [0.092, 0.024] });
+  if (sketch.lod === 0) {
+    pushBox(sketch.regions.junta, [0, 0.092, Math.min(0.128, groinZ + 0.014)], [0.064, 0.018, 0.016]);
+  }
 
   // Colarinho do pescoço (encaixe da cabeça, até y = 0.495 dentro do envelope 0.50).
   pushFrustum(sketch.regions.acento, {
@@ -525,7 +869,7 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
   const hatchY = chestBottom + (chestTop - chestBottom) * 0.6;
   const backZ = backAt(hatchY, 0);
   pushCylinder(sketch.regions.acento, {
-    center: [0, hatchY, Math.max(-0.128, backZ - 0.005)],
+    center: [0, hatchY, Math.max(-0.126, backZ - 0.005)],
     length: 0.024,
     radiusBottom: 0.058,
     radiusTop: 0.052,
@@ -533,13 +877,24 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     axis: 'z',
   });
   pushCylinder(sketch.regions.junta, {
-    center: [0, hatchY, Math.max(-0.134, backZ - 0.012)],
+    center: [0, hatchY, Math.max(-0.132, backZ - 0.012)],
     length: 0.012,
     radiusBottom: 0.036,
     radiusTop: 0.034,
     sides: sides(sketch, 12),
     axis: 'z',
   });
+  if (sketch.lod === 0) {
+    // 4 travas mecânicas ao redor da tampa da medalha.
+    for (let i = 0; i < 4; i += 1) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      pushBox(
+        sketch.regions.junta,
+        [Math.cos(a) * 0.052, hatchY + Math.sin(a) * 0.052, Math.max(-0.13, backZ - 0.008)],
+        [0.014, 0.014, 0.016],
+      );
+    }
+  }
 
   // Motivo do peito (com moldura escura de encaixe + núcleo brilhante).
   const hi = sketch.lod < 2;
@@ -623,27 +978,50 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
     pushCylinder(sketch.regions.junta, { center: [axisX, -0.235, 0], length: 0.4, radiusBottom: thighW * 0.36, radiusTop: thighW * 0.4, sides: sides(sketch, 10) });
   }
 
-  // Blindagem da coxa: casco esculpido com chanfro de armadura + cinto de trava inferior.
+  // Blindagem da coxa: casco esculpido atlético (menos "ovo inchado", mais armadura chanfrada de mecha) + pistão traseiro!
   pushCylinder(sketch.regions.placa, { center: [axisX, -0.23, 0.002], length: hi ? 0.31 : 0.36, radiusBottom: thighW * 0.45, radiusTop: thighW * 0.52, sides: sides(sketch, 12) });
-  const thighArmorW = Math.min(0.158, thighW * (slim ? 1.3 : 1.42));
-  pushEllipsoid(sketch.regions.placa, {
-    center: [axisX, -0.175, 0.006],
-    radii: [thighArmorW / 2, 0.115, Math.min(0.148, thighArmorW * 1.04) / 2],
-    exponent: slim ? 0.7 : 0.6,
+  const thighArmorW = Math.min(0.144, thighW * (slim ? 1.18 : 1.28));
+  pushFrustum(sketch.regions.placa, {
+    center: [axisX, -0.205, 0.006],
+    length: 0.24,
+    bottom: [thighArmorW * 0.84, Math.min(0.132, thighArmorW * 0.9)],
+    top: [thighArmorW, Math.min(0.142, thighArmorW * 1.02)],
   });
-  if (hi) pushBand(sketch.regions.junta, [axisX, -0.31, 0.004], thighW * 0.46 + 0.006, 0.02);
+  if (sketch.lod === 0) {
+    // Placa frontal esculpida da coxa + pistão hidráulico traseiro ligando quadril ao joelho.
+    pushFrustum(sketch.regions.placa, {
+      center: [axisX, -0.215, Math.min(0.068, thighArmorW * 0.44)],
+      length: 0.18,
+      bottom: [thighArmorW * 0.54, 0.024],
+      top: [thighArmorW * 0.66, 0.028],
+    });
+    pushHydraulicPiston(sketch, [axisX, -0.07, -0.044], [axisX, -0.39, -0.038], 0.011);
+    // Dissipador externo da coxa.
+    pushVentGrille(sketch, [Math.min(0.078, axisX + thighArmorW * 0.46), -0.19, 0.004], [0.014, 0.072, 0.048], 'x', 3);
+  }
+  if (hi) pushBand(sketch.regions.junta, [axisX, -0.325, 0.004], thighW * 0.46 + 0.005, 0.02);
 
-  // Joelho mecânico: tambor transversal + esfera interna + joelheira profundamente enraizada.
+  // Joelho mecânico: tambor rotativo detalhado + esfera interna + joelheira em camadas profundamente enraizada.
   const kneeY = -0.43;
-  if (hi) pushCylinder(sketch.regions.junta, { center: [axisX, kneeY, 0], length: thighW * 0.88, radiusBottom: 0.044, radiusTop: 0.044, sides: sides(sketch, 12), axis: 'x' });
-  pushEllipsoid(sketch.regions.junta, { center: [axisX, kneeY, 0], radii: [0.046, 0.046, 0.046] });
+  if (hi) {
+    pushJointDrum(sketch, [axisX, kneeY, 0], Math.min(0.14, thighW * 0.94), 0.042, 'x');
+  }
+  pushEllipsoid(sketch.regions.junta, { center: [axisX, kneeY, 0], radii: [0.045, 0.045, 0.045] });
 
   if (m.perna === 'esporao') {
     // Joelheira blindada em esporão nascendo de dentro do tambor do joelho (z = 0.014).
     pushBeam(sketch.regions.acento, [axisX, kneeY - 0.032, 0.014], [axisX, kneeY + 0.048, 0.115], [0.058, 0.05], [0.006, 0.006]);
   } else {
-    // Joelheira em concha cravada no tambor do joelho (sem vão!).
-    pushEllipsoid(sketch.regions.acento, { center: [axisX, kneeY + 0.004, 0.034], radii: [0.044, 0.052, 0.028], exponent: 0.68 });
+    // Joelheira em concha cravada no tambor do joelho + crista de reforço (LOD0).
+    pushEllipsoid(sketch.regions.acento, { center: [axisX, kneeY + 0.004, 0.034], radii: [0.044, 0.052, 0.028], exponent: 0.62 });
+    if (sketch.lod === 0) {
+      pushFrustum(sketch.regions.placa, {
+        center: [axisX, kneeY + 0.008, 0.05],
+        length: 0.056,
+        bottom: [0.036, 0.018],
+        top: [0.046, 0.022],
+      });
+    }
   }
   addPoint(sketch, 'joelho', [axisX, kneeY, 0], [1, 0, 0], true);
 
@@ -662,14 +1040,27 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
   // Crista frontal da canela e proteção da panturrilha.
   if (m.perna === 'blindada') {
     const shinFront = surfaceFrontZ(sketch, axisX, -0.64, shinW * 0.5, ['placa']) - 0.006;
-    pushEllipsoid(sketch.regions.placa, { center: [axisX, -0.64, shinFront + 0.012], radii: [shinW * 0.4, 0.128, 0.026], exponent: 0.68 });
+    pushEllipsoid(sketch.regions.placa, { center: [axisX, -0.64, shinFront + 0.012], radii: [shinW * 0.4, 0.128, 0.026], exponent: 0.62 });
   } else if (sketch.lod === 0) {
     const shinFront = surfaceFrontZ(sketch, axisX, -0.65, shinW * 0.48, ['placa']) - 0.006;
     pushFrustum(sketch.regions.acento, { center: [axisX, -0.65, shinFront + 0.008], length: 0.18, bottom: [0.036, 0.022], top: [0.046, 0.022] });
   }
   if (sketch.lod === 0) {
-    // Exaustor traseiro da panturrilha, enraizado dentro da bota.
-    pushFrustum(sketch.regions.junta, { center: [axisX, -0.58, -shinW * 0.44], length: 0.095, bottom: [0.044, 0.036], top: [0.056, 0.044] });
+    // Propulsor vernier De Laval traseiro na panturrilha + amortecedores hidráulicos do tornozelo (dentro de z >= -0.122).
+    const calfZ = Math.max(-0.088, -shinW * 0.48);
+    pushFrustum(sketch.regions.junta, { center: [axisX, -0.56, calfZ], length: 0.072, bottom: [0.048, 0.036], top: [0.056, 0.044] });
+    pushThrusterBell(sketch, {
+      center: [axisX, -0.625, calfZ - 0.004],
+      length: 0.068,
+      throatRadius: 0.017,
+      exitRadius: 0.026,
+      axis: 'y',
+      exhaustDir: -1,
+      ribs: 4,
+      glow: true,
+    });
+    // Pistão amortecedor traseiro ligando panturrilha ao calcanhar.
+    pushHydraulicPiston(sketch, [axisX, -0.71, -0.052], [axisX, -0.885, -0.048], 0.009);
   }
 
   for (let i = 0; i < Math.min(level, 2); i += 1) {
@@ -683,27 +1074,53 @@ export function buildLeg(sketch: PartSketch, options: BodyBuildOptions): void {
     pushBox(sketch.regions.emissivo, [axisX, -0.25, thighFront + 0.005], [0.014, 0.105, 0.012]);
   }
 
-  // Anel protetor do tornozelo + junta esférica ligando bota ao pé.
+  // Anel protetor do tornozelo + tambor de articulação ligando bota ao pé.
   pushBand(sketch.regions.acento, [axisX, shinBottom + 0.014, 0.006], Math.min(0.081, (shinW * flare) / 2 + 0.002), 0.024);
-  pushEllipsoid(sketch.regions.junta, { center: [axisX, -0.858, 0.012], radii: [0.052, 0.038, 0.056] });
+  if (sketch.lod === 0) {
+    pushJointDrum(sketch, [axisX, -0.858, 0.01], Math.min(0.145, shinW * 0.96), 0.034, 'x');
+  } else {
+    pushEllipsoid(sketch.regions.junta, { center: [axisX, -0.858, 0.012], radii: [0.052, 0.038, 0.056] });
+  }
 
-  // Pé blindado estilo Medabot: bloco robusto, biqueira esculpida, sola escura tocando exatamente -0,95 m.
+  // Pé blindado articulado estilo Medabot/Gunpla: calcanhar blindado + junta plantar de flexão + biqueira articulada!
   const footLength = slim ? 0.28 : 0.308;
   const footW = Math.min(0.158, (slim ? 0.136 : 0.154) * bulk);
   const footZ = 0.03;
+  // Bloco traseiro / arco plantar
   pushFrustum(sketch.regions.placa, {
-    center: [axisX, -0.903, footZ],
-    length: 0.094,
-    bottom: [footW, footLength],
-    top: [footW * 0.78, footLength * 0.64],
+    center: [axisX, -0.903, footZ - 0.028],
+    length: 0.092,
+    bottom: [footW * 0.96, footLength * 0.64],
+    top: [footW * 0.78, footLength * 0.54],
   });
-  pushEllipsoid(sketch.regions.acento, {
-    center: [axisX, -0.95, footZ + footLength * 0.29],
-    radii: [footW * 0.46, 0.054, footLength * 0.23],
-    dome: true,
-    exponent: 0.72,
+  // Articulação de flexão do antepé (permite dobrar os dedos/biqueira naturalmente na caminhada/corrida!)
+  pushBox(sketch.regions.junta, [axisX, -0.922, footZ + footLength * 0.16], [footW * 0.84, 0.044, 0.042]);
+  // Biqueira blindada dianteira esculpida em dois níveis
+  pushFrustum(sketch.regions.acento, {
+    center: [axisX, -0.916, footZ + footLength * 0.31],
+    length: 0.064,
+    bottom: [footW * 0.94, footLength * 0.36],
+    top: [footW * 0.72, footLength * 0.24],
   });
-  // Sola de tração escura.
+  if (sketch.lod === 0) {
+    // Guarda blindada do peito do pé (instep) + protetores laterais de tornozelo + garras de tração na biqueira!
+    pushFrustum(sketch.regions.placa, {
+      center: [axisX, -0.866, footZ + 0.058],
+      length: 0.046,
+      bottom: [footW * 0.68, 0.08],
+      top: [footW * 0.52, 0.05],
+    });
+    for (const side of [-1, 1]) {
+      pushFrustum(sketch.regions.placa, {
+        center: [Math.min(0.082, Math.max(-0.078, axisX + side * footW * 0.44)), -0.876, footZ - 0.008],
+        length: 0.056,
+        bottom: [0.022, 0.072],
+        top: [0.016, 0.052],
+      });
+    }
+    pushBox(sketch.regions.junta, [axisX, -0.922, Math.max(-0.118, footZ - footLength * 0.44)], [footW * 0.74, 0.044, 0.032]);
+  }
+  // Sola de tração escura segmentada (calcanhar + antepé).
   pushBox(sketch.regions.junta, [axisX, -0.943, footZ], [footW * 0.94, 0.014, footLength * 0.95]);
   if (m.perna === 'esporao') {
     // Esporão de calcanhar enraizado profundamente no calcanhar do pé.
@@ -733,18 +1150,32 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
     top: [packW, 0.132],
   });
   if (sketch.lod === 0) {
-    // Capô superior de admissão e placa central traseira.
+    // Capô superior de admissão + grade radiadora traseira.
     pushFrustum(accent, { center: [0, 0.118, -0.068], length: 0.036, bottom: [packW * 0.66, 0.095], top: [packW * 0.5, 0.072] });
+    pushVentGrille(sketch, [0, -0.02, -0.134], [packW * 0.52, 0.11, 0.016], 'z', 4);
   }
 
-  // Propulsores duplos profundamente cravados no fundo da mochila (topo em -0.13, 3 cm DENTRO da mochila!).
+  // Propulsores duplos De Laval profundamente cravados no fundo da mochila.
   for (const [i, side] of [-1, 1].entries()) {
     const x = side * packW * 0.3;
-    if (hi) {
-      pushCylinder(accent, { center: [x, -0.155, -0.088], length: 0.05, radiusBottom: 0.038, radiusTop: 0.042, sides: sides(sketch, 8) });
+    if (sketch.lod === 0) {
+      pushThrusterBell(sketch, {
+        center: [x, -0.188, -0.088],
+        length: 0.098,
+        throatRadius: 0.03,
+        exitRadius: 0.044,
+        axis: 'y',
+        exhaustDir: -1,
+        ribs: 6,
+        glow: true,
+      });
+    } else {
+      if (hi) {
+        pushCylinder(accent, { center: [x, -0.155, -0.088], length: 0.05, radiusBottom: 0.038, radiusTop: 0.042, sides: sides(sketch, 8) });
+      }
+      pushCylinder(joint, { center: [x, -0.194, -0.088], length: 0.076, radiusBottom: 0.042, radiusTop: 0.03, sides: sides(sketch, 10) });
+      pushCylinder(sketch.regions.emissivo, { center: [x, -0.232, -0.088], length: 0.016, radiusBottom: 0.032, radiusTop: 0.038, sides: sides(sketch, 8) });
     }
-    pushCylinder(joint, { center: [x, -0.194, -0.088], length: 0.076, radiusBottom: 0.042, radiusTop: 0.03, sides: sides(sketch, 10) });
-    pushCylinder(sketch.regions.emissivo, { center: [x, -0.232, -0.088], length: 0.016, radiusBottom: 0.032, radiusTop: 0.038, sides: sides(sketch, 8) });
     addPoint(sketch, `propulsor_${i + 1}`, [x, -0.24, -0.088], [0, -1, 0]);
   }
 
@@ -785,23 +1216,33 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
 
     case 'asas_ave':
       for (const side of [-1, 1]) {
-        const root: Vec3 = [side * (edge * 0.52), 0.055, -0.085];
-        const mid: Vec3 = [side * 0.18, 0.136, -0.155];
-        const tip: Vec3 = [side * 0.28, 0.162, -0.22];
-        if (hi) pushEllipsoid(joint, { center: [side * (edge * 0.78), 0.06, -0.095], radii: [0.032, 0.032, 0.032] });
+        const root: Vec3 = [side * (edge * 0.52), 0.052, -0.085];
+        const mid: Vec3 = [side * 0.165, 0.118, -0.15];
+        const tip: Vec3 = [side * 0.256, 0.138, -0.212];
+        if (hi) pushEllipsoid(joint, { center: [side * (edge * 0.78), 0.056, -0.095], radii: [0.032, 0.032, 0.032] });
         // Carenagem superior da asa (ombro aerodinâmico de falcão mecha).
-        pushBeam(sketch.regions.placa, root, mid, [0.056, 0.028], [0.04, 0.022]);
-        pushBeam(joint, mid, tip, [0.028, 0.02], [0.014, 0.012]);
+        pushBeam(sketch.regions.placa, root, mid, [0.052, 0.026], [0.038, 0.02]);
+        pushBeam(joint, mid, tip, [0.026, 0.018], [0.014, 0.012]);
 
-        // Penas primárias largas e sobrepostas (sem vãos ralos!).
-        const f1Base = lerp3(mid, tip, 0.56);
+        // Penas primárias largas, curvas e sobrepostas + camada secundária de coberteiras no LOD0.
+        const f1Base = lerp3(mid, tip, 0.52);
         const f2Base = lerp3(mid, tip, 0.14);
         const f3Base = lerp3(root, mid, 0.72);
         const f4Base = lerp3(root, mid, 0.38);
-        pushBeam(accent, f1Base, [side * 0.284, 0.068, -0.232], [0.086, 0.015], [0.024, 0.01]);
-        pushBeam(accent, f2Base, [side * 0.268, -0.052, -0.224], [0.092, 0.015], [0.024, 0.01]);
-        pushBeam(accent, f3Base, [side * 0.228, -0.172, -0.208], [0.088, 0.015], [0.022, 0.01]);
-        if (hi) pushBeam(accent, f4Base, [side * 0.168, -0.258, -0.192], [0.08, 0.015], [0.02, 0.01]);
+        if (sketch.lod === 0) {
+          pushSculptedFeather(accent, f1Base, [side * 0.258, 0.054, -0.228], 0.062, 0.018, 0.016, [0, 0, -0.016]);
+          pushSculptedFeather(accent, f2Base, [side * 0.244, -0.056, -0.22], 0.066, 0.018, 0.016, [0, 0, -0.015]);
+          pushSculptedFeather(accent, f3Base, [side * 0.208, -0.172, -0.205], 0.064, 0.018, 0.015, [0, 0, -0.013]);
+          pushSculptedFeather(accent, f4Base, [side * 0.156, -0.254, -0.188], 0.058, 0.016, 0.015, [0, 0, -0.011]);
+          // Coberteiras superiores (segunda camada de penas blindadas na base da asa).
+          pushSculptedFeather(sketch.regions.placa, lerp3(root, mid, 0.45), [side * 0.194, 0.012, -0.182], 0.052, 0.018, 0.016, [0, 0, -0.01]);
+          pushSculptedFeather(sketch.regions.placa, lerp3(mid, tip, 0.22), [side * 0.236, 0.072, -0.208], 0.048, 0.018, 0.015, [0, 0, -0.01]);
+        } else {
+          pushBeam(accent, f1Base, [side * 0.258, 0.054, -0.228], [0.072, 0.015], [0.022, 0.01]);
+          pushBeam(accent, f2Base, [side * 0.244, -0.056, -0.22], [0.076, 0.015], [0.022, 0.01]);
+          pushBeam(accent, f3Base, [side * 0.208, -0.172, -0.205], [0.072, 0.015], [0.02, 0.01]);
+          if (hi) pushBeam(accent, f4Base, [side * 0.156, -0.254, -0.188], [0.066, 0.015], [0.018, 0.01]);
+        }
       }
       break;
 
@@ -866,7 +1307,7 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
     }
 
     case 'cauda': {
-      // Cauda blindada articulada nascendo de dentro da parte traseira inferior da mochila (z = -0.105).
+      // Cauda blindada articulada suave (Catmull-Rom loft + anéis vertebrais no LOD0) nascendo de dentro da mochila.
       const w = 0.076 * bulk;
       const pts: Vec3[] = [
         [0, -0.1, -0.105],
@@ -875,15 +1316,41 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
         [0, -0.285, -0.458],
       ];
       const widths = [w, w * 0.8, w * 0.56, 0.008];
-      for (let i = 0; i + 1 < pts.length; i += 1) {
-        const a = pts[i];
-        const b = pts[i + 1];
-        const wa = widths[i] ?? 0;
-        const wb = widths[i + 1] ?? 0;
-        if (!a || !b) continue;
-        pushBeam(i === pts.length - 2 ? accent : sketch.regions.placa, a, b, [wa, wa * 0.9], [wb, wb * 0.9]);
-        if (i > 0) {
-          pushEllipsoid(joint, { center: a, radii: [wa * 0.55, wa * 0.52, wa * 0.55] });
+      if (sketch.lod === 0) {
+        pushCurvedLoft(sketch.regions.placa, {
+          points: pts,
+          radii: widths.map((wi) => [wi * 0.5, wi * 0.45] as const),
+          subdivisions: 4,
+          segments: 14,
+          exponent: 0.65,
+        });
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const p = pts[i]!;
+          const wi = widths[i] ?? 0.04;
+          // Anel intervertebral rotativo + placa dorsal escamada chanfrada + quilha ventral
+          pushJointDrum(sketch, p, wi * 1.18, wi * 0.52, 'x');
+          pushFrustum(accent, {
+            center: [0, p[1] + wi * 0.48, p[2]],
+            length: 0.03,
+            bottom: [wi * 0.62, 0.056],
+            top: [wi * 0.28, 0.036],
+          });
+        }
+        const tip = pts[pts.length - 1]!;
+        // Ponta em lâmina energética esculpida
+        pushBeam(accent, [0, tip[1] - 0.004, tip[2] + 0.035], [0, tip[1] + 0.024, Math.max(-0.48, tip[2] - 0.02)], [0.022, 0.038], [0.004, 0.006]);
+        pushBox(sketch.regions.emissivo, [0, tip[1] + 0.008, tip[2] + 0.012], [0.018, 0.016, 0.026]);
+      } else {
+        for (let i = 0; i + 1 < pts.length; i += 1) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          const wa = widths[i] ?? 0;
+          const wb = widths[i + 1] ?? 0;
+          if (!a || !b) continue;
+          pushBeam(i === pts.length - 2 ? accent : sketch.regions.placa, a, b, [wa, wa * 0.9], [wb, wb * 0.9]);
+          if (i > 0) {
+            pushEllipsoid(joint, { center: a, radii: [wa * 0.55, wa * 0.52, wa * 0.55] });
+          }
         }
       }
       addPoint(sketch, 'cauda', pts[2] ?? [0, -0.32, -0.345], [0, 0, -1], true);

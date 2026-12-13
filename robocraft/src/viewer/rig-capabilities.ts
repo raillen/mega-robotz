@@ -1,0 +1,860 @@
+// Classificação contextual de capacidades anatômicas e arsenal de um robô montado.
+// Decide 100% deterministicamente:
+// - Qual perfil locomotor o robô usa (humanoide, ave/galinha, macaco, quadrúpede, aranha, centopeia, centauro,
+//   tanque/esteira, rodas, foguete, flutuante, tentáculos, cobra/sereia ou molas)
+// - Quais armas de fogo (ou canhão dorsal) realmente existem — robôs sem arma de fogo NÃO recebem "Disparo"
+// - Qual estilo exato de combate corpo-a-corpo cada braço executa (serra, lâmina, martelo, broca, pinça,
+//   escudo, pata feral, asa-braço, pedipalpo, garra ou punho)
+// - Quais ataques/ações especiais extras são desbloqueados pelos acessórios reais do robô:
+//   * Cauda de escorpião -> "Ataque de Ferrão" (golpe por cima da cabeça com veneno)
+//   * Cauda lâmina / clava / chicote -> "Corte de Cauda" / "Golpe de Clava" / "Chicote de Cauda"
+//   * Asas, foguetes, propulsor ou flutuante -> "Voo / Pairar"
+//   * Bico, presas/quelíceras ou chifres -> "Bicada" / "Mordida Feral" / "Investida de Chifre"
+//   * Escudo ou chassi tanque -> "Guarda Blindada"
+
+import type { Robot } from '../generators/robot.ts';
+import { findModel, type PartModel } from '../model/catalog.ts';
+import {
+  effectiveArmMode,
+  effectiveFootType,
+  effectiveLegLocomotion,
+  type ArmMode,
+  type BodyPlan,
+  type FootType,
+  type LegLocomotion,
+} from '../model/customization.ts';
+import { MOTIFS } from '../model/motifs.ts';
+
+export type AnimationId =
+  | 'parado'
+  | 'caminhar'
+  | 'correr'
+  | 'pular'
+  | 'combate'
+  | 'disparar'
+  | 'ataque_cauda'
+  | 'voo'
+  | 'investida'
+  | 'defesa';
+
+export interface AnimationOption {
+  readonly id: AnimationId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly badge?: string;
+}
+
+export type LocomotionProfile =
+  | 'humanoide'
+  | 'ave'
+  | 'macaco'
+  | 'quadrupede'
+  | 'aranha'
+  | 'centopeia'
+  | 'centauro'
+  | 'tanque'
+  | 'rodas'
+  | 'foguete'
+  | 'flutuante'
+  | 'tentaculos'
+  | 'cobra'
+  | 'mola';
+
+export type RangedWeaponKind = 'none' | 'bazooka' | 'canhao' | 'rajada' | 'tiro' | 'explosivo' | 'optico';
+
+export type MeleeWeaponKind =
+  | 'punho'
+  | 'garra'
+  | 'serra'
+  | 'lamina'
+  | 'martelo'
+  | 'broca'
+  | 'pinca'
+  | 'escudo'
+  | 'pata'
+  | 'asa'
+  | 'pedipalpo';
+
+export type TailAttackKind = 'none' | 'escorpiao' | 'lamina' | 'clava' | 'chicote';
+export type HeadAttackKind = 'none' | 'bicada' | 'mordida' | 'investida_chifre';
+export type FlightMode = 'none' | 'asas' | 'foguete' | 'flutuante';
+
+export interface RigContext {
+  readonly bodyPlan: BodyPlan;
+  readonly locomotion: LegLocomotion;
+  readonly footType: FootType;
+  readonly leftArmMode: ArmMode;
+  readonly rightArmMode: ArmMode;
+  readonly locomotionProfile: LocomotionProfile;
+  readonly rangedLeft: RangedWeaponKind;
+  readonly rangedRight: RangedWeaponKind;
+  readonly hasDorsalCannon: boolean;
+  readonly hasAnyFirearm: boolean;
+  readonly meleeLeft: MeleeWeaponKind;
+  readonly meleeRight: MeleeWeaponKind;
+  readonly tailAttackKind: TailAttackKind;
+  readonly hasTail: boolean;
+  readonly canFly: boolean;
+  readonly flightMode: FlightMode;
+  readonly headAttackKind: HeadAttackKind;
+  readonly hasShield: boolean;
+  readonly profileLabel: string;
+}
+
+function classifyRangedArm(mode: ArmMode, classicModel: PartModel | undefined): RangedWeaponKind {
+  if (mode === 'bazooka') return 'bazooka';
+  if (mode === 'canhao') return 'canhao';
+  // Se o braço foi substituído por qualquer modo não-padrão (serra, lâmina, pata, asa, membro puro, etc.),
+  // a arma clássica do catálogo foi substituída e NÃO existe arma de fogo nesse braço!
+  if (mode !== 'padrao') return 'none';
+  if (!classicModel) return 'none';
+  switch (classicModel.categoria) {
+    case 'tiro':
+      return 'tiro';
+    case 'rajada':
+      return 'rajada';
+    case 'canhao':
+      return 'canhao';
+    case 'explosivo':
+      return 'explosivo';
+    case 'optico':
+      return 'optico';
+    default:
+      return 'none';
+  }
+}
+
+function classifyMeleeArm(
+  mode: ArmMode,
+  handCustom: string,
+  classicModel: PartModel | undefined,
+): MeleeWeaponKind {
+  switch (mode) {
+    case 'serra':
+      return 'serra';
+    case 'lamina':
+      return 'lamina';
+    case 'martelo':
+      return 'martelo';
+    case 'broca':
+      return 'broca';
+    case 'pinca':
+      return 'pinca';
+    case 'escudo':
+      return 'escudo';
+    case 'pata':
+      return 'pata';
+    case 'asa':
+      return 'asa';
+    case 'pedipalpo':
+      return 'pedipalpo';
+    case 'bazooka':
+    case 'canhao':
+      return 'punho';
+    case 'membro':
+      if (handCustom === 'garra') return 'garra';
+      if (handCustom === 'pinca') return 'pinca';
+      return 'punho';
+    case 'padrao':
+    default: {
+      if (classicModel?.categoria === 'lamina') return 'lamina';
+      if (classicModel?.categoria === 'impacto') {
+        if (classicModel.variante === 'martelo') return 'martelo';
+        if (classicModel.variante === 'broca') return 'broca';
+        return 'punho';
+      }
+      if (handCustom === 'garra') return 'garra';
+      if (handCustom === 'pinca') return 'pinca';
+      if (classicModel && MOTIFS[classicModel.familia].mao === 'garra') return 'garra';
+      return 'punho';
+    }
+  }
+}
+
+function resolveLocomotionProfile(
+  bodyPlan: BodyPlan,
+  locomotion: LegLocomotion,
+  footType: FootType,
+  classicLegLoc: PartModel['locomocao'],
+  leftHand: string,
+  rightHand: string,
+  armLenAvg: number,
+): LocomotionProfile {
+  // Locomoções explícitas ou derivadas do plano corporal
+  if (locomotion === 'aranha' || bodyPlan === 'aranha') return 'aranha';
+  if (locomotion === 'centopeia' || bodyPlan === 'centopeia') return 'centopeia';
+  if (locomotion === 'centauro' || bodyPlan === 'centauro') return 'centauro';
+  if (locomotion === 'quadrupede' || bodyPlan === 'quadrupede') return 'quadrupede';
+  if (locomotion === 'ave_reversa' || bodyPlan === 'ave' || footType === 'galinha' || footType === 'ave_rapina') return 'ave';
+  if (locomotion === 'foguete') return 'foguete';
+  if (locomotion === 'tentaculos') return 'tentaculos';
+  if (locomotion === 'cauda_cobra' || locomotion === 'sereia') return 'cobra';
+  if (locomotion === 'mola') return 'mola';
+  if (locomotion === 'esteira' || bodyPlan === 'tanque' || (locomotion === 'padrao' && classicLegLoc === 'esteira')) return 'tanque';
+  if (locomotion === 'rodas' || locomotion === 'monoroda' || (locomotion === 'padrao' && classicLegLoc === 'rodas')) return 'rodas';
+  if (
+    locomotion === 'flutuante' ||
+    locomotion === 'anel_orbital' ||
+    locomotion === 'espiral_energia' ||
+    locomotion === 'pods_flutuantes' ||
+    bodyPlan === 'hover' ||
+    (locomotion === 'padrao' && classicLegLoc === 'flutuante')
+  ) {
+    return 'flutuante';
+  }
+  if (locomotion === 'padrao' && classicLegLoc === 'multipernas') return 'aranha';
+
+  // Primata / Macaco: pés preênseis de macaco ou mãos de macaco com braços alongados
+  if (footType === 'macaco' || ((leftHand === 'macaco' || rightHand === 'macaco') && armLenAvg >= 1.12)) {
+    return 'macaco';
+  }
+  return 'humanoide';
+}
+
+const PROFILE_LABELS: Readonly<Record<LocomotionProfile, string>> = {
+  humanoide: 'Bípede Humanoide',
+  ave: 'Ave / Galinha',
+  macaco: 'Primata / Macaco',
+  quadrupede: 'Fera Quadrúpede',
+  aranha: 'Aracnídeo (8 pernas)',
+  centopeia: 'Miriápode / Centopeia',
+  centauro: 'Centauro (4 patas + tronco)',
+  tanque: 'Blindado / Esteiras',
+  rodas: 'Veloz / Rodas',
+  foguete: 'Aéreo / Foguetes',
+  flutuante: 'Antigravidade / Hover',
+  tentaculos: 'Abissal / Tentáculos',
+  cobra: 'Serpentino / Cobra',
+  mola: 'Saltador / Molas',
+};
+
+/** Resolve o contexto anatômico e o arsenal completo de um robô para condicionar animações e VFX. */
+export function resolveRobotAnimationProfile(robot: Robot): RigContext {
+  const custom = robot.appearance.personalizacao;
+  const bodyPlan = custom.tronco.plano;
+  const locomotion = effectiveLegLocomotion(custom);
+  const footType = effectiveFootType(custom);
+  const leftArmMode = effectiveArmMode(custom, 'bracoEsquerdo');
+  const rightArmMode = effectiveArmMode(custom, 'bracoDireito');
+
+  const modelL = findModel(robot.recipe.pecas.bracoEsquerdo.modelo);
+  const modelR = findModel(robot.recipe.pecas.bracoDireito.modelo);
+  const modelLeg = findModel(robot.recipe.pecas.pernaDireita.modelo);
+  const headPart = robot.parts.find((p) => p.slot === 'cabeca');
+  const backPart = robot.parts.find((p) => p.slot === 'acessorio');
+  const headFam = headPart?.part.recipe.familia ?? 'couraceiro';
+  const backFam = backPart?.part.recipe.familia ?? headFam;
+  const classicBackActive = backPart ? Object.keys(backPart.part.regions).length > 0 : false;
+  const classicBackKind = classicBackActive ? MOTIFS[backFam].costas : null;
+
+  const armLenAvg = (custom.bracoEsquerdo.comprimento + custom.bracoDireito.comprimento) * 0.5;
+  const locomotionProfile = resolveLocomotionProfile(
+    bodyPlan,
+    locomotion,
+    footType,
+    modelLeg?.locomocao,
+    custom.bracoEsquerdo.mao,
+    custom.bracoDireito.mao,
+    armLenAvg,
+  );
+
+  const rangedLeft = classifyRangedArm(leftArmMode, modelL);
+  const rangedRight = classifyRangedArm(rightArmMode, modelR);
+  const hasDorsalCannon = custom.dorso.tipo === 'canhao_dorsal';
+  const hasAnyFirearm = rangedLeft !== 'none' || rangedRight !== 'none' || hasDorsalCannon;
+
+  const meleeLeft = classifyMeleeArm(leftArmMode, custom.bracoEsquerdo.mao, modelL);
+  const meleeRight = classifyMeleeArm(rightArmMode, custom.bracoDireito.mao, modelR);
+
+  // Cauda & tipo de ataque caudal
+  const hasTailAttach = robot.attachments.some((a) => a.id === 'tail');
+  const hasClassicTail = classicBackKind === 'cauda';
+  const hasTail = hasTailAttach || hasClassicTail;
+  let tailAttackKind: TailAttackKind = 'none';
+  if (hasTailAttach) {
+    switch (custom.cauda.tipo) {
+      case 'escorpiao':
+        tailAttackKind = 'escorpiao';
+        break;
+      case 'lamina':
+        tailAttackKind = 'lamina';
+        break;
+      case 'clava':
+        tailAttackKind = 'clava';
+        break;
+      case 'felina':
+      case 'reptil':
+      case 'mecanica':
+      case 'preensil':
+        tailAttackKind = 'chicote';
+        break;
+      case 'leque_penas':
+      default:
+        // Leque de penas de galinha é equilíbrio/adorno, não um chicote/ferrão ofensivo
+        tailAttackKind = 'none';
+        break;
+    }
+  } else if (hasClassicTail) {
+    tailAttackKind = 'chicote';
+  }
+
+  // Voo / Propulsão aérea
+  const hasWingAttach = robot.attachments.some((a) => a.id === 'wings');
+  const hasClassicWings =
+    classicBackKind === 'asas_ave' || classicBackKind === 'asas_morcego' || classicBackKind === 'asas_inseto';
+  const hasJetBack = custom.dorso.tipo === 'propulsor' || custom.asas.tipo === 'jato';
+  const hasWingArms = leftArmMode === 'asa' || rightArmMode === 'asa';
+  let flightMode: FlightMode = 'none';
+  if (locomotionProfile === 'foguete' || hasJetBack) {
+    flightMode = 'foguete';
+  } else if (locomotionProfile === 'flutuante') {
+    flightMode = 'flutuante';
+  } else if (hasWingAttach || hasClassicWings || hasWingArms) {
+    flightMode = 'asas';
+  }
+  const canFly = flightMode !== 'none';
+
+  // Ataque de cabeça (Bicada / Mordida / Investida de Chifre)
+  const mouth = custom.cabeca.boca;
+  const horn = custom.cabeca.chifre;
+  const motifHead = MOTIFS[headFam];
+  let headAttackKind: HeadAttackKind = 'none';
+  if (mouth === 'bico_galinha' || mouth === 'bico_rapina' || (mouth === 'padrao' && motifHead.mascara === 'bico')) {
+    headAttackKind = 'bicada';
+  } else if (
+    mouth === 'presas' ||
+    mouth === 'queliceras' ||
+    mouth === 'mandibula' ||
+    (mouth === 'padrao' && (motifHead.mascara === 'focinho' || motifHead.mascara === 'mandibula'))
+  ) {
+    headAttackKind = 'mordida';
+  } else if (
+    horn === 'unico' ||
+    horn === 'duplo' ||
+    horn === 'curvo' ||
+    horn === 'besouro' ||
+    horn === 'pincas' ||
+    horn === 'galhada' ||
+    (horn === 'padrao' &&
+      (motifHead.coroa === 'chifre' || motifHead.coroa === 'pincas' || motifHead.coroa === 'chifres_curvos'))
+  ) {
+    headAttackKind = 'investida_chifre';
+  }
+  // Se tiver chifre explícito customizado forte (ex.: Dragão, Besouro, Centauro com chifre), prioriza chifre apenas se não tiver bico/presas
+  if (headAttackKind === 'mordida' && (horn === 'besouro' || horn === 'galhada' || horn === 'unico')) {
+    headAttackKind = 'investida_chifre';
+  }
+
+  const hasShield = leftArmMode === 'escudo' || rightArmMode === 'escudo' || locomotionProfile === 'tanque';
+
+  return {
+    bodyPlan,
+    locomotion,
+    footType,
+    leftArmMode,
+    rightArmMode,
+    locomotionProfile,
+    rangedLeft,
+    rangedRight,
+    hasDorsalCannon,
+    hasAnyFirearm,
+    meleeLeft,
+    meleeRight,
+    tailAttackKind,
+    hasTail,
+    canFly,
+    flightMode,
+    headAttackKind,
+    hasShield,
+    profileLabel: PROFILE_LABELS[locomotionProfile],
+  };
+}
+
+/** Cria um RigContext padrão (útil para testes unitários diretos de poses). */
+export function makeRigContext(overrides: Partial<RigContext> = {}): RigContext {
+  const base: RigContext = {
+    bodyPlan: 'humanoide',
+    locomotion: 'padrao',
+    footType: 'padrao',
+    leftArmMode: 'padrao',
+    rightArmMode: 'padrao',
+    locomotionProfile: 'humanoide',
+    rangedLeft: 'tiro',
+    rangedRight: 'tiro',
+    hasDorsalCannon: false,
+    hasAnyFirearm: true,
+    meleeLeft: 'punho',
+    meleeRight: 'punho',
+    tailAttackKind: 'none',
+    hasTail: false,
+    canFly: false,
+    flightMode: 'none',
+    headAttackKind: 'none',
+    hasShield: false,
+    profileLabel: PROFILE_LABELS.humanoide,
+  };
+  const merged = { ...base, ...overrides };
+  const hasAnyFirearm =
+    overrides.hasAnyFirearm ??
+    (merged.rangedLeft !== 'none' || merged.rangedRight !== 'none' || merged.hasDorsalCannon);
+  return {
+    ...merged,
+    hasAnyFirearm,
+    profileLabel: overrides.profileLabel ?? PROFILE_LABELS[merged.locomotionProfile],
+  };
+}
+
+function describeCombat(ctx: RigContext): { label: string; shortLabel: string; description: string } {
+  const weapons = new Set<MeleeWeaponKind>([ctx.meleeLeft, ctx.meleeRight]);
+  if (weapons.has('serra')) {
+    return {
+      label: 'Corte de Serra',
+      shortLabel: 'Serra',
+      description: 'Vibração de alta rotação e cortes diagonais com chuva de faíscas',
+    };
+  }
+  if (weapons.has('martelo')) {
+    return {
+      label: 'Esmagar (Martelo)',
+      shortLabel: 'Martelo',
+      description: 'Impulso elevado e esmagamento pesado com onda de choque no chão',
+    };
+  }
+  if (weapons.has('broca')) {
+    return {
+      label: 'Perfuração (Broca)',
+      shortLabel: 'Broca',
+      description: 'Estocada frontal com rotação contínua da broca e faíscas metálicas',
+    };
+  }
+  if (weapons.has('lamina') && weapons.has('escudo')) {
+    return {
+      label: 'Espada & Escudo',
+      shortLabel: 'Combate',
+      description: 'Guarda tática com escudo combinada a cortes precisos de lâmina',
+    };
+  }
+  if (weapons.has('lamina')) {
+    return {
+      label: 'Esgrima / Lâmina',
+      shortLabel: 'Lâmina',
+      description: 'Combo de cortes diagonais cruzados e estocada rápida',
+    };
+  }
+  if (weapons.has('pinca')) {
+    return {
+      label: 'Pinças / Esmague',
+      shortLabel: 'Pinças',
+      description: 'Avanço agarrador com estalo duplo das pinças blindadas',
+    };
+  }
+  if (ctx.locomotionProfile === 'ave' || weapons.has('asa')) {
+    return {
+      label: 'Ataque de Ave',
+      shortLabel: 'Combate',
+      description: 'Bater frenético de asas com bicadas rápidas e salto com esporas',
+    };
+  }
+  if (ctx.locomotionProfile === 'macaco') {
+    return {
+      label: 'Fúria Primata',
+      shortLabel: 'Combate',
+      description: 'Batida dupla no peito, golpe pesado com braços longos e recuo ágil',
+    };
+  }
+  if (ctx.locomotionProfile === 'quadrupede' || weapons.has('pata')) {
+    return {
+      label: 'Garras Ferais',
+      shortLabel: 'Garras',
+      description: 'Bote baixo com patadas alternadas de garra e avanço de mandíbula',
+    };
+  }
+  if (ctx.locomotionProfile === 'aranha' || weapons.has('pedipalpo')) {
+    return {
+      label: 'Bote Aracnídeo',
+      shortLabel: 'Bote',
+      description: 'Ergue as patas dianteiras e ataca com pedipalpos e quelíceras',
+    };
+  }
+  if (ctx.locomotionProfile === 'centopeia') {
+    return {
+      label: 'Ataque Miriápode',
+      shortLabel: 'Combate',
+      description: 'Corpo erguido em arco com estalo veloz das forcípulas frontais',
+    };
+  }
+  if (weapons.has('garra')) {
+    return {
+      label: 'Rasgo de Garras',
+      shortLabel: 'Garras',
+      description: 'Sequência veloz de cortes cruzados com dedos em garra',
+    };
+  }
+  return {
+    label: 'Combate Corpo-a-Corpo',
+    shortLabel: 'Combate',
+    description: 'Sequência de jab, cruzado e gancho com punhos cerrados',
+  };
+}
+
+function describeFire(ctx: RigContext): { label: string; shortLabel: string; description: string } {
+  const hasBaz = ctx.rangedLeft === 'bazooka' || ctx.rangedRight === 'bazooka';
+  const hasCan = ctx.rangedLeft === 'canhao' || ctx.rangedRight === 'canhao';
+  const hasBurst = ctx.rangedLeft === 'rajada' || ctx.rangedRight === 'rajada';
+  const hasLaser = ctx.rangedLeft === 'optico' || ctx.rangedRight === 'optico';
+  const hasMissile = ctx.rangedLeft === 'explosivo' || ctx.rangedRight === 'explosivo';
+
+  if (ctx.hasDorsalCannon && ctx.rangedLeft === 'none' && ctx.rangedRight === 'none') {
+    return {
+      label: 'Canhão Dorsal',
+      shortLabel: 'Canhão',
+      description: 'Patas firmadas no chão enquanto o canhão das costas dispara rajadas',
+    };
+  }
+  if (hasBaz) {
+    return {
+      label: 'Disparo de Bazooka',
+      shortLabel: 'Bazooka',
+      description: 'Mira pesada no ombro com foguetes, clarão intenso e recuo firme',
+    };
+  }
+  if (hasBurst) {
+    return {
+      label: 'Rajada Contínua',
+      shortLabel: 'Rajada',
+      description: 'Cadência rápida de projéteis com vibração nos canos',
+    };
+  }
+  if (hasMissile) {
+    return {
+      label: 'Salva de Mísseis',
+      shortLabel: 'Mísseis',
+      description: 'Lançamento ritmado de foguetes dos casulos de braço',
+    };
+  }
+  if (hasLaser) {
+    return {
+      label: 'Feixe Óptico',
+      shortLabel: 'Laser',
+      description: 'Mira estabilizada com disparos de alta energia',
+    };
+  }
+  if (hasCan) {
+    return {
+      label: 'Canhão Pesado',
+      shortLabel: 'Canhão',
+      description: 'Tiro de alto calibre com forte recuo nos ombros e tronco',
+    };
+  }
+  return {
+    label: 'Disparo Tático',
+    shortLabel: 'Disparar',
+    description: 'Mira precisa com recuo das armas de fogo e projéteis ao vivo',
+  };
+}
+
+function locomotionCopy(p: LocomotionProfile): {
+  idle: string;
+  walkLabel: string;
+  walkDesc: string;
+  runLabel: string;
+  runDesc: string;
+  jumpLabel: string;
+  jumpDesc: string;
+} {
+  switch (p) {
+    case 'ave':
+      return {
+        idle: 'Cabeça em alertas rápidos, asas recolhidas e equilíbrio em pé de ave',
+        walkLabel: 'Passo de Ave',
+        walkDesc: 'Passada digitígrada com ciscar, balanço de pescoço (head-bob) e asas dobradas',
+        runLabel: 'Disparada de Ave',
+        runDesc: 'Corrida inclinada para frente com asas batendo e pescoço esticado',
+        jumpLabel: 'Voo Rasante',
+        jumpDesc: 'Impulso das garras com batimento frenético de asas no ar',
+      };
+    case 'macaco':
+      return {
+        idle: 'Postura primata curvada, braços soltos e cauda preênsil oscilando',
+        walkLabel: 'Marcha Primata',
+        walkDesc: 'Caminhada curvada apoiando os braços longos (knuckle-walk) e balanço lateral',
+        runLabel: 'Galope Primata',
+        runDesc: 'Corrida em saltos baixos usando braços longos e pés preênseis',
+        jumpLabel: 'Salto Acrobático',
+        jumpDesc: 'Impulso elástico recolhendo joelhos e equilibrando com a cauda',
+      };
+    case 'quadrupede':
+      return {
+        idle: 'Respiração de predador nas 4 patas, foco frontal e cauda alerta',
+        walkLabel: 'Trote Quadrúpede',
+        walkDesc: 'Trote diagonal sincronizado (dianteira D + traseira E) e coluna estável',
+        runLabel: 'Galope Feral',
+        runDesc: 'Galope em saltos com flexão da coluna, pares sincronizados e cauda estendida',
+        jumpLabel: 'Bote Predatório',
+        jumpDesc: 'Agachamento de caça e bote longo projetando as 4 patas',
+      };
+    case 'aranha':
+      return {
+        idle: 'Corpo baixo sobre 8 patas com pedipalpos tateando o terreno',
+        walkLabel: 'Passo Aracnídeo',
+        walkDesc: 'Passada alternada de 8 patas em tetrapodia com corpo rente ao chão',
+        runLabel: 'Arrancada Aracnídea',
+        runDesc: 'Disparada veloz e baixa em cadência alternada das 8 pernas',
+        jumpLabel: 'Salto Aracnídeo',
+        jumpDesc: 'Bote súbito de aranha caçadora estendendo todas as patas no ar',
+      };
+    case 'centopeia':
+      return {
+        idle: 'Segmentos ondulando em repouso com forcípulas e antenas ativas',
+        walkLabel: 'Onda Metacrônica',
+        walkDesc: 'Onda progressiva pelas múltiplas pernas com coleio lateral do corpo',
+        runLabel: 'Avanço Sinuoso',
+        runDesc: 'Deslizamento rápido em S com alta frequência das pernas segmentadas',
+        jumpLabel: 'Bote Erguido',
+        jumpDesc: 'Ergue a parte dianteira em arco e projeta o corpo para frente',
+      };
+    case 'centauro':
+      return {
+        idle: 'Base equina firme nas 4 patas enquanto o tronco humanoide observa',
+        walkLabel: 'Trote de Centauro',
+        walkDesc: 'Trote de 4 patas embaixo mantendo o tronco superior ereto e armado',
+        runLabel: 'Carga de Centauro',
+        runDesc: 'Galope equino veloz com tronco inclinado pronto para investir',
+        jumpLabel: 'Salto Equino',
+        jumpDesc: 'Empinada dianteira e salto amplo sobre obstáculos',
+      };
+    case 'tanque':
+      return {
+        idle: 'Chassi firme nas esteiras com varredura mecânica da torre/tronco',
+        walkLabel: 'Avanço em Esteira',
+        walkDesc: 'Deslocamento suave sobre esteiras com leve vibração e giro de torre',
+        runLabel: 'Carga Blindada',
+        runDesc: 'Aceleração pesada inclinando o chassi com forte arrasto de ar',
+        jumpLabel: 'Impacto Hidráulico',
+        jumpDesc: 'Trava as esteiras, ergue a suspensão e crava o peso no solo',
+      };
+    case 'rodas':
+      return {
+        idle: 'Suspensão ativa sobre rodas pronta para arrancar',
+        walkLabel: 'Rodagem',
+        walkDesc: 'Deslizamento fluido inclinando nas curvas sem passos',
+        runLabel: 'Turbo em Rodas',
+        runDesc: 'Postura aerodinâmica baixa em alta velocidade sobre rodas',
+        jumpLabel: 'Salto com Impulso',
+        jumpDesc: 'Compressão da suspensão e salto acrobático sobre rodas',
+      };
+    case 'foguete':
+      return {
+        idle: 'Pairando suavemente sobre os propulsores das pernas',
+        walkLabel: 'Cruzeiro Aéreo',
+        walkDesc: 'Deslocamento flutuante inclinado para frente com jatos estáveis',
+        runLabel: 'Arrancada Jato',
+        runDesc: 'Inclinação supersônica horizontal com propulsão máxima',
+        jumpLabel: 'Impulso Vertical',
+        jumpDesc: 'Ignição intensa dos foguetes elevando o robô bem alto',
+      };
+    case 'flutuante':
+      return {
+        idle: 'Levitando em estabilidade antigravitacional',
+        walkLabel: 'Deslize Hover',
+        walkDesc: 'Navegação suave suspensa sobre o campo antigravidade',
+        runLabel: 'Avanço Antigravidade',
+        runDesc: 'Inclinação frontal rápida pairando sobre o terreno',
+        jumpLabel: 'Elevação de Campo',
+        jumpDesc: 'Pulso de altitude seguido de descida amortecida',
+      };
+    case 'tentaculos':
+      return {
+        idle: 'Tentáculos ondulando em círculo sustentando o manto',
+        walkLabel: 'Rastejo Abissal',
+        walkDesc: 'Ondulação coordenada dos 8 tentáculos puxando o corpo à frente',
+        runLabel: 'Avanço de Tentáculos',
+        runDesc: 'Impulso rápido ondulatório com tentáculos chicoteando para trás',
+        jumpLabel: 'Impulso de Jato',
+        jumpDesc: 'Recolhe os tentáculos num salto elástico e abre ao pousar',
+      };
+    case 'cobra':
+      return {
+        idle: 'Cauda espiralada sustentando o torso em balanço hipnótico',
+        walkLabel: 'Serpentear',
+        walkDesc: 'Deslizamento lateral contínuo em curva S sem pés',
+        runLabel: 'Avanço Serpentino',
+        runDesc: 'Ondulação rápida rente ao solo em perseguição ágil',
+        jumpLabel: 'Bote de Serpente',
+        jumpDesc: 'Enrola a cauda como mola e projeta o torso num bote veloz',
+      };
+    case 'mola':
+      return {
+        idle: 'Molas vibrando em tensão elástica pronta para saltar',
+        walkLabel: 'Passos Elásticos',
+        walkDesc: 'Pequenos quiques rítmicos alternando as pernas de mola',
+        runLabel: 'Saltos em Sequência',
+        runDesc: 'Quiques longos e velozes com grande impulsão vertical',
+        jumpLabel: 'Super Salto (Mola)',
+        jumpDesc: 'Compressão máxima das molas lançando o robô às alturas',
+      };
+    case 'humanoide':
+    default:
+      return {
+        idle: 'Respiração, varredura de sensores, cauda e capa ao vento',
+        walkLabel: 'Caminhada',
+        walkDesc: 'Passo bípede coordenado com balanço oposto de braços e dedos',
+        runLabel: 'Corrida',
+        runDesc: 'Arrancada bípede inclinada para frente com punhos cerrados',
+        jumpLabel: 'Pulo',
+        jumpDesc: 'Agachamento, impulso vertical, recolhimento e aterrissagem',
+      };
+  }
+}
+
+/** Constrói a lista dinâmica de animações válidas e rotuladas para o robô atual. */
+export function buildAvailableAnimations(ctx: RigContext): readonly AnimationOption[] {
+  const loco = locomotionCopy(ctx.locomotionProfile);
+  const combat = describeCombat(ctx);
+
+  const list: AnimationOption[] = [
+    {
+      id: 'parado',
+      label: 'Parado',
+      shortLabel: 'Parado',
+      description: loco.idle,
+    },
+    {
+      id: 'caminhar',
+      label: loco.walkLabel,
+      shortLabel: 'Mover',
+      description: loco.walkDesc,
+    },
+    {
+      id: 'correr',
+      label: loco.runLabel,
+      shortLabel: 'Correr',
+      description: loco.runDesc,
+    },
+    {
+      id: 'pular',
+      label: loco.jumpLabel,
+      shortLabel: 'Saltar',
+      description: loco.jumpDesc,
+    },
+    {
+      id: 'combate',
+      label: combat.label,
+      shortLabel: combat.shortLabel,
+      description: combat.description,
+    },
+  ];
+
+  // Só oferece Disparo se o robô REALMENTE possui arma de fogo ou canhão dorsal!
+  if (ctx.hasAnyFirearm) {
+    const fire = describeFire(ctx);
+    list.push({
+      id: 'disparar',
+      label: fire.label,
+      shortLabel: fire.shortLabel,
+      description: fire.description,
+      badge: 'Arma',
+    });
+  }
+
+  // Ataque extra de cauda (escorpião, lâmina, clava ou chicote)
+  if (ctx.tailAttackKind === 'escorpiao') {
+    list.push({
+      id: 'ataque_cauda',
+      label: 'Ataque de Ferrão',
+      shortLabel: 'Ferrão',
+      description: 'Arco de escorpião por cima da cabeça com picada venenosa de alta velocidade',
+      badge: 'Cauda',
+    });
+  } else if (ctx.tailAttackKind === 'lamina') {
+    list.push({
+      id: 'ataque_cauda',
+      label: 'Corte de Cauda',
+      shortLabel: 'Cauda',
+      description: 'Giro corporal ágil com varredura cortante da lâmina caudal',
+      badge: 'Cauda',
+    });
+  } else if (ctx.tailAttackKind === 'clava') {
+    list.push({
+      id: 'ataque_cauda',
+      label: 'Golpe de Clava',
+      shortLabel: 'Clava',
+      description: 'Chicote pesado da cauda-clava com impacto sísmico no solo',
+      badge: 'Cauda',
+    });
+  } else if (ctx.tailAttackKind === 'chicote') {
+    list.push({
+      id: 'ataque_cauda',
+      label: 'Chicote de Cauda',
+      shortLabel: 'Cauda',
+      description: 'Varredura articulada pelas 5 vértebras da cauda para repelir alvos',
+      badge: 'Cauda',
+    });
+  }
+
+  // Ação extra de voo para robôs com asas, foguetes ou flutuante
+  if (ctx.canFly) {
+    list.push({
+      id: 'voo',
+      label: ctx.flightMode === 'foguete' ? 'Voo Propulsivo' : ctx.flightMode === 'flutuante' ? 'Pairar Alto' : 'Voo com Asas',
+      shortLabel: 'Voar',
+      description:
+        ctx.flightMode === 'foguete'
+          ? 'Decolagem com jatos ativos e manobra aérea estabilizada'
+          : ctx.flightMode === 'flutuante'
+            ? 'Levitação elevada com varredura tática do campo'
+            : 'Batimento contínuo das asas sustentando o robô no ar',
+      badge: 'Aéreo',
+    });
+  }
+
+  // Ação extra de cabeça (Bicada, Mordida ou Investida de Chifre)
+  if (ctx.headAttackKind === 'bicada') {
+    list.push({
+      id: 'investida',
+      label: 'Bicada Furiosa',
+      shortLabel: 'Bicada',
+      description: 'Estocadas rápidas do pescoço e bico com equilíbrio de asas',
+      badge: 'Cabeça',
+    });
+  } else if (ctx.headAttackKind === 'mordida') {
+    list.push({
+      id: 'investida',
+      label: 'Mordida Feral',
+      shortLabel: 'Mordida',
+      description: 'Avanço frontal veloz cravando presas ou quelíceras no alvo',
+      badge: 'Cabeça',
+    });
+  } else if (ctx.headAttackKind === 'investida_chifre') {
+    list.push({
+      id: 'investida',
+      label: 'Investida de Chifre',
+      shortLabel: 'Investida',
+      description: 'Cabeça abaixada em aríete com chifres apontados e onda de impacto',
+      badge: 'Cabeça',
+    });
+  }
+
+  // Ação extra de defesa para escudo ou tanque
+  if (ctx.hasShield) {
+    list.push({
+      id: 'defesa',
+      label: 'Guarda Blindada',
+      shortLabel: 'Defesa',
+      description: 'Posição fechada erguendo escudo ou couraça frontal contra impactos',
+      badge: 'Escudo',
+    });
+  }
+
+  return list;
+}
+
+/** Garante que a animação ativa existe no robô atual (caso contrário volta para 'parado'). */
+export function ensureValidAnimation(
+  current: AnimationId,
+  available: readonly AnimationOption[],
+): AnimationId {
+  if (available.some((a) => a.id === current)) return current;
+  return 'parado';
+}

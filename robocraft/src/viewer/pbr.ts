@@ -11,10 +11,11 @@
 
 import * as THREE from 'three';
 
-import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
+import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, ZERO_WEATHERING, type MaterialMaps, type PbrWeathering } from '../core/materials/recipes.ts';
 import { fbm } from '../core/materials/noise.ts';
 import type { Finish } from '../model/appearance.ts';
 import type { MaterialRegion } from '../model/contract.ts';
+import type { EffectivePbr, PbrMapChannel, PbrTexturePresetId } from '../model/pbr-material.ts';
 
 export type RenderStyle = 'pbr' | 'estilizado' | 'desenho' | 'ps1' | 'holograma';
 
@@ -180,11 +181,19 @@ const TOON_RAMPS: Readonly<Record<Finish, readonly number[]>> = {
   metalico: [76, 148, 212, 248, 255],
 };
 
-function dataTexture(data: Uint8ClampedArray, size: number, srgb: boolean, anisotropy: number, pixelated = false): THREE.DataTexture {
+function dataTexture(
+  data: Uint8ClampedArray,
+  size: number,
+  srgb: boolean,
+  anisotropy: number,
+  pixelated = false,
+  scale = 1,
+): THREE.DataTexture {
   const texture = new THREE.DataTexture(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size, size, THREE.RGBAFormat);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(1 / MATERIAL_TILE_METERS, 1 / MATERIAL_TILE_METERS);
+  const rep = scale / MATERIAL_TILE_METERS;
+  texture.repeat.set(rep, rep);
   if (pixelated) {
     texture.magFilter = THREE.NearestFilter;
     texture.minFilter = THREE.NearestFilter;
@@ -198,6 +207,111 @@ function dataTexture(data: Uint8ClampedArray, size: number, srgb: boolean, aniso
   texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+const previewCache = new Map<string, string>();
+
+/** Gera miniatura Data URL (64x64) de um canal PBR procedural para visualização ao vivo no editor de imagens PBR. */
+export function bakePbrChannelPreviewUrl(
+  region: MaterialRegion,
+  finish: Finish,
+  hex: string,
+  preset: PbrTexturePresetId,
+  channel: PbrMapChannel,
+  effective?: EffectivePbr,
+): string {
+  const customImg = effective?.imagens[channel];
+  if (customImg) return customImg;
+  const rTag = effective?.customRugosidade ? Math.round(effective.rugosidade * 100) : 'd';
+  const mTag = effective?.customMetalicidade ? Math.round(effective.metalicidade * 100) : 'd';
+  const weather: PbrWeathering = effective
+    ? { desgaste: effective.desgaste, ferrugem: effective.ferrugem, amassado: effective.amassado }
+    : ZERO_WEATHERING;
+  const wTag = `${Math.round(weather.desgaste * 100)}-${Math.round(weather.ferrugem * 100)}-${Math.round(weather.amassado * 100)}`;
+  const key = `${region}|${finish}|${hex}|${preset}|${channel}|${rTag}|${mTag}|${wTag}`;
+  const hit = previewCache.get(key);
+  if (hit) return hit;
+
+  const size = 64;
+  const maps = bakeRegionMaps(region, finish, hex, 1, size, preset, weather);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const imgData = ctx.createImageData(size, size);
+  const out = imgData.data;
+  if (channel === 'baseColor') {
+    out.set(maps.baseColor);
+  } else if (channel === 'normal') {
+    out.set(maps.normal);
+  } else if (channel === 'roughness') {
+    const customR = effective?.customRugosidade ? effective.rugosidade : null;
+    for (let i = 0; i < size * size; i += 1) {
+      const baseG = customR !== null ? Math.round(Math.min(1, Math.max(0.04, customR * ((maps.roughnessDetail[i * 4 + 1] ?? 235) / 235))) * 255) : (maps.metallicRoughness[i * 4 + 1] ?? 128);
+      out[i * 4] = baseG;
+      out[i * 4 + 1] = baseG;
+      out[i * 4 + 2] = baseG;
+      out[i * 4 + 3] = 255;
+    }
+  } else {
+    const customM = effective?.customMetalicidade ? Math.round(effective.metalicidade * 255) : null;
+    for (let i = 0; i < size * size; i += 1) {
+      const v = customM !== null ? customM : (maps.metallicRoughness[i * 4 + 2] ?? 0);
+      out[i * 4] = v;
+      out[i * 4 + 1] = v;
+      out[i * 4 + 2] = v;
+      out[i * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  const url = canvas.toDataURL('image/png');
+  if (previewCache.size > 160) previewCache.clear();
+  previewCache.set(key, url);
+  return url;
+}
+
+/** Redimensiona com segurança uma imagem enviada pelo usuário para até 512×512 (compatível com WebGL e receitas JSON). */
+export function loadUploadedPbrImage(file: File, maxDim = 512): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Selecione um arquivo de imagem PNG, JPG ou WebP.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo de imagem.'));
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) {
+        reject(new Error('Arquivo de imagem vazio.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Imagem corrompida ou formato não suportado.'));
+      img.onload = () => {
+        const w = Math.max(1, img.naturalWidth || img.width);
+        const h = Math.max(1, img.naturalHeight || img.height);
+        const ratio = Math.min(1, maxDim / Math.max(w, h));
+        const tw = Math.max(16, Math.round(w * ratio));
+        const th = Math.max(16, Math.round(h * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(src);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, tw, th);
+        let url = canvas.toDataURL('image/png');
+        if (url.length > 900_000) url = canvas.toDataURL('image/jpeg', 0.88);
+        resolve(url);
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /** Injeta luz de contorno Fresnel suave (usada em Estilizado HQ e Anime / Cel). */
@@ -274,14 +388,21 @@ function createHologramMaterial(hex: string, region: MaterialRegion, timeUniform
       uBoost: { value: region === 'emissivo' ? 1.85 : region === 'acento' ? 1.2 : 1.0 },
     },
     vertexShader: `
+      #include <common>
+      #include <skinning_pars_vertex>
       varying vec3 vWorldPos;
       varying vec3 vViewNormal;
       varying vec3 vViewDir;
       void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        #include <beginnormal_vertex>
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
         vWorldPos = worldPos.xyz;
         vec4 mvPos = viewMatrix * worldPos;
-        vViewNormal = normalize(normalMatrix * normal);
+        vViewNormal = normalize(normalMatrix * objectNormal);
         vViewDir = normalize(-mvPos.xyz);
         gl_Position = projectionMatrix * mvPos;
       }
@@ -328,11 +449,16 @@ function boostSaturation(hex: string, satDelta: number, lightDelta: number): THR
 export class PbrMaterials {
   private readonly mapsCache = new Map<string, MaterialMaps>();
   private readonly matCache = new Map<string, THREE.Material>();
+  private readonly customImageCache = new Map<string, HTMLImageElement>();
+  private readonly usedKeys = new Set<string>();
   private readonly clearcoatNormal: THREE.DataTexture;
   private readonly ramps: Record<Finish, THREE.DataTexture>;
   readonly timeUniform = { value: 0 };
 
-  constructor(private readonly anisotropy: number) {
+  constructor(
+    private readonly anisotropy: number,
+    private readonly onTextureLoaded?: () => void,
+  ) {
     this.clearcoatNormal = makeClearcoatNormalMap(128);
     this.ramps = {
       fosco: makeToonRamp(TOON_RAMPS.fosco),
@@ -341,28 +467,128 @@ export class PbrMaterials {
     };
   }
 
-  private mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialMaps {
-    const key = `${region}|${hex}|${finish}`;
+  /** Marca o início de uma reconstrução de cena para poda segura de materiais antigos. */
+  beginBuild(): void {
+    this.usedKeys.clear();
+  }
+
+  /** Remove materiais cacheados que não estão mais em uso caso o cache ultrapasse o teto (evita vazamento ao arrastar sliders). */
+  pruneUnused(maxEntries = 110): void {
+    if (this.matCache.size <= maxEntries) return;
+    for (const [key, material] of this.matCache.entries()) {
+      if (this.matCache.size <= maxEntries) break;
+      if (this.usedKeys.has(key)) continue;
+      this.disposeMaterial(material);
+      this.matCache.delete(key);
+    }
+  }
+
+  private disposeMaterial(material: THREE.Material): void {
+    const m = material as THREE.MeshPhysicalMaterial;
+    for (const tex of new Set([m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.emissiveMap])) {
+      if (tex && tex !== this.clearcoatNormal) tex.dispose();
+    }
+    material.dispose();
+  }
+
+  private mapsFor(
+    region: MaterialRegion,
+    hex: string,
+    finish: Finish,
+    preset: PbrTexturePresetId = 'padrao',
+    weathering: PbrWeathering = ZERO_WEATHERING,
+  ): MaterialMaps {
+    const wKey = `${Math.round(weathering.desgaste * 100)}-${Math.round(weathering.ferrugem * 100)}-${Math.round(weathering.amassado * 100)}`;
+    const key = `${region}|${hex}|${finish}|${preset}|${wKey}`;
     let maps = this.mapsCache.get(key);
     if (!maps) {
-      maps = bakeRegionMaps(region, finish, hex);
+      if (this.mapsCache.size > 96) this.mapsCache.clear();
+      maps = bakeRegionMaps(region, finish, hex, 1, 256, preset, weathering);
       this.mapsCache.set(key, maps);
     }
     return maps;
   }
 
-  get(region: MaterialRegion, hex: string, finish: Finish, style: RenderStyle = 'pbr'): THREE.Material {
-    const key = `${style}|${region}|${hex}|${finish}`;
+  private customImageTexture(dataUrl: string, srgb: boolean, scale: number, pixelated = false): THREE.Texture {
+    let img = this.customImageCache.get(dataUrl);
+    const tex = new THREE.Texture();
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    const rep = scale / MATERIAL_TILE_METERS;
+    tex.repeat.set(rep, rep);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    if (pixelated) {
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+    } else {
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
+      tex.anisotropy = this.anisotropy;
+    }
+
+    if (img) {
+      tex.image = img;
+      if (img.complete && img.naturalWidth > 0) {
+        tex.needsUpdate = true;
+      } else {
+        img.addEventListener(
+          'load',
+          () => {
+            tex.needsUpdate = true;
+            this.onTextureLoaded?.();
+          },
+          { once: true },
+        );
+      }
+      return tex;
+    }
+
+    img = new Image();
+    if (this.customImageCache.size > 48) this.customImageCache.clear();
+    this.customImageCache.set(dataUrl, img);
+    tex.image = img;
+    img.onload = () => {
+      tex.needsUpdate = true;
+      this.onTextureLoaded?.();
+    };
+    img.src = dataUrl;
+    return tex;
+  }
+
+  get(
+    region: MaterialRegion,
+    hex: string,
+    finish: Finish,
+    style: RenderStyle = 'pbr',
+    effective?: EffectivePbr,
+  ): THREE.Material {
+    const pbrKey = effective?.cacheKey ?? 'default';
+    const key = `${style}|${region}|${hex}|${finish}|${pbrKey}`;
+    this.usedKeys.add(key);
     const hit = this.matCache.get(key);
     if (hit) return hit;
+
+    const preset: PbrTexturePresetId = effective?.texturaPreset ?? 'padrao';
+    const scale = effective?.escalaTextura ?? 1;
+    const weathering: PbrWeathering = effective
+      ? { desgaste: effective.desgaste, ferrugem: effective.ferrugem, amassado: effective.amassado }
+      : ZERO_WEATHERING;
+    const customAlbedo = effective?.imagens.baseColor;
+    const customNormal = effective?.imagens.normal;
+    const customRough = effective?.imagens.roughness;
+    const customMetal = effective?.imagens.metalness;
 
     let material: THREE.Material;
 
     if (style === 'holograma') {
       material = createHologramMaterial(hex, region, this.timeUniform);
     } else if (style === 'ps1') {
-      const maps = this.mapsFor(region, hex, finish);
-      const map = dataTexture(maps.baseColor, maps.size, true, 1, true);
+      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const map = customAlbedo
+        ? this.customImageTexture(customAlbedo, true, scale, true)
+        : dataTexture(maps.baseColor, maps.size, true, 1, true, scale);
       if (region === 'emissivo') {
         material = new THREE.MeshBasicMaterial({ map });
       } else {
@@ -373,8 +599,10 @@ export class PbrMaterials {
       if (region === 'emissivo') {
         material = new THREE.MeshBasicMaterial({ color: boostSaturation(hex, 0.14, 0.04) });
       } else {
-        const maps = this.mapsFor(region, hex, finish);
-        const map = dataTexture(maps.baseColor, maps.size, true, this.anisotropy);
+        const maps = this.mapsFor(region, hex, finish, preset, weathering);
+        const map = customAlbedo
+          ? this.customImageTexture(customAlbedo, true, scale)
+          : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
         const toon = new THREE.MeshToonMaterial({
           color: boostSaturation('#ffffff', 0, 0.02),
           map,
@@ -384,69 +612,137 @@ export class PbrMaterials {
         material = toon;
       }
     } else if (style === 'estilizado') {
-      const maps = this.mapsFor(region, hex, finish);
-      const map = dataTexture(maps.baseColor, maps.size, true, this.anisotropy);
+      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const map = customAlbedo
+        ? this.customImageTexture(customAlbedo, true, scale)
+        : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
       if (region === 'emissivo') {
+        const glow = effective?.customBrilho ? 0.4 + effective.brilho * 3.2 : 2.2;
         material = new THREE.MeshStandardMaterial({
           color: '#10141b',
-          emissive: boostSaturation(hex, 0.2, 0.1),
+          emissive: customAlbedo ? new THREE.Color('#ffffff') : boostSaturation(hex, 0.2, 0.1),
           emissiveMap: map,
-          emissiveIntensity: 2.2,
-          roughness: 0.2,
-          metalness: 0,
+          emissiveIntensity: glow,
+          roughness: effective?.customRugosidade ? effective.rugosidade : 0.2,
+          metalness: effective?.customMetalicidade ? effective.metalicidade : 0,
         });
       } else {
-        // Estilizado HQ: acabamento vinil colecionável / Bandai Hi-Metal R, menos ruído áspero e forte luz de borda Fresnel.
+        const normalTex = customNormal
+          ? this.customImageTexture(customNormal, false, scale)
+          : dataTexture(maps.normal, maps.size, false, this.anisotropy, false, scale);
+        const nScale = effective ? effective.forcaNormal * 0.45 : 0.24;
+        const brilho = effective?.customBrilho ? effective.brilho : region === 'placa' ? 0.35 : 0.1;
         const phys = new THREE.MeshPhysicalMaterial({
-          color: boostSaturation('#ffffff', 0, 0.08),
+          color: customAlbedo ? new THREE.Color('#ffffff') : boostSaturation('#ffffff', 0, 0.08),
           map,
-          normalMap: dataTexture(maps.normal, maps.size, false, this.anisotropy),
-          normalScale: new THREE.Vector2(0.24, 0.24),
-          roughness: region === 'junta' ? 0.3 : 0.42,
-          metalness: region === 'junta' ? 0.55 : 0.04,
-          clearcoat: region === 'placa' ? 0.35 : 0.1,
-          clearcoatRoughness: 0.26,
+          normalMap: normalTex,
+          normalScale: new THREE.Vector2(nScale, nScale),
+          roughness: effective?.customRugosidade ? effective.rugosidade : region === 'junta' ? 0.3 : 0.42,
+          metalness: effective?.customMetalicidade ? effective.metalicidade : region === 'junta' ? 0.55 : 0.04,
+          clearcoat: brilho,
+          clearcoatRoughness: Math.max(0.04, 0.4 - brilho * 0.34),
           sheen: region === 'placa' || region === 'acento' ? 0.45 : 0,
           sheenRoughness: 0.5,
           sheenColor: new THREE.Color('#e0f2fe'),
-          envMapIntensity: 0.85,
+          envMapIntensity: effective?.customBrilho ? 0.5 + brilho * 1.35 : 0.85,
         });
         injectRimShader(phys, `robocraft-stylized-${region}`, region === 'junta' ? 0.46 : 0.52, 2.05, false);
         material = phys;
       }
     } else {
-      // PBR Estúdio (VehicleCraft): mapas assados + casca de laranja em 2 camadas + anisotropia + iridescência.
-      const maps = this.mapsFor(region, hex, finish);
-      const map = dataTexture(maps.baseColor, maps.size, true, this.anisotropy);
+      // PBR Estúdio (VehicleCraft): mapas assados + controles avançados de rugosidade/metal/brilho + desgaste/ferrugem/amassado!
+      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const map = customAlbedo
+        ? this.customImageTexture(customAlbedo, true, scale)
+        : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
       if (region === 'emissivo') {
+        const glow = effective?.customBrilho ? 0.35 + effective.brilho * 3.1 : 1.75;
         material = new THREE.MeshStandardMaterial({
           color: '#101215',
           emissive: '#ffffff',
           emissiveMap: map,
-          emissiveIntensity: 1.75,
-          roughness: 0.28,
-          metalness: 0,
+          emissiveIntensity: glow,
+          roughness: effective?.customRugosidade ? effective.rugosidade : 0.28,
+          metalness: effective?.customMetalicidade ? effective.metalicidade : 0,
         });
       } else {
-        const coat = clearcoatFor(finish, region);
-        const mrTex = dataTexture(maps.metallicRoughness, maps.size, false, this.anisotropy);
+        const normalTex = customNormal
+          ? this.customImageTexture(customNormal, false, scale)
+          : dataTexture(maps.normal, maps.size, false, this.anisotropy, false, scale);
+        const normalStr = effective ? effective.forcaNormal : 0.85;
+
+        const useScalarPbr = Boolean(
+          effective && (effective.customRugosidade || effective.customMetalicidade || customRough || customMetal),
+        );
+
+        let roughnessMap: THREE.Texture | null = null;
+        let metalnessMap: THREE.Texture | null = null;
+        let roughness = 1;
+        let metalness = 1;
+
+        if (!useScalarPbr) {
+          const mrTex = dataTexture(maps.metallicRoughness, maps.size, false, this.anisotropy, false, scale);
+          roughnessMap = mrTex;
+          metalnessMap = mrTex;
+          roughness = 1;
+          metalness = 1;
+        } else {
+          if (customRough) {
+            roughnessMap = this.customImageTexture(customRough, false, scale);
+            roughness = effective!.customRugosidade ? Math.min(1, Math.max(0.04, effective!.rugosidade * 1.15)) : 1.0;
+          } else {
+            roughnessMap = dataTexture(maps.roughnessDetail, maps.size, false, this.anisotropy, false, scale);
+            roughness = effective!.rugosidade;
+          }
+          if (customMetal) {
+            metalnessMap = this.customImageTexture(customMetal, false, scale);
+            metalness = effective!.customMetalicidade ? effective!.metalicidade : 1.0;
+          } else {
+            metalnessMap = null;
+            metalness = effective!.metalicidade;
+          }
+        }
+
+        const baseCoat = clearcoatFor(finish, region);
+        const hasCustomGloss = Boolean(effective?.customBrilho);
+        const coatAtten = Math.max(0.06, 1 - weathering.ferrugem * 0.86 - weathering.desgaste * 0.32);
+        const clearcoat = (hasCustomGloss ? effective!.brilho : baseCoat.clearcoat) * coatAtten;
+        const clearcoatRoughness = Math.min(
+          0.95,
+          (hasCustomGloss ? Math.max(0.03, 0.46 - effective!.brilho * 0.43) : baseCoat.clearcoatRoughness) +
+            weathering.ferrugem * 0.45 +
+            weathering.desgaste * 0.16,
+        );
+        const envMapIntensity = hasCustomGloss
+          ? 0.45 + effective!.brilho * 1.55
+          : region === 'junta'
+            ? 1.25
+            : 1.08;
+        const specularIntensity = (hasCustomGloss ? 0.3 + effective!.brilho * 0.7 : 1.0) * Math.max(0.35, 1 - weathering.ferrugem * 0.55);
+        const iridescence = hasCustomGloss
+          ? (effective!.metalicidade > 0.5 && effective!.brilho > 0.65 ? 0.18 : 0)
+          : region === 'placa' && finish === 'metalico'
+            ? 0.16
+            : 0;
+
         const phys = new THREE.MeshPhysicalMaterial({
           map,
-          normalMap: dataTexture(maps.normal, maps.size, false, this.anisotropy),
-          normalScale: new THREE.Vector2(0.85, 0.85),
-          roughnessMap: mrTex,
-          metalnessMap: mrTex,
-          roughness: 1,
-          metalness: 1,
-          clearcoat: coat.clearcoat,
-          clearcoatRoughness: coat.clearcoatRoughness,
-          clearcoatNormalMap: coat.clearcoat > 0 ? this.clearcoatNormal : null,
-          clearcoatNormalScale: coat.clearcoat > 0 ? new THREE.Vector2(0.14, 0.14) : new THREE.Vector2(0, 0),
-          anisotropy: region === 'junta' ? 0.62 : 0,
-          anisotropyRotation: region === 'junta' ? Math.PI * 0.5 : 0,
-          iridescence: region === 'placa' && finish === 'metalico' ? 0.16 : 0,
+          normalMap: normalTex,
+          normalScale: new THREE.Vector2(normalStr, normalStr),
+          roughnessMap,
+          metalnessMap,
+          roughness,
+          metalness,
+          clearcoat,
+          clearcoatRoughness,
+          clearcoatNormalMap: clearcoat > 0.05 ? this.clearcoatNormal : null,
+          clearcoatNormalScale: clearcoat > 0.05 ? new THREE.Vector2(0.14, 0.14) : new THREE.Vector2(0, 0),
+          anisotropy: region === 'junta' || preset === 'aco_escovado' ? 0.62 : 0,
+          anisotropyRotation: region === 'junta' || preset === 'aco_escovado' ? Math.PI * 0.5 : 0,
+          iridescence,
           iridescenceIOR: 1.35,
-          envMapIntensity: region === 'junta' ? 1.25 : 1.08,
+          specularIntensity,
+          envMapIntensity,
         });
         material = phys;
       }
@@ -463,15 +759,13 @@ export class PbrMaterials {
 
   dispose(): void {
     for (const material of this.matCache.values()) {
-      const m = material as THREE.MeshPhysicalMaterial;
-      for (const tex of new Set([m.map, m.normalMap, m.roughnessMap, m.emissiveMap])) {
-        if (tex && tex !== this.clearcoatNormal) tex.dispose();
-      }
-      material.dispose();
+      this.disposeMaterial(material);
     }
     this.clearcoatNormal.dispose();
     for (const ramp of Object.values(this.ramps)) ramp.dispose();
     this.matCache.clear();
     this.mapsCache.clear();
+    this.customImageCache.clear();
+    this.usedKeys.clear();
   }
 }

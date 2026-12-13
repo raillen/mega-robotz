@@ -28,6 +28,17 @@ import {
   resolveCustomization,
   type RobotCustomizationInput,
 } from '../model/customization.ts';
+import {
+  DEFAULT_PBR_CONFIG,
+  PBR_MATERIAL_PRESETS,
+  cleanPbrLayer,
+  isValidPbrImageDataUrl,
+  resolvePbrConfig,
+  type PbrConfig,
+  type PbrLayerOverride,
+  type PbrMapChannel,
+  type PbrRegionScope,
+} from '../model/pbr-material.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import { parseRecipe } from './recipe-io.ts';
 
@@ -62,6 +73,10 @@ export type StudioCommand =
   | { readonly type: 'personalizacao.definir'; readonly patch: RobotCustomizationInput }
   | { readonly type: 'personalizacao.preset'; readonly id: string }
   | { readonly type: 'personalizacao.padrao' }
+  | { readonly type: 'pbr.definir'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly patch: Partial<PbrLayerOverride> }
+  | { readonly type: 'pbr.imagem'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly canal: PbrMapChannel; readonly dataUrl: string | null }
+  | { readonly type: 'pbr.preset'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly presetId: string }
+  | { readonly type: 'pbr.limpar'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly campo?: keyof PbrLayerOverride }
   | { readonly type: 'receita.carregar'; readonly json: string };
 
 export interface DispatchOptions {
@@ -97,6 +112,29 @@ function appearanceOf(recipe: RobotRecipe): Appearance {
 
 function withAppearance(recipe: RobotRecipe, patch: Partial<Appearance>): RobotRecipe {
   return { ...recipe, aparencia: { ...appearanceOf(recipe), ...patch } };
+}
+
+function updatePbrScope(
+  pbr: PbrConfig,
+  slot: SlotId | undefined,
+  regiao: PbrRegionScope,
+  updater: (current: PbrLayerOverride | undefined) => PbrLayerOverride | null,
+): PbrConfig {
+  if (slot) {
+    const slotMap = { ...(pbr.porEncaixe[slot] ?? {}) };
+    const nextLayer = updater(slotMap[regiao]);
+    if (nextLayer) slotMap[regiao] = nextLayer;
+    else delete slotMap[regiao];
+    const porEncaixe = { ...pbr.porEncaixe };
+    if (Object.keys(slotMap).length > 0) porEncaixe[slot] = slotMap;
+    else delete porEncaixe[slot];
+    return resolvePbrConfig({ robo: pbr.robo, porEncaixe });
+  }
+  const robo = { ...pbr.robo };
+  const nextLayer = updater(robo[regiao]);
+  if (nextLayer) robo[regiao] = nextLayer;
+  else delete robo[regiao];
+  return resolvePbrConfig({ robo, porEncaixe: pbr.porEncaixe });
 }
 
 /** As pernas andam em par: trocar uma troca a outra pelo modelo espelhado (-PD/-PE). Braços são livres. */
@@ -316,6 +354,67 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
     }
     case 'personalizacao.padrao':
       return { ...state, recipe: withAppearance(recipe, { personalizacao: DEFAULT_CUSTOMIZATION }) };
+    case 'pbr.definir': {
+      const a = appearanceOf(recipe);
+      const scope: PbrRegionScope = command.regiao ?? 'todas';
+      const nextPbr = updatePbrScope(a.pbr, command.slot, scope, (current) => {
+        const merged: Record<string, unknown> = { ...(current ?? {}), ...command.patch };
+        if (command.patch.texturaPreset === 'padrao') delete merged['texturaPreset'];
+        return cleanPbrLayer(merged);
+      });
+      return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
+    }
+    case 'pbr.imagem': {
+      if (command.dataUrl !== null && !isValidPbrImageDataUrl(command.dataUrl)) {
+        return 'Imagem PBR inválida. Use PNG, JPG ou WebP (até 1,5 MB).';
+      }
+      const a = appearanceOf(recipe);
+      const scope: PbrRegionScope = command.regiao ?? 'todas';
+      const nextPbr = updatePbrScope(a.pbr, command.slot, scope, (current) => {
+        const imagens = { ...(current?.imagens ?? {}) };
+        if (command.dataUrl) imagens[command.canal] = command.dataUrl;
+        else delete imagens[command.canal];
+        const next: Record<string, unknown> = { ...(current ?? {}) };
+        if (Object.keys(imagens).length > 0) next['imagens'] = imagens;
+        else delete next['imagens'];
+        return cleanPbrLayer(next);
+      });
+      return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
+    }
+    case 'pbr.preset': {
+      const preset = PBR_MATERIAL_PRESETS.find((item) => item.id === command.presetId);
+      if (!preset) return `Preset PBR "${command.presetId}" não encontrado.`;
+      const a = appearanceOf(recipe);
+      const scope: PbrRegionScope = command.regiao ?? 'todas';
+      const nextPbr = updatePbrScope(a.pbr, command.slot, scope, (current) =>
+        cleanPbrLayer({ ...(current ?? {}), ...preset.patch }),
+      );
+      return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
+    }
+    case 'pbr.limpar': {
+      const a = appearanceOf(recipe);
+      if (!command.slot && !command.regiao && !command.campo) {
+        return { ...state, recipe: withAppearance(recipe, { pbr: DEFAULT_PBR_CONFIG }) };
+      }
+      if (command.campo) {
+        const scope: PbrRegionScope = command.regiao ?? 'todas';
+        const nextPbr = updatePbrScope(a.pbr, command.slot, scope, (current) => {
+          if (!current) return null;
+          const copy: Record<string, unknown> = { ...current };
+          delete copy[command.campo!];
+          return cleanPbrLayer(copy);
+        });
+        return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
+      }
+      if (command.slot && !command.regiao) {
+        const porEncaixe = { ...a.pbr.porEncaixe };
+        delete porEncaixe[command.slot];
+        return { ...state, recipe: withAppearance(recipe, { pbr: resolvePbrConfig({ robo: a.pbr.robo, porEncaixe }) }) };
+      }
+      const scope: PbrRegionScope = command.regiao ?? 'todas';
+      const nextPbr = updatePbrScope(a.pbr, command.slot, scope, () => null);
+      return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
+    }
     case 'receita.carregar': {
       const parsed = parseRecipe(command.json);
       if (!parsed.recipe) return parsed.errors.join(' ');

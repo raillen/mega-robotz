@@ -162,6 +162,7 @@ button:disabled { cursor: default; opacity: 0.4; }
   transition: background 0.14s, border-color 0.14s, transform 0.12s;
 }
 .dock-btn:hover:not(:disabled) { background: var(--sunken); border-color: var(--border-strong); }
+.dock-btn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .dock-btn.primary {
   background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
   box-shadow: 0 2px 10px rgba(15, 104, 88, 0.28);
@@ -242,15 +243,15 @@ button:disabled { cursor: default; opacity: 0.4; }
 
 /* Abas com indicador inferior (underline tabs estilo VehicleCraft) */
 .tabs {
-  display: grid; grid-template-columns: repeat(5, 1fr);
-  padding: 0 12px; border-bottom: 1px solid var(--border);
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 0 8px; border-bottom: 1px solid var(--border);
   background: transparent;
 }
 .tabs button {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   border: 0; border-bottom: 2px solid transparent; background: transparent;
-  padding: 8px 2px 9px; margin-bottom: -1px;
-  color: var(--text-2); font-size: 11px; font-weight: 600;
+  padding: 8px 1px 9px; margin-bottom: -1px;
+  color: var(--text-2); font-size: 10.5px; font-weight: 600;
   min-width: 0; white-space: nowrap; transition: color 0.14s, border-color 0.14s;
 }
 .tabs button:hover { color: var(--text); }
@@ -410,6 +411,116 @@ button:disabled { cursor: default; opacity: 0.4; }
 .slider-row output { font-size: 11.5px; text-align: right; color: var(--text-2); }
 input[type='range'] { width: 100%; accent-color: var(--accent); height: 20px; margin: 0; }
 
+/* ---------- Aba Animação & Rig ---------- */
+.anim-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.anim-card {
+  display: grid; gap: 4px; padding: 10px; text-align: left;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--card-solid);
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+.anim-card:hover { border-color: var(--border-strong); background: var(--sunken); }
+.anim-card.on {
+  border-color: var(--accent); background: var(--accent-tint);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.anim-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.anim-card strong { font-size: 12.5px; color: var(--text); }
+.anim-card.on strong { color: var(--accent); }
+.anim-card small { font-size: 11px; line-height: 1.32; color: var(--text-2); }
+.anim-check {
+  width: 18px; height: 18px; border-radius: 999px; flex: none;
+  display: grid; place-items: center; background: var(--accent); color: var(--accent-ink);
+}
+.anim-tag {
+  flex: none; padding: 1px 6px; border-radius: 5px;
+  background: var(--sunken); border: 1px solid var(--border);
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; color: var(--text-2);
+}
+.rig-stats-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.rig-stat {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 8px 10px; border-radius: 8px; background: var(--sunken); border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--text-2);
+}
+.rig-stat strong { color: var(--text); font-size: 12.5px; }
+
+/* ---------- Controles PBR avançados & Imagens PBR ---------- */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.pbr-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border-strong);
+  background: var(--accent-tint); font-size: 11.5px; line-height: 1.35; color: var(--text);
+}
+.pbr-banner .btn { height: 28px; padding: 0 9px; font-size: 11.5px; }
+.pbr-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.pbr-preset-card {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 7px 8px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--card-solid); color: var(--text); text-align: left;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+.pbr-preset-card:hover { border-color: var(--border-strong); background: var(--sunken); }
+.pbr-preset-card.on {
+  border-color: var(--accent); background: var(--accent-tint);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.pbr-preset-swatch {
+  width: 26px; height: 26px; flex: none; border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.45), 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+.pbr-preset-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.pbr-preset-text strong {
+  font-size: 11.5px; line-height: 1.2; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pbr-preset-card.on .pbr-preset-text strong { color: var(--accent); }
+.pbr-preset-text small {
+  font-size: 10px; line-height: 1.25; color: var(--text-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.pbr-map-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pbr-map-card {
+  display: flex; flex-direction: column; gap: 7px; min-width: 0;
+  padding: 8px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--card-solid);
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.pbr-map-card.custom {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.pbr-map-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pbr-map-thumb {
+  width: 42px; height: 42px; flex: none; border-radius: 7px;
+  object-fit: cover; border: 1px solid var(--border-strong);
+  background: var(--sunken);
+}
+.pbr-map-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pbr-map-meta strong {
+  font-size: 11.5px; line-height: 1.2; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pbr-map-badge {
+  display: inline-flex; align-self: flex-start; padding: 1px 6px; border-radius: 5px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em;
+  background: var(--sunken); border: 1px solid var(--border); color: var(--text-2);
+}
+.pbr-map-badge.on {
+  background: var(--accent-tint); border-color: var(--accent); color: var(--accent);
+}
+.pbr-map-actions { display: flex; align-items: center; gap: 5px; }
+.pbr-map-btn {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px; gap: 5px;
+  font-size: 11.5px; justify-content: center;
+}
+.pbr-map-clear { width: 28px; height: 28px; flex: none; border: 1px solid var(--border); border-radius: 8px; }
+.pbr-map-clear:not(:disabled):hover { color: #dc2626; border-color: #fca5a5; background: #fef2f2; }
+
 /* ---------- Toast e modal Sobre ---------- */
 .toast {
   position: fixed; left: calc((100% - var(--panel-w)) / 2); bottom: 72px; transform: translate(-50%, 12px);
@@ -490,13 +601,18 @@ kbd {
   .shader-btn .shader-label { max-width: 44px; overflow: hidden; text-overflow: ellipsis; }
   .menu.menu-down { right: -34px; max-width: calc(100vw - 20px); }
   .toolbar { height: 38px; padding: 0 4px; }
-  .dock-btn { height: 36px; padding: 0 11px; gap: 6px; font-size: 12px; }
+  .dock-btn { height: 36px; padding: 0 9px; gap: 5px; font-size: 11.5px; }
+  .menu { max-width: calc(100vw - 20px); }
   .panel-head { padding: 11px 12px 9px; }
   .panel-badge { width: 30px; height: 30px; }
   .reset-all-btn { padding: 0 6px; font-size: 11.5px; }
-  .tabs { padding: 0 6px; }
-  .tabs button { font-size: 10.5px; padding: 7px 1px 8px; }
+  .tabs { padding: 0 4px; }
+  .tabs button { font-size: 9.5px; padding: 7px 0 8px; gap: 3px; }
   .panel-body { padding: 12px 12px 20px; gap: 12px; }
   .model-grid { gap: 8px; }
   .slider-row { grid-template-columns: 76px 1fr 40px 28px; gap: 5px; }
+  .pbr-preset-card { padding: 6px 7px; gap: 6px; }
+  .pbr-preset-swatch { width: 22px; height: 22px; }
+  .pbr-map-card { padding: 7px; gap: 6px; }
+  .pbr-map-thumb { width: 36px; height: 36px; }
 }

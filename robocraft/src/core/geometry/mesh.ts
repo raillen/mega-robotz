@@ -105,8 +105,8 @@ const BEAM_EXPONENT = 0.62;
  */
 function roundSegments(style: ShapeStyle | undefined, size: number): number {
   if (!style?.round || size < ROUND_MIN_SIZE) return 0;
-  const table = size >= 0.14 ? [24, 12, 6] : size >= 0.08 ? [16, 10, 4] : size >= 0.04 ? [12, 8, 0] : [8, 4, 0];
-  const trimTable = size >= 0.14 ? [16, 8, 4] : size >= 0.04 ? [10, 6, 0] : [6, 0, 0];
+  const table = size >= 0.14 ? [28, 12, 6] : size >= 0.08 ? [20, 10, 4] : size >= 0.04 ? [14, 8, 0] : [8, 4, 0];
+  const trimTable = size >= 0.14 ? [18, 8, 4] : size >= 0.04 ? [12, 6, 0] : [6, 0, 0];
   return (style.trim ? trimTable : table)[style.lod] ?? 0;
 }
 

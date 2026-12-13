@@ -52,7 +52,13 @@ function mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialM
   if (!maps) {
     const full = bakeRegionMaps(region, finish, hex, 1, PBR_MAP_SIZE);
     const to = PBR_THUMB_MAP_SIZE;
-    maps = { size: to, baseColor: shrink(full.baseColor, full.size, to), normal: shrink(full.normal, full.size, to), metallicRoughness: shrink(full.metallicRoughness, full.size, to) };
+    maps = {
+      size: to,
+      baseColor: shrink(full.baseColor, full.size, to),
+      normal: shrink(full.normal, full.size, to),
+      metallicRoughness: shrink(full.metallicRoughness, full.size, to),
+      roughnessDetail: shrink(full.roughnessDetail, full.size, to),
+    };
     MAP_CACHE.set(key, maps);
   }
   return maps;

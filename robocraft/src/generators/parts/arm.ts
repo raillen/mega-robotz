@@ -3,6 +3,7 @@
 // Convenção do lado esquerdo: origem no encaixe do ombro, +X para fora, o braço desce em -Y.
 
 import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum, type MeshBuilder } from '../../core/geometry/mesh.ts';
+import { pushBoltRow, pushHydraulicPiston, pushJointDrum, pushVentGrille } from '../../core/geometry/mecha-details.ts';
 import type { DeterministicRng } from '../../core/random/prng.ts';
 import type { PartModel } from '../../model/catalog.ts';
 import type { Rarity, Vec3 } from '../../model/contract.ts';
@@ -44,16 +45,26 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
   const jitter = (): number => rng.nextRange(0.95, 1.05);
   const low = sketch.lod === 2;
 
-  // Mancal interno do ombro (entra no eixo do chassi em x=0): garante conexão visual sólida mesmo com ombros largos.
+  // Mancal interno do ombro + colar blindado de acoplamento (entra no eixo do chassi em x=0): conexão sólida sem pino fino exposto.
   if (!low) {
     pushCylinder(sketch.regions.junta, {
       center: [axisX * 0.45, -0.02, 0.005],
-      length: axisX + 0.036,
-      radiusBottom: 0.034,
-      radiusTop: 0.034,
-      sides: sides(sketch, 10),
+      length: axisX + 0.038,
+      radiusBottom: 0.038,
+      radiusTop: 0.038,
+      sides: sides(sketch, 12),
       axis: 'x',
     });
+    if (sketch.lod === 0) {
+      pushCylinder(sketch.regions.placa, {
+        center: [0.006, -0.018, 0.006],
+        length: 0.034,
+        radiusBottom: 0.048,
+        radiusTop: 0.046,
+        sides: 12,
+        axis: 'x',
+      });
+    }
   }
   // Junta esférica principal do ombro (Tinpet).
   pushEllipsoid(sketch.regions.junta, { center: [axisX, -0.02, 0.008], radii: [0.052, 0.052, 0.052] });
@@ -83,7 +94,7 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
       top: [padWidth * 0.94, padDepth * 0.92],
     });
   }
-  // Faixa lateral de destaque sempre encostada na superfície real via probeSurface.
+  // Faixa lateral de destaque + dissipador de calor da ombreira sempre ancorados via probeSurface.
   if (m.ombro !== 'leve' || level >= 1) {
     const trimAt = attachCenter(
       sketch,
@@ -94,8 +105,14 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
       0.65,
       ['placa'],
     );
-    const clampedX = Math.min(trimAt[0], 0.133);
+    const clampedX = Math.min(trimAt[0], 0.132);
     pushBox(sketch.regions.acento, [clampedX, trimAt[1], trimAt[2]], [0.012, padHeight * 0.42, padDepth * 0.56]);
+  }
+  if (sketch.lod === 0) {
+    // Aletas de entrada de ar na frente e atrás da ombreira + aba inferior escalonada.
+    const frontPadZ = Math.min(0.18, padZ + padDepth * 0.46);
+    pushVentGrille(sketch, [padX, padY + 0.004, frontPadZ], [padWidth * 0.48, padHeight * 0.34, 0.016], 'z', 3);
+    pushBoltRow(sketch, [padX - 0.018, padY - padHeight * 0.3, frontPadZ - 0.008], [padX + 0.018, padY - padHeight * 0.3, frontPadZ - 0.008], 2, 0.0045);
   }
   if (heavy) {
     // Ombreira pesada: segunda cúpula escalonada por cima + friso superior.
@@ -151,36 +168,47 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
       sides: sides(sketch, 10),
     });
   }
-  // Armadura moldada do bíceps (no LOD2 estende até as juntas para dispensar o miolo interno sem abrir vão).
-  const upperTop = low ? -0.055 : -0.075;
+  // Armadura moldada do bíceps em camadas (frente/costas esculpidas + faixa lateral + pistão no LOD0).
+  const upperTop = low ? -0.055 : -0.072;
   const upperBottom = low ? -0.295 : -0.285;
   pushFrustum(sketch.regions.placa, {
     center: [axisX, (upperTop + upperBottom) / 2, 0.004],
     length: upperTop - upperBottom,
-    bottom: [upperW * 0.92, upperW * 0.96],
+    bottom: [upperW * 0.9, upperW * 0.94],
     top: [upperW * 1.04, upperW * 1.06],
   });
-  // Anel mecânico inferior do bíceps.
+  if (sketch.lod === 0) {
+    // Placa muscular frontal + aba lateral externa do bíceps (quebra o formato de tubo reto!)
+    pushFrustum(sketch.regions.placa, {
+      center: [axisX, (upperTop + upperBottom) / 2, 0.004 + upperW * 0.42],
+      length: (upperTop - upperBottom) * 0.78,
+      bottom: [upperW * 0.56, 0.022],
+      top: [upperW * 0.68, 0.024],
+    });
+    pushFrustum(sketch.regions.acento, {
+      center: [Math.min(0.118, axisX + upperW * 0.48), (upperTop + upperBottom) / 2, 0.004],
+      length: (upperTop - upperBottom) * 0.7,
+      bottom: [0.016, upperW * 0.5],
+      top: [0.02, upperW * 0.58],
+    });
+  }
+  // Anel mecânico inferior do bíceps + pistão hidráulico exposto no LOD0.
   if (!low) {
     pushBand(sketch.regions.junta, [axisX, upperBottom + 0.005, 0.004], upperW * 0.48 + 0.005, 0.018);
   }
+  if (sketch.lod === 0) {
+    pushHydraulicPiston(sketch, [axisX, -0.075, -0.04], [axisX, elbowY + 0.02, -0.036], 0.009);
+  }
 
-  // Cotovelo mecânico articulado: esfera central + discos laterais da dobradiça + protetor traseiro.
+  // Cotovelo mecânico articulado: tambor rotativo detalhado + esfera central + protetor traseiro.
   pushEllipsoid(sketch.regions.junta, { center: [axisX, elbowY, 0.004], radii: [0.044 * bulk, 0.044, 0.044] });
   if (!low) {
-    pushCylinder(sketch.regions.junta, {
-      center: [axisX, elbowY, 0.004],
-      length: 0.094 * bulk,
-      radiusBottom: 0.026,
-      radiusTop: 0.026,
-      sides: sides(sketch, 10),
-      axis: 'x',
-    });
+    pushJointDrum(sketch, [axisX, elbowY, 0.004], Math.min(0.118, 0.094 * bulk), 0.028, 'x');
     // Protetor de cotovelo (traseiro) afundado no miolo do cotovelo.
     pushEllipsoid(sketch.regions.acento, {
       center: [axisX, elbowY, -0.034],
       radii: [0.03, 0.036, 0.02],
-      exponent: 0.65,
+      exponent: 0.62,
     });
   }
   addPoint(sketch, 'cotovelo', [axisX, elbowY, 0.004], [1, 0, 0], true);
@@ -198,17 +226,29 @@ export function buildArm(sketch: PartSketch, options: ArmBuildOptions): ArmFrame
     bottom: [forearmW * wristScale, forearmD * wristScale],
     top: [forearmW, forearmD],
   });
-  // Placa de reforço externa (vambrace) esculpida no antebraço.
+  // Placa de reforço externa (vambrace) + crista frontal blindada esculpida no antebraço.
   const forearmOuterX = axisX + (forearmW * Math.max(1, wristScale)) / 2;
   const forearmFrontZ = forearmCenterZ + (forearmD * Math.max(1, wristScale)) / 2;
   if (!low) {
     const guardX = sideX(sketch, 1, -0.47, forearmCenterZ, forearmOuterX, ['placa']) - 0.006;
+    const clampedGuardX = Math.min(guardX + 0.004, 0.122);
     pushFrustum(sketch.regions.placa, {
-      center: [Math.min(guardX + 0.004, 0.126), -0.47, forearmCenterZ],
-      length: 0.16,
-      bottom: [0.018, forearmD * 0.62],
-      top: [0.022, forearmD * 0.72],
+      center: [clampedGuardX, -0.47, forearmCenterZ],
+      length: 0.18,
+      bottom: [0.022, forearmD * 0.66],
+      top: [0.026, forearmD * 0.78],
     });
+    if (sketch.lod === 0) {
+      // Escudo frontal chanfrado do antebraço + grade lateral + pistão traseiro
+      pushFrustum(sketch.regions.placa, {
+        center: [axisX, -0.47, Math.min(0.11, forearmFrontZ - 0.004)],
+        length: 0.175,
+        bottom: [forearmW * 0.56, 0.022],
+        top: [forearmW * 0.68, 0.026],
+      });
+      pushVentGrille(sketch, [Math.min(0.13, clampedGuardX + 0.01), -0.47, forearmCenterZ], [0.012, 0.072, forearmD * 0.38], 'x', 3);
+      pushHydraulicPiston(sketch, [axisX, forearmTopY - 0.025, forearmCenterZ - forearmD * 0.42], [axisX, forearmBottomY + 0.03, forearmCenterZ - forearmD * 0.36], 0.008);
+    }
   }
 
   if (m.aletaBraco) {
@@ -350,13 +390,18 @@ function buildHand(sketch: PartSketch, trait: HandTrait, axisX: number, wristY: 
     bottom: [palmT * 0.88, palmW * 0.96],
     top: [palmT * 0.72, palmW * 0.78],
   });
-  // Placa dorsal blindada chanfrada (costas da mão, +X).
+  // Placa dorsal blindada chanfrada (costas da mão, +X) + rebites de junção no LOD0.
   pushFrustum(armor, {
     center: [axisX + palmT * 0.24, palmMidY - 0.002, hz],
     length: (palmTop - palmBottom) * 0.92,
     bottom: [palmT * 0.48, palmW * 0.96],
     top: [palmT * 0.4, palmW * 0.8],
   });
+  if (sketch.lod === 0) {
+    pushBoltRow(sketch, [axisX + palmT * 0.46, palmMidY + 0.012, hz - palmW * 0.28], [axisX + palmT * 0.46, palmMidY + 0.012, hz + palmW * 0.28], 3, 0.004);
+    // Almofada antiderrapante na palma interna (-X).
+    pushBox(trim, [axisX - palmT * 0.38, palmMidY - 0.004, hz], [0.01, (palmTop - palmBottom) * 0.56, palmW * 0.58]);
+  }
   // Barra articulada dos nós dos dedos (cilindro mecânico onde nascem os 4 dedos).
   const knuckleY = palmBottom + 0.004;
   const knuckleX = axisX + 0.006;
@@ -369,96 +414,97 @@ function buildHand(sketch: PartSketch, trait: HandTrait, axisX: number, wristY: 
     axis: 'z',
   });
 
-  // Posição Z e comprimento anatômico dos 4 dedos (mindinho -> anelar -> médio -> indicador).
+  // Posição Z e comprimento anatômico dos 4 dedos (mindinho -> anelar -> médio -> indicador), bem separados para leitura e rig individual!
   const fingerCount = 4;
-  const fingerLengths = [0.84, 0.98, 1.04, 0.96] as const;
-  const fingerZ = (i: number): number => hz + (i - 1.5) * (palmW * 0.235);
-  const fingerThick = palmW * 0.21;
+  const fingerLengths = [0.84, 0.98, 1.06, 0.96] as const;
+  const fingerZ = (i: number): number => hz + (i - 1.5) * (palmW * 0.255);
+  const fingerThick = palmW * 0.185;
 
   switch (trait) {
     case 'punho': {
-      // Punho cerrado blindado (Metabee / Cavaleiro / Couraceiro):
-      // Protetor de soqueira chanfrado por cima dos nós dos dedos.
+      // Mão blindada heroica semi-articulada (4 dedos individuais em 3 falanges bem definidas + soqueira dorsal + polegar opositor):
+      // Permite que o rig feche completamente em punho no combate e abra levemente no pulo/idle!
       pushFrustum(trim, {
-        center: [axisX + palmT * 0.42, knuckleY - 0.006, hz],
+        center: [axisX + palmT * 0.44, knuckleY - 0.004, hz],
         length: 0.032,
-        bottom: [0.02, palmW * 1.02],
+        bottom: [0.022, palmW * 1.04],
         top: [0.016, palmW * 0.94],
       });
-      // Quatro dedos individuais dobrados em 2 falanges articuladas fechando contra a palma.
       for (let i = 0; i < fingerCount; i += 1) {
         const z = fingerZ(i);
         const lenScale = fingerLengths[i] ?? 1;
+        const spread = (i - 1.5) * 0.003;
         const p0: Vec3 = [knuckleX + 0.006, knuckleY + 0.004, z];
-        const p1: Vec3 = [axisX + 0.016, knuckleY - 0.044 * lenScale, z];
-        const p2: Vec3 = [axisX - 0.018, knuckleY - 0.056 * lenScale, z];
-        const p3: Vec3 = [axisX - 0.026, knuckleY - 0.024 * lenScale, z];
-        // Falange proximal (externa, blindada).
-        pushBeam(armor, p0, p1, [fingerThick * 0.98, 0.024], [fingerThick * 0.92, 0.022]);
-        // Junta intermediária.
-        if (!low) pushEllipsoid(regions.junta, { center: p1, radii: [0.012, 0.012, fingerThick * 0.44] });
-        // Falange média dobrando por baixo do punho.
-        pushBeam(armor, p1, p2, [fingerThick * 0.9, 0.021], [fingerThick * 0.84, 0.019]);
-        // Falange distal fechada na palma (só LOD0/1).
-        if (!low) pushBeam(regions.junta, p2, p3, [fingerThick * 0.8, 0.017], [fingerThick * 0.72, 0.015]);
+        const p1: Vec3 = [axisX + 0.016, knuckleY - 0.042 * lenScale, z + spread];
+        const p2: Vec3 = [axisX - 0.004, knuckleY - 0.074 * lenScale, z + spread * 1.3];
+        const p3: Vec3 = [axisX - 0.022, knuckleY - 0.056 * lenScale, z + spread * 1.2];
+        // Falange proximal blindada + pino articular mecânico
+        pushBeam(armor, p0, p1, [fingerThick * 0.92, 0.021], [fingerThick * 0.84, 0.019]);
+        if (!low) {
+          pushCylinder(regions.junta, { center: p1, length: fingerThick * 0.96, radiusBottom: 0.0095, radiusTop: 0.0095, sides: 8, axis: 'z' });
+        }
+        // Falange média + dobra distal
+        pushBeam(armor, p1, p2, [fingerThick * 0.82, 0.018], [fingerThick * 0.74, 0.016]);
+        if (!low) pushBeam(regions.junta, p2, p3, [fingerThick * 0.72, 0.015], [fingerThick * 0.56, 0.012]);
       }
-      // Polegar opositor robusto dobrado na frente dos dedos cerrados.
-      buildArticulatedThumb(sketch, armor, trim, axisX, palmMidY, hz + palmW * 0.46, 'punho');
+      buildArticulatedThumb(sketch, armor, trim, axisX, palmMidY, hz + palmW * 0.47, 'punho');
       break;
     }
 
     case 'luva': {
-      // Mão mecha de combate semi-aberta / luva blindada (Rokusho / Vespa / Lucano / Hidra):
-      // Manga da luva abraçando o pulso.
+      // Mão mecha articulada de precisão com 4 dedos em 3 falanges distintas (mindinho..indicador) + escudo dorsal!
       pushFrustum(armor, {
         center: [axisX, wristY - 0.008, hz],
         length: 0.028,
-        bottom: [palmT * 1.06, palmW * 0.92],
-        top: [palmT * 1.16, palmW * 1.0],
+        bottom: [palmT * 1.08, palmW * 0.94],
+        top: [palmT * 1.18, palmW * 1.02],
       });
-      // Detalhe dorsal em destaque (escudo central nas costas da mão).
       if (!low) {
-        pushBox(trim, [axisX + palmT * 0.44, palmMidY, hz], [0.01, 0.042, palmW * 0.54]);
+        pushFrustum(trim, {
+          center: [axisX + palmT * 0.44, palmMidY, hz],
+          length: 0.048,
+          bottom: [0.012, palmW * 0.62],
+          top: [0.01, palmW * 0.48],
+        });
       }
-      // 4 dedos articulados em postura natural de combate (levemente curvados para a palma).
       for (let i = 0; i < fingerCount; i += 1) {
         const z = fingerZ(i);
         const lenScale = fingerLengths[i] ?? 1;
-        const spread = (i - 1.5) * 0.004;
+        const spread = (i - 1.5) * 0.0055;
         const p0: Vec3 = [knuckleX + 0.004, knuckleY + 0.004, z];
-        const p1: Vec3 = [axisX + 0.008, knuckleY - 0.046 * lenScale, z + spread];
-        const p2: Vec3 = [axisX - 0.014, knuckleY - 0.082 * lenScale, z + spread * 1.4];
-        pushBeam(armor, p0, p1, [fingerThick * 0.9, 0.021], [fingerThick * 0.8, 0.018]);
-        if (!low) pushEllipsoid(regions.junta, { center: p1, radii: [0.01, 0.01, fingerThick * 0.42] });
-        pushBeam(armor, p1, p2, [fingerThick * 0.78, 0.017], [fingerThick * 0.56, 0.013]);
+        const p1: Vec3 = [axisX + 0.008, knuckleY - 0.038 * lenScale, z + spread];
+        const p2: Vec3 = [axisX - 0.004, knuckleY - 0.068 * lenScale, z + spread * 1.35];
+        const p3: Vec3 = [axisX - 0.018, knuckleY - 0.092 * lenScale, z + spread * 1.5];
+        pushBeam(armor, p0, p1, [fingerThick * 0.88, 0.019], [fingerThick * 0.8, 0.017]);
+        if (!low) {
+          pushCylinder(regions.junta, { center: p1, length: fingerThick * 0.92, radiusBottom: 0.009, radiusTop: 0.009, sides: 8, axis: 'z' });
+        }
+        pushBeam(armor, p1, p2, [fingerThick * 0.78, 0.016], [fingerThick * 0.68, 0.014]);
+        pushBeam(trim, p2, p3, [fingerThick * 0.66, 0.013], [fingerThick * 0.46, 0.01]);
       }
-      // Polegar opositor em postura natural de pegada.
-      buildArticulatedThumb(sketch, armor, trim, axisX, palmMidY, hz + palmW * 0.46, 'luva');
+      buildArticulatedThumb(sketch, armor, trim, axisX, palmMidY, hz + palmW * 0.47, 'luva');
       break;
     }
 
     case 'garra': {
-      // Manopla com 3 garras mecânicas articuladas de predador + polegar-esporão (Lobo / Falcão / Demônio):
-      // Placa de proteção dorsal pontuda.
+      // Manopla predadora com 4 garras articuladas de 3 segmentos (nó blindado -> falange -> lâmina curva)!
       pushFrustum(trim, {
-        center: [axisX + palmT * 0.4, knuckleY + 0.006, hz],
-        length: 0.036,
-        bottom: [0.018, palmW * 0.96],
+        center: [axisX + palmT * 0.42, knuckleY + 0.006, hz],
+        length: 0.038,
+        bottom: [0.02, palmW * 0.98],
         top: [0.012, palmW * 0.72],
       });
-      // Três dedos-garra com 2 segmentos (falange blindada + lâmina curva afiada).
       for (const k of [-1, 0, 1]) {
-        const z = hz + k * palmW * 0.34;
+        const z = hz + k * palmW * 0.35;
         const kPos: Vec3 = [knuckleX + 0.004, knuckleY + 0.002, z];
-        const mid: Vec3 = [axisX + 0.016, knuckleY - 0.048, z + k * 0.008];
-        const tip: Vec3 = [axisX - 0.022, knuckleY - 0.096, z + k * 0.012];
+        const mid: Vec3 = [axisX + 0.018, knuckleY - 0.044, z + k * 0.009];
+        const tip: Vec3 = [axisX - 0.024, knuckleY - 0.098, z + k * 0.014];
         if (!low) pushEllipsoid(regions.junta, { center: kPos, radii: [0.014, 0.014, 0.014] });
         pushBeam(regions.placa, kPos, mid, [0.024, 0.022], [0.019, 0.018]);
         if (!low) pushEllipsoid(regions.junta, { center: mid, radii: [0.011, 0.011, 0.011] });
-        pushBeam(regions.acento, mid, tip, [0.018, 0.016], [0, 0]);
+        pushBeam(regions.acento, mid, tip, [0.018, 0.016], [0.002, 0.002]);
       }
-      // Polegar-garra opositor articulado.
-      buildArticulatedThumb(sketch, regions.placa, regions.acento, axisX, palmMidY, hz + palmW * 0.45, 'garra');
+      buildArticulatedThumb(sketch, regions.placa, regions.acento, axisX, palmMidY, hz + palmW * 0.46, 'garra');
       break;
     }
   }

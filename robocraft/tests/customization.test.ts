@@ -65,8 +65,8 @@ test('estreitar o tronco e diminuir abertura dos ombros aproxima os braços rent
   assert.equal(narrow.diagnostics.filter((d) => d.severity === 'erro').length, 0);
 });
 
-test('todos os 11 arquétipos (incluindo foguete, kraken, naga, galinha, macaco, aranha, centopeia, centauro, lobo, serra/bazooka, dragão) constroem limpos, no chão, determinísticos, em GLB e JSON', () => {
-  assert.equal(ARCHETYPE_PRESETS.length, 11);
+test('todos os 12 arquétipos (incluindo espectro orbital, foguete, kraken, naga, galinha, macaco, aranha, centopeia, centauro, lobo, serra/bazooka, dragão) constroem limpos, no chão ou flutuando, determinísticos, em GLB e JSON', () => {
+  assert.equal(ARCHETYPE_PRESETS.length, 12);
   for (const preset of ARCHETYPE_PRESETS) {
     const studio = createStudio(`preset-${preset.id}`);
     const res = studio.dispatch({ type: 'personalizacao.preset', id: preset.id });
@@ -79,11 +79,15 @@ test('todos os 11 arquétipos (incluindo foguete, kraken, naga, galinha, macaco,
     );
     assert.ok(robot.triangleCount > 500, `${preset.id} tem malha não-vazia`);
 
-    // Verifica pés tocando o chão (y ≈ 0)
+    // Verifica pés tocando o chão (y ≈ 0), ou levitação limpa para planos flutuantes (hover) sem pernas
     const leg = robot.parts.find((p) => p.slot === 'pernaEsquerda');
     assert.ok(leg, `${preset.id} tem pernaEsquerda`);
     const footMinY = leg.socket[1] + leg.part.bounds.min[1] * leg.scale[1];
-    assert.ok(Math.abs(footMinY) < 0.03, `${preset.id}: pé em y=${footMinY.toFixed(3)} (esperado ~0)`);
+    if (robot.appearance.personalizacao.tronco.plano === 'hover') {
+      assert.ok(footMinY >= -0.02 && footMinY < 0.55, `${preset.id}: base flutuante em y=${footMinY.toFixed(3)} (esperado levitando acima do chão)`);
+    } else {
+      assert.ok(Math.abs(footMinY) < 0.03, `${preset.id}: pé em y=${footMinY.toFixed(3)} (esperado ~0)`);
+    }
 
     // Para quadrúpede, patas dianteiras também tocam o chão!
     if (robot.appearance.personalizacao.tronco.plano === 'quadrupede') {

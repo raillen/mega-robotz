@@ -154,6 +154,11 @@ function hipBaseYFor(custom: RobotCustomization): number {
     case 'sereia':
     case 'monoroda':
       return 0.88;
+    case 'flutuante':
+    case 'anel_orbital':
+    case 'espiral_energia':
+    case 'pods_flutuantes':
+      return 0.92;
     case 'foguete':
       return 0.98;
     default:
@@ -163,7 +168,15 @@ function hipBaseYFor(custom: RobotCustomization): number {
 
 function isCenterlineLeg(custom: RobotCustomization): boolean {
   const loc = effectiveLegLocomotion(custom);
-  return loc === 'cauda_cobra' || loc === 'sereia' || loc === 'monoroda';
+  return (
+    loc === 'cauda_cobra' ||
+    loc === 'sereia' ||
+    loc === 'monoroda' ||
+    loc === 'flutuante' ||
+    loc === 'anel_orbital' ||
+    loc === 'espiral_energia' ||
+    loc === 'pods_flutuantes'
+  );
 }
 
 /** Calcula posições, rotações e escalas exatas para cada plano corporal garantindo 0 partes flutuantes e pés no chão. */

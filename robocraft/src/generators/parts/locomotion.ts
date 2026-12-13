@@ -6,6 +6,7 @@
 // com o fundo exatamente em -0,95 m (chão) e 100% conectado (zero hastes finas ou detalhes soltos).
 
 import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushHydraulicPiston, pushJointDrum, pushOpticLens, pushThrusterBell, pushVentGrille } from '../../core/geometry/mecha-details.ts';
 import type { Vec3 } from '../../model/contract.ts';
 import { addPoint, attachCenter, frontZ, sides, familyBulk, rarityLevel, type PartSketch } from '../sketch.ts';
 import type { BodyBuildOptions } from './body.ts';
@@ -55,15 +56,14 @@ export function buildTreads(sketch: PartSketch, options: BodyBuildOptions): void
     bottom: [width * 0.9, 0.21],
   });
   if (sketch.lod < 2) {
-    // Amortecedores hidráulicos laterais cravados entre a coxa blindada e o para-lama.
+    // Amortecedores hidráulicos laterais reais cravados entre a coxa blindada e o para-lama.
     for (const dz of [-0.052, 0.052]) {
-      pushCylinder(r.acento, {
-        center: [AXIS_X + width * 0.38, (suspTop + suspBot) / 2, zMid + dz],
-        length: suspTop - suspBot + 0.04,
-        radiusBottom: 0.014,
-        radiusTop: 0.014,
-        sides: sides(sketch, 6),
-      });
+      const px = Math.min(0.072, AXIS_X + width * 0.38);
+      pushHydraulicPiston(sketch, [px, suspTop + 0.02, zMid + dz], [px, suspBot - 0.02, zMid + dz], 0.012);
+    }
+    if (sketch.lod === 0) {
+      // Grade de ventilação na coxa blindada do tanque.
+      pushVentGrille(sketch, [AXIS_X, -0.22, 0.095], [hipArmorW * 0.52, 0.09, 0.016], 'z', 3);
     }
   }
 
@@ -128,11 +128,10 @@ export function buildTreads(sketch: PartSketch, options: BodyBuildOptions): void
   );
   pushBox(r.acento, [Math.min(0.079, fenderSideAt[0]), fenderSideAt[1], fenderSideAt[2]], [0.014, 0.028, fenderLen * 0.62]);
 
-  // Farol embutido na frente real do para-lama (sondado com frontZ para nunca flutuar!).
+  // Farol embutido na frente real do para-lama com lente óptica detalhada.
   const lampY = fenderY + 0.036;
   const lampZ = frontZ(sketch, AXIS_X, lampY, zMid + fenderLen / 2 - 0.02, ['placa']) - 0.006;
-  pushCylinder(r.junta, { center: [AXIS_X, lampY, Math.min(0.184, lampZ + 0.004)], length: 0.018, radiusBottom: 0.024, radiusTop: 0.022, sides: sides(sketch, 10), axis: 'z' });
-  pushCylinder(r.emissivo, { center: [AXIS_X, lampY, Math.min(0.191, lampZ + 0.01)], length: 0.012, radiusBottom: 0.017, radiusTop: 0.015, sides: sides(sketch, 10), axis: 'z' });
+  pushOpticLens(sketch, [AXIS_X, lampY, Math.min(0.182, lampZ + 0.004)], 0.02, 0.018, 'z', 1);
 
   if (level >= 2) {
     for (const dz of [-0.045, 0.045]) {
@@ -187,13 +186,18 @@ export function buildWheel(sketch: PartSketch, options: BodyBuildOptions): void 
     }
   }
 
-  // Garfo duplo telescópico reforçado do joelho até o eixo da roda.
+  // Garfo duplo telescópico reforçado do joelho até o eixo da roda + pistões hidráulicos e pinça de freio.
   for (const side of [-1, 1]) {
     const forkX = Math.max(-0.072, Math.min(0.076, AXIS_X + side * (width / 2 + 0.016)));
     pushBeam(r.placa, [AXIS_X + side * (width * 0.36), kneeY - 0.03, 0.01], [forkX, cy, cz], [0.042, 0.048], [0.03, 0.038]);
     if (sketch.lod === 0) {
       pushEllipsoid(r.junta, { center: [forkX, cy, cz], radii: [0.016, 0.028, 0.028] });
+      pushHydraulicPiston(sketch, [forkX, kneeY - 0.05, 0.032], [forkX, cy + 0.02, cz + 0.022], 0.009);
     }
+  }
+  if (sketch.lod === 0) {
+    // Pinça de freio de alto desempenho abraçando o disco traseiro da roda.
+    pushBox(r.acento, [AXIS_X, cy + radius * 0.35, cz - radius * 0.56], [width + 0.014, 0.056, 0.042]);
   }
 
   // Pneu escuro + aros + cubo central atravessando todo o garfo.
@@ -260,8 +264,23 @@ export function buildHover(sketch: PartSketch, options: BodyBuildOptions): void 
     }
   });
 
-  // Bocal turbina profundamente encaixado no último degrau + chama de plasma até -0,95 m.
-  pushCylinder(r.junta, { center: [jetX, -0.848, 0.032], length: 0.056, radiusBottom: w0 * 0.24, radiusTop: w0 * 0.18, sides: sides(sketch, 12) });
+  // Bocal turbina De Laval profundamente encaixado no último degrau + chama de plasma até -0,95 m.
+  if (sketch.lod === 0) {
+    pushThrusterBell(sketch, {
+      center: [jetX, -0.842, 0.032],
+      length: 0.072,
+      throatRadius: w0 * 0.17,
+      exitRadius: w0 * 0.25,
+      axis: 'y',
+      exhaustDir: -1,
+      ribs: 6,
+      glow: true,
+    });
+    // Grades de admissão de ar na saia blindada superior.
+    pushVentGrille(sketch, [AXIS_X, -0.2, Math.min(0.148, 0.032 + d0 * 0.44)], [w0 * 0.56, 0.072, 0.016], 'z', 3);
+  } else {
+    pushCylinder(r.junta, { center: [jetX, -0.848, 0.032], length: 0.056, radiusBottom: w0 * 0.24, radiusTop: w0 * 0.18, sides: sides(sketch, 12) });
+  }
   pushFrustum(r.emissivo, { center: [jetX, -0.908, 0.032], length: 0.084, top: [w0 * 0.32, w0 * 0.32], bottom: [0.02, 0.02] });
 
   // Aleta estabilizadora lateral: nasce DENTRO do degrau 1 e se apoia também no degrau 2 (nunca solta no ar!).
@@ -321,7 +340,12 @@ export function buildMultiLeg(sketch: PartSketch, options: BodyBuildOptions): vo
     // Coxa + fêmur elevado em ângulo acentuado + tambor de joelho aracnídeo + esporão protetor.
     pushEllipsoid(r.junta, { center: shoulder, radii: [0.028, 0.028, 0.028] });
     pushBeam(r.placa, shoulder, knee, [thick * 0.96, thick * 0.88], [thick * 0.86, thick * 0.82]);
-    pushEllipsoid(r.junta, { center: knee, radii: [0.026, 0.026, 0.026] });
+    if (sketch.lod === 0) {
+      pushJointDrum(sketch, knee, 0.044, 0.024, 'x');
+      pushHydraulicPiston(sketch, [shoulder[0], shoulder[1] - 0.025, shoulder[2]], [knee[0] - 0.008, knee[1] - 0.035, knee[2] - spec.dirZ * 0.015], 0.008);
+    } else {
+      pushEllipsoid(r.junta, { center: knee, radii: [0.026, 0.026, 0.026] });
+    }
     if (sketch.lod === 0) {
       pushBeam(r.acento, knee, [0.068, knee[1] + 0.052, Math.max(-0.118, Math.min(0.188, knee[2] + spec.dirZ * 0.01))], [0.024, 0.022], [0.005, 0.005]);
     }
