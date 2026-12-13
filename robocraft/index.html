@@ -14,12 +14,12 @@
       <div class="float-card brand">
         <div class="brand-mark" id="marca-icone" aria-hidden="true"></div>
         <div class="brand-text">
-          <strong>RoboCraft Studio</strong>
-          <span id="versao" class="pill">ALPHA</span>
+          <div class="brand-name"><strong>RoboCraft</strong> <span>Studio</span></div>
+          <span id="versao" class="brand-version">ALPHA</span>
         </div>
-        <button type="button" id="marca-ajuda" class="icon-btn" aria-label="Sobre e atalhos" title="Sobre e atalhos"></button>
+        <button type="button" id="marca-ajuda" class="icon-btn brand-help" aria-label="Sobre e atalhos" title="Sobre e atalhos"></button>
       </div>
-      <div class="float-card metrics" id="metricas" aria-live="polite"></div>
+      <div class="float-card metrics-bar" id="metricas" aria-live="polite"></div>
     </div>
 
     <div class="hud hud-tr">
@@ -27,26 +27,24 @@
         <button type="button" id="btn-desfazer" class="icon-btn" aria-label="Desfazer (Ctrl+Z)" title="Desfazer (Ctrl+Z)"></button>
         <button type="button" id="btn-refazer" class="icon-btn" aria-label="Refazer (Ctrl+Shift+Z)" title="Refazer (Ctrl+Shift+Z)"></button>
       </div>
+      <div class="menu-wrap shader-wrap" id="seletor-shader">
+        <button type="button" id="btn-shader" class="float-card shader-btn" aria-haspopup="menu" aria-expanded="false"></button>
+        <div id="menu-shader" class="menu menu-down float-card" role="menu" hidden></div>
+      </div>
       <div class="float-card pill-group">
         <button type="button" id="btn-tema" class="icon-btn"></button>
       </div>
     </div>
 
     <div class="hud hud-bl">
-      <div class="menu-wrap shader-wrap" id="seletor-shader">
-        <button type="button" id="btn-shader" class="float-card shader-btn" aria-haspopup="menu" aria-expanded="false"></button>
-        <div id="menu-shader" class="menu menu-left float-card" role="menu" hidden></div>
-      </div>
       <div class="float-card toolbar" id="barra-camera" role="toolbar" aria-label="Câmera e camadas"></div>
     </div>
 
     <div class="hud hud-br">
-      <div class="float-card dock">
-        <button type="button" id="btn-aleatorio" class="btn primary" title="Robô aleatório (R)"></button>
-        <div class="menu-wrap">
-          <button type="button" id="btn-arquivo" class="btn" aria-haspopup="menu" aria-expanded="false"></button>
-          <div id="menu-arquivo" class="menu float-card" role="menu" hidden></div>
-        </div>
+      <button type="button" id="btn-aleatorio" class="float-card dock-btn" title="Robô aleatório (R)"></button>
+      <div class="menu-wrap">
+        <button type="button" id="btn-arquivo" class="float-card dock-btn primary" aria-haspopup="menu" aria-expanded="false"></button>
+        <div id="menu-arquivo" class="menu float-card" role="menu" hidden></div>
       </div>
     </div>
 

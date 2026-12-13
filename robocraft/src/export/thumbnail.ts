@@ -6,7 +6,7 @@
 // Não usa WebGL, então roda em Node (CLI, testes).
 
 import { encodePngRgba } from '../core/encoding/png.ts';
-import { normalize } from '../core/geometry/mesh.ts';
+import { normalize, rotateMesh, scaleMesh } from '../core/geometry/mesh.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
 import type { Finish } from '../model/appearance.ts';
 import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type Vec3 } from '../model/contract.ts';
@@ -346,9 +346,31 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
 export function robotThumbnailRgba(robot: Robot, options: ThumbnailOptions = {}): Uint8ClampedArray {
   const meshes: ColoredMesh[] = [{ mesh: robot.frame, offset: [0, 0, 0], scale: [1, 1, 1], region: 'junta', color: robot.framePalette.junta }];
   for (const placed of robot.parts) {
+    const hasRot = placed.rotation.some((v) => Math.abs(v) > 1e-6);
     for (const region of MATERIAL_REGIONS) {
-      const mesh = placed.part.regions[region];
-      if (mesh) meshes.push({ mesh, offset: placed.socket, scale: placed.scale, region, color: placed.palette[region] });
+      const raw = placed.part.regions[region];
+      if (!raw) continue;
+      if (hasRot) {
+        const rotated = rotateMesh(scaleMesh(raw, placed.scale), placed.rotation);
+        meshes.push({ mesh: rotated, offset: placed.socket, scale: [1, 1, 1], region, color: placed.palette[region] });
+      } else {
+        meshes.push({ mesh: raw, offset: placed.socket, scale: placed.scale, region, color: placed.palette[region] });
+      }
+    }
+  }
+  for (const attach of robot.attachments) {
+    const hasRot = attach.rotation.some((v) => Math.abs(v) > 1e-6);
+    for (const region of MATERIAL_REGIONS) {
+      const raw = attach.regions[region];
+      if (!raw) continue;
+      const finalMesh = hasRot ? rotateMesh(scaleMesh(raw, attach.scale), attach.rotation) : raw;
+      meshes.push({
+        mesh: finalMesh,
+        offset: attach.position,
+        scale: hasRot ? [1, 1, 1] : attach.scale,
+        region,
+        color: attach.palette[region],
+      });
     }
   }
   return render(meshes, options, robot.appearance.acabamento, options.groundShadow ?? true);

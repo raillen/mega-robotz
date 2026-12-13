@@ -8,6 +8,7 @@ import { buildRobot, recipeFromModel, rollRobot, type Robot, type RobotRecipe } 
 import { GENERATOR_VERSION } from '../generators/part.ts';
 import {
   DEFAULT_APPEARANCE,
+  DEFAULT_PROPORTIONS,
   PROPORTION_KEYS,
   PROPORTION_RANGE,
   PRESET_PALETTES,
@@ -21,6 +22,12 @@ import {
 } from '../model/appearance.ts';
 import { findModel, modelsFor } from '../model/catalog.ts';
 import { RARITIES, SLOT_IDS, VISUAL_FAMILIES, type ChassisId, type MaterialRegion, type Palette, type Rarity, type SlotId, type VisualFamily } from '../model/contract.ts';
+import {
+  ARCHETYPE_PRESETS,
+  DEFAULT_CUSTOMIZATION,
+  resolveCustomization,
+  type RobotCustomizationInput,
+} from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import { parseRecipe } from './recipe-io.ts';
 
@@ -52,6 +59,9 @@ export type StudioCommand =
   | { readonly type: 'proporcao.definir'; readonly chave: ProportionKey; readonly valor: number }
   | { readonly type: 'proporcao.padrao' }
   | { readonly type: 'proporcao.sortear'; readonly seed?: string }
+  | { readonly type: 'personalizacao.definir'; readonly patch: RobotCustomizationInput }
+  | { readonly type: 'personalizacao.preset'; readonly id: string }
+  | { readonly type: 'personalizacao.padrao' }
   | { readonly type: 'receita.carregar'; readonly json: string };
 
 export interface DispatchOptions {
@@ -169,8 +179,8 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
       const base = familyRecipe(command.familia, state.seed);
       const pecas = { ...base.pecas };
       for (const slot of state.travas) pecas[slot] = recipe.pecas[slot];
-      // Trocar de família volta às cores de fábrica dela: as cores à mão eram do robô anterior.
-      const aparencia = { ...appearanceOf(recipe), cores: {}, coresPorEncaixe: {} };
+      // Trocar de família volta às cores de fábrica e plano humanoide limpo.
+      const aparencia = { ...appearanceOf(recipe), cores: {}, coresPorEncaixe: {}, personalizacao: DEFAULT_CUSTOMIZATION };
       return { ...state, recipe: { ...base, pecas, aparencia } };
     }
     case 'robo.nome': {
@@ -275,6 +285,37 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
       for (const key of PROPORTION_KEYS) proporcoes[key] = near(key);
       return { ...state, recipe: withAppearance(recipe, { proporcoes }) };
     }
+    case 'personalizacao.definir': {
+      const cur = appearanceOf(recipe).personalizacao;
+      const p = command.patch;
+      const merged = resolveCustomization({
+        tronco: p.tronco ? { ...cur.tronco, ...p.tronco } : cur.tronco,
+        cabeca: p.cabeca ? { ...cur.cabeca, ...p.cabeca } : cur.cabeca,
+        cauda: p.cauda ? { ...cur.cauda, ...p.cauda } : cur.cauda,
+        asas: p.asas ? { ...cur.asas, ...p.asas } : cur.asas,
+        dorso: p.dorso ? { ...cur.dorso, ...p.dorso } : cur.dorso,
+        bracoDireito: p.bracoDireito ? { ...cur.bracoDireito, ...p.bracoDireito } : cur.bracoDireito,
+        bracoEsquerdo: p.bracoEsquerdo ? { ...cur.bracoEsquerdo, ...p.bracoEsquerdo } : cur.bracoEsquerdo,
+        pernas: p.pernas ? { ...cur.pernas, ...p.pernas } : cur.pernas,
+      });
+      return { ...state, recipe: withAppearance(recipe, { personalizacao: merged }) };
+    }
+    case 'personalizacao.preset': {
+      const preset = ARCHETYPE_PRESETS.find((item) => item.id === command.id);
+      if (!preset) return `Arquétipo "${command.id}" não encontrado.`;
+      const base = familyRecipe(preset.familia, state.seed);
+      const curApp = appearanceOf(recipe);
+      const aparencia: Appearance = {
+        ...curApp,
+        cores: { ...preset.paleta },
+        coresPorEncaixe: {},
+        proporcoes: DEFAULT_PROPORTIONS,
+        personalizacao: resolveCustomization(preset.personalizacao),
+      };
+      return { ...state, recipe: { ...base, nome: preset.nome, chassi: 'larga', aparencia } };
+    }
+    case 'personalizacao.padrao':
+      return { ...state, recipe: withAppearance(recipe, { personalizacao: DEFAULT_CUSTOMIZATION }) };
     case 'receita.carregar': {
       const parsed = parseRecipe(command.json);
       if (!parsed.recipe) return parsed.errors.join(' ');

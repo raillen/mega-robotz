@@ -7,6 +7,7 @@ import { generatePart } from '../generators/part.ts';
 import type { PartModel } from '../model/catalog.ts';
 import { CHASSIS } from '../model/chassis.ts';
 import type { ChassisId, Palette, VisualFamily } from '../model/contract.ts';
+import type { ArchetypePreset } from '../model/customization.ts';
 import { familyRecipe } from '../studio/studio.ts';
 
 const SIZE = 132;
@@ -79,6 +80,28 @@ export function familyThumb(img: HTMLImageElement, familia: VisualFamily): void 
   request(
     `familia|${familia}`,
     () => robotThumbnailRgba(buildRobot(familyRecipe(familia, 'vitrine')), { size: SIZE }),
+    (url) => {
+      if (url) img.src = url;
+    },
+  );
+}
+
+export function presetThumb(img: HTMLImageElement, preset: ArchetypePreset): void {
+  request(
+    `preset|${preset.id}`,
+    () => {
+      const base = familyRecipe(preset.familia, `vitrine:${preset.id}`);
+      const robot = buildRobot({
+        ...base,
+        nome: preset.nome,
+        aparencia: {
+          modoCores: 'unica',
+          cores: preset.paleta,
+          personalizacao: preset.personalizacao,
+        },
+      });
+      return robotThumbnailRgba(robot, { size: SIZE });
+    },
     (url) => {
       if (url) img.src = url;
     },

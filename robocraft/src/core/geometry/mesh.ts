@@ -498,6 +498,49 @@ export function scaleMesh(mesh: MeshData, factor: Vec3): MeshData {
   return { positions, normals, uvs: mesh.uvs, indices: mesh.indices };
 }
 
+/** Rotação Euler XYZ (radianos) em torno da origem local. */
+export function rotateMesh(mesh: MeshData, euler: Vec3): MeshData {
+  const [rx, ry, rz] = euler;
+  if (Math.abs(rx) < GEOMETRY_EPSILON && Math.abs(ry) < GEOMETRY_EPSILON && Math.abs(rz) < GEOMETRY_EPSILON) {
+    return mesh;
+  }
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  const cz = Math.cos(rz);
+  const sz = Math.sin(rz);
+  // Matriz R = Rz * Ry * Rx (ordem XYZ do Three.js)
+  const m00 = cy * cz;
+  const m01 = sx * sy * cz - cx * sz;
+  const m02 = cx * sy * cz + sx * sz;
+  const m10 = cy * sz;
+  const m11 = sx * sy * sz + cx * cz;
+  const m12 = cx * sy * sz - sx * cz;
+  const m20 = -sy;
+  const m21 = sx * cy;
+  const m22 = cx * cy;
+
+  const positions = Float32Array.from(mesh.positions);
+  const normals = Float32Array.from(mesh.normals);
+  for (let i = 0; i < positions.length; i += 3) {
+    const px = positions[i] ?? 0;
+    const py = positions[i + 1] ?? 0;
+    const pz = positions[i + 2] ?? 0;
+    positions[i] = m00 * px + m01 * py + m02 * pz;
+    positions[i + 1] = m10 * px + m11 * py + m12 * pz;
+    positions[i + 2] = m20 * px + m21 * py + m22 * pz;
+
+    const nx = normals[i] ?? 0;
+    const ny = normals[i + 1] ?? 0;
+    const nz = normals[i + 2] ?? 0;
+    normals[i] = m00 * nx + m01 * ny + m02 * nz;
+    normals[i + 1] = m10 * nx + m11 * ny + m12 * nz;
+    normals[i + 2] = m20 * nx + m21 * ny + m22 * nz;
+  }
+  return { positions, normals, uvs: mesh.uvs, indices: mesh.indices };
+}
+
 export function mergeMeshes(meshes: readonly MeshData[]): MeshData {
   const builder = createMeshBuilder();
   for (const mesh of meshes) {

@@ -45,9 +45,25 @@ interface GltfNode {
   name: string;
   mesh?: number;
   translation?: number[];
+  rotation?: number[];
   scale?: number[];
   children?: number[];
   extras?: Record<string, unknown>;
+}
+
+function eulerXyzToQuat(euler: Vec3): [number, number, number, number] {
+  const cx = Math.cos(euler[0] / 2);
+  const sx = Math.sin(euler[0] / 2);
+  const cy = Math.cos(euler[1] / 2);
+  const sy = Math.sin(euler[1] / 2);
+  const cz = Math.cos(euler[2] / 2);
+  const sz = Math.sin(euler[2] / 2);
+  return [
+    sx * cy * cz + cx * sy * sz,
+    cx * sy * cz - sx * cy * sz,
+    cx * cy * sz + sx * sy * cz,
+    cx * cy * cz - sx * sy * sz,
+  ];
 }
 
 interface Writer {
@@ -179,12 +195,22 @@ function pointNodes(writer: Writer, points: readonly NamedPoint[]): number[] {
   });
 }
 
-function partNode(writer: Writer, name: string, translation: Vec3, part: GeneratedPart, palette: Palette, scale: Vec3 = [1, 1, 1]): number {
+function partNode(
+  writer: Writer,
+  name: string,
+  translation: Vec3,
+  part: GeneratedPart,
+  palette: Palette,
+  scale: Vec3 = [1, 1, 1],
+  rotation: Vec3 = [0, 0, 0],
+): number {
   const children = pointNodes(writer, part.points);
   const mesh = addMesh(writer, name, part.regions, palette);
+  const hasRot = rotation.some((v) => Math.abs(v) > 1e-6);
   const node: GltfNode = {
     name,
     translation: [...translation],
+    ...(hasRot ? { rotation: eulerXyzToQuat(rotation) } : {}),
     ...(scale.some((v) => Math.abs(v - 1) > 1e-9) ? { scale: [...scale] } : {}),
     children,
     extras: {
@@ -276,7 +302,21 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
   writer.nodes.push(frameNode);
   children.push(writer.nodes.length - 1);
   for (const placed of robot.parts) {
-    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part, placed.palette, placed.scale));
+    children.push(partNode(writer, `encaixe:${placed.slot}`, placed.socket, placed.part, placed.palette, placed.scale, placed.rotation));
+  }
+  for (const attach of robot.attachments) {
+    const mesh = addMesh(writer, `anexo:${attach.id}`, attach.regions, attach.palette);
+    const hasRot = attach.rotation.some((v) => Math.abs(v) > 1e-6);
+    const node: GltfNode = {
+      name: `anexo:${attach.id}`,
+      translation: [...attach.position],
+      ...(hasRot ? { rotation: eulerXyzToQuat(attach.rotation) } : {}),
+      ...(attach.scale.some((v) => Math.abs(v - 1) > 1e-9) ? { scale: [...attach.scale] } : {}),
+      extras: { socket: attach.socketId, triangulos: attach.triangleCount },
+    };
+    if (mesh !== undefined) node.mesh = mesh;
+    writer.nodes.push(node);
+    children.push(writer.nodes.length - 1);
   }
   writer.nodes.push({
     name: `robo:${robot.recipe.nome}`,

@@ -9,6 +9,7 @@
 
 import { MOTIFS } from './motifs.ts';
 import { MATERIAL_REGIONS, SLOT_IDS, type MaterialRegion, type Palette, type SlotId, type Vec3, type VisualFamily } from './contract.ts';
+import { DEFAULT_CUSTOMIZATION, resolveCustomization, type RobotCustomization, type RobotCustomizationInput } from './customization.ts';
 
 export const PALETTE_MODES = ['por_peca', 'unica'] as const;
 export type PaletteMode = (typeof PALETTE_MODES)[number];
@@ -49,10 +50,15 @@ export interface Appearance {
   readonly coresPorEncaixe: Readonly<Partial<Record<SlotId, Readonly<Partial<Palette>>>>>;
   readonly acabamento: Finish;
   readonly proporcoes: Proportions;
+  /** Personalização profunda: plano corporal, largura/ombros independentes, cabeça, cauda pélvica, armas-braço e pés animais. */
+  readonly personalizacao: RobotCustomization;
 }
 
 /** Aparência como vem numa receita: tudo opcional, e uma receita antiga com só parte das proporções continua valendo. */
-export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes'>> & { readonly proporcoes?: Readonly<Partial<Proportions>> };
+export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes' | 'personalizacao'>> & {
+  readonly proporcoes?: Readonly<Partial<Proportions>>;
+  readonly personalizacao?: RobotCustomizationInput;
+};
 
 export const DEFAULT_APPEARANCE: Appearance = {
   modoCores: 'por_peca',
@@ -60,6 +66,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   coresPorEncaixe: {},
   acabamento: 'acetinado',
   proporcoes: DEFAULT_PROPORTIONS,
+  personalizacao: DEFAULT_CUSTOMIZATION,
 };
 
 /** Paletas prontas para o painel de cores. Além destas, cada família tem a sua de fábrica. */
@@ -110,7 +117,8 @@ export function resolveAppearance(input?: AppearanceInput | null): Appearance {
     const cleaned = cleanPalette(input.coresPorEncaixe?.[slot]);
     if (Object.keys(cleaned).length > 0) coresPorEncaixe[slot] = cleaned;
   }
-  return { modoCores, acabamento, proporcoes, cores: cleanPalette(input.cores), coresPorEncaixe };
+  const personalizacao = resolveCustomization(input.personalizacao);
+  return { modoCores, acabamento, proporcoes, cores: cleanPalette(input.cores), coresPorEncaixe, personalizacao };
 }
 
 /** Paleta final de uma peça: fábrica (da família da peça ou da cabeça) + cores do robô + cores do encaixe. */
@@ -119,19 +127,24 @@ export function partPalette(appearance: Appearance, slot: SlotId, partFamily: Vi
   return { ...base, ...appearance.cores, ...(appearance.coresPorEncaixe[slot] ?? {}) };
 }
 
-/** Escala (x, y, z) de uma peça pelas proporções. A peça escala a partir do próprio encaixe. */
-export function partScale(slot: SlotId, p: Proportions): Vec3 {
+/** Escala (x, y, z) de uma peça pelas proporções e personalização fina. */
+export function partScale(slot: SlotId, p: Proportions, custom: RobotCustomization = DEFAULT_CUSTOMIZATION): Vec3 {
   const h = p.altura;
   switch (slot) {
     case 'cabeca':
-      return [p.cabeca, p.cabeca, p.cabeca];
+      return [p.cabeca * custom.cabeca.escalaX, p.cabeca * custom.cabeca.escalaY, p.cabeca * custom.cabeca.escalaZ];
     case 'tronco':
-      return [p.ombros, p.tronco * h, 1];
+      return [p.ombros * custom.tronco.largura, p.tronco * h, custom.tronco.profundidade];
     case 'acessorio':
-      return [p.ombros, h, 1];
-    case 'bracoDireito':
-    case 'bracoEsquerdo':
-      return [p.membros, p.bracos * h, p.membros];
+      return [p.ombros * custom.tronco.largura, h, custom.tronco.profundidade];
+    case 'bracoDireito': {
+      const a = custom.bracoDireito;
+      return [p.membros * a.grossura, p.bracos * h * a.comprimento, p.membros * a.grossura];
+    }
+    case 'bracoEsquerdo': {
+      const a = custom.bracoEsquerdo;
+      return [p.membros * a.grossura, p.bracos * h * a.comprimento, p.membros * a.grossura];
+    }
     case 'pernaDireita':
     case 'pernaEsquerda':
       return [p.membros, p.pernas * h, p.membros];
@@ -143,33 +156,45 @@ const HIP_Y = 0.95;
 const TORSO_BASE_ABOVE_HIP = 0.03;
 
 /**
- * Posição do encaixe depois das proporções. O corpo é empilhado do chão para cima: as pernas tocam
- * o chão, o tronco nasce no quadril e braços, cabeça e costas sobem com o tronco. Os ombros se afastam
- * com a largura pedida e, se a cabeça crescer, o bastante para a cabeça caber entre eles.
+ * Posição do encaixe depois das proporções e personalização do tronco.
+ * Permite estreitar o tronco (`largura`) e diminuir a abertura entre braços e tronco (`aberturaOmbros`)
+ * independentemente, sem travar em largura mínima artificial quando o usuário quer braços colados.
  */
-export function scaledSocket(slot: SlotId, socket: Vec3, p: Proportions): Vec3 {
+export function scaledSocket(slot: SlotId, socket: Vec3, p: Proportions, custom: RobotCustomization = DEFAULT_CUSTOMIZATION): Vec3 {
   const h = p.altura;
   const hip = HIP_Y * p.pernas * h;
   const torsoBase = hip + TORSO_BASE_ABOVE_HIP * h;
   const torsoScale = p.tronco * h;
   const reference = HIP_Y + TORSO_BASE_ABOVE_HIP;
+  const t = custom.tronco;
   switch (slot) {
     case 'pernaDireita':
     case 'pernaEsquerda':
-      return [socket[0], hip, socket[2]];
+      return [socket[0] * t.aberturaQuadris, hip, socket[2]];
     case 'tronco':
       return [socket[0], torsoBase, socket[2]];
     case 'bracoDireito':
     case 'bracoEsquerdo': {
       const side = Math.sign(socket[0]);
-      const width = Math.abs(socket[0]) * p.ombros;
-      // A cabeça tem meia largura de 0,16 m e a ombreira avança 0,1 m para dentro: os dois não se cruzam.
-      const minWidth = Math.abs(socket[0]) + 0.16 * Math.max(0, p.cabeca - 1);
-      return [side * Math.max(width, minWidth), torsoBase + (socket[1] - reference) * torsoScale, socket[2]];
+      const baseAbs = Math.abs(socket[0]);
+      // Largura do tronco (0.7 da distância base) + abertura explícita dos ombros (0.3 da distância base),
+      // permitindo colar o braço no tronco estreito!
+      const isCustomNarrow = t.largura < 0.99 || t.aberturaOmbros < 0.99;
+      const coupled = baseAbs * (0.68 * p.ombros * t.largura + 0.32 * t.aberturaOmbros);
+      const wideFactor = baseAbs * p.ombros * t.largura * t.aberturaOmbros;
+      const width = isCustomNarrow ? Math.max(0.095, coupled) : Math.max(coupled, wideFactor * 0.95);
+      // Só expande para a cabeça gigante quando o usuário NÃO estreitou explicitamente tronco/ombros.
+      const minWidth = isCustomNarrow ? 0.095 : baseAbs + 0.16 * Math.max(0, p.cabeca * custom.cabeca.escalaX - 1);
+      return [
+        side * Math.max(width, minWidth),
+        torsoBase + (socket[1] - reference) * torsoScale + t.alturaOmbros,
+        socket[2],
+      ];
     }
     case 'cabeca':
-    case 'acessorio':
       return [socket[0], torsoBase + (socket[1] - reference) * torsoScale, socket[2]];
+    case 'acessorio':
+      return [socket[0], torsoBase + (socket[1] - reference) * torsoScale, socket[2] * t.profundidade];
   }
 }
 

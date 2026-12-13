@@ -24,10 +24,21 @@ import {
   type PartRecipe,
   type SlotId,
 } from '../model/contract.ts';
+import {
+  effectiveArmMode,
+  effectiveFootType,
+  effectiveLegLocomotion,
+  hasHeadOverrides,
+  type RobotCustomization,
+} from '../model/customization.ts';
 import { requiredPointIds, WEAPON_SPECS } from '../model/weapons.ts';
 import { buildArm } from './parts/arm.ts';
 import { buildBackpack, buildHead, buildLeg, buildTorso } from './parts/body.ts';
 import { createSketch, rarityLevel, type Lod } from './sketch.ts';
+import { buildCustomArm } from './subparts/arm-modes.ts';
+import { buildCustomHead } from './subparts/head-custom.ts';
+import { buildCustomLeg } from './subparts/legs-feet.ts';
+import { buildBodyPlanTorso } from './subparts/torso-plans.ts';
 import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
@@ -105,6 +116,10 @@ function mirrorPoint(point: NamedPoint): NamedPoint {
 export interface PartOptions {
   /** 0 = perto, 2 = longe. Menos lados nos cilindros e menos detalhe de raridade. Padrão 0. */
   readonly lod?: Lod;
+  /** Personalização profunda opcional (planos corporais, cabeça, braço-arma, pés animais). */
+  readonly customization?: RobotCustomization;
+  /** Suprime a malha legada de `acessorio` quando a cauda/dorso/asas já estão montados nos sockets anatômicos. */
+  readonly suppressAccessory?: boolean;
 }
 
 export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: PartOptions = {}): PartResult {
@@ -120,32 +135,84 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
   // No LOD mais baixo a raridade "desce" de nível só no detalhe; a receita continua a mesma.
   const detail = RARITIES[Math.max(0, RARITIES.indexOf(recipe.raridade) - lod)] ?? 'comum';
   const level = rarityLevel(detail);
+  const custom = options.customization;
+  let usedCustomGeometry = false;
+  let replacedArmWeapon = false;
 
   switch (recipe.encaixe) {
     case 'cabeca':
-      buildHead(sketch, { model, rarity: detail, rng: rng('cabeca') });
+      if (custom && hasHeadOverrides(custom.cabeca)) {
+        buildCustomHead(sketch, { model, rarity: detail, rng: rng('cabeca') }, custom.cabeca);
+        usedCustomGeometry = true;
+      } else {
+        buildHead(sketch, { model, rarity: detail, rng: rng('cabeca') });
+      }
       break;
     case 'tronco':
-      buildTorso(sketch, { model, rarity: detail, rng: rng('tronco') });
+      if (custom && custom.tronco.plano !== 'humanoide') {
+        buildBodyPlanTorso(sketch, { model, rarity: detail, rng: rng('tronco') }, custom.tronco);
+        usedCustomGeometry = true;
+      } else {
+        buildTorso(sketch, { model, rarity: detail, rng: rng('tronco') });
+      }
       break;
     case 'pernaDireita':
-    case 'pernaEsquerda':
-      buildLeg(sketch, { model, rarity: detail, rng: rng('perna') });
+    case 'pernaEsquerda': {
+      const effLoc = custom ? effectiveLegLocomotion(custom) : 'padrao';
+      const effFoot = custom ? effectiveFootType(custom) : 'padrao';
+      if (custom && (effLoc !== 'padrao' || effFoot !== 'padrao')) {
+        buildCustomLeg(
+          sketch,
+          { model, rarity: detail, rng: rng('perna') },
+          effLoc === 'padrao' ? 'bipede' : effLoc,
+          effFoot,
+          custom.pernas,
+          custom.tronco.segmentosColuna,
+          custom.tronco.plano,
+          recipe.encaixe === 'pernaDireita' ? 'direita' : 'esquerda',
+        );
+        usedCustomGeometry = true;
+      } else {
+        buildLeg(sketch, { model, rarity: detail, rng: rng('perna') });
+      }
       break;
+    }
     case 'acessorio':
-      buildBackpack(sketch, { model, rarity: detail, rng: rng('mochila') });
+      if (!options.suppressAccessory) {
+        buildBackpack(sketch, { model, rarity: detail, rng: rng('mochila') });
+      } else {
+        usedCustomGeometry = true;
+      }
       break;
     case 'bracoDireito':
     case 'bracoEsquerdo': {
-      const replaceHand = recipe.montagem === 'mao';
-      const arm = buildArm(sketch, { model, rarity: detail, rng: rng('braco'), replaceHand });
-      const weaponOptions = { model, mount: recipe.montagem === 'nenhuma' ? 'mao' : recipe.montagem, level, rng: rng('arma') } as const;
-      if (recipe.categoria === 'lamina') buildBlade(sketch, arm, weaponOptions);
-      else if (recipe.categoria === 'tiro') buildGun(sketch, arm, weaponOptions);
-      else if (recipe.categoria === 'explosivo') buildMissilePod(sketch, arm, weaponOptions);
-      else if (recipe.categoria === 'optico') buildLaser(sketch, arm, weaponOptions);
-      else if (recipe.categoria === 'rajada') buildGatling(sketch, arm, weaponOptions);
-      else if (recipe.categoria === 'impacto') buildImpact(sketch, arm, weaponOptions);
+      const effMode = custom ? effectiveArmMode(custom, recipe.encaixe) : 'padrao';
+      const armCfg = custom ? (recipe.encaixe === 'bracoDireito' ? custom.bracoDireito : custom.bracoEsquerdo) : undefined;
+      const handType = armCfg?.mao ?? 'padrao';
+      if (custom && (effMode !== 'padrao' || handType === 'macaco' || handType === 'pinca')) {
+        const mode = effMode === 'padrao' ? 'membro' : effMode;
+        const foot = effectiveFootType(custom);
+        buildCustomArm(
+          sketch,
+          { model, rarity: detail, rng: rng('braco'), replaceHand: mode !== 'membro' },
+          mode,
+          handType,
+          -0.72,
+          foot,
+        );
+        usedCustomGeometry = true;
+        replacedArmWeapon = true;
+      } else {
+        const replaceHand = recipe.montagem === 'mao';
+        const arm = buildArm(sketch, { model, rarity: detail, rng: rng('braco'), replaceHand });
+        const weaponOptions = { model, mount: recipe.montagem === 'nenhuma' ? 'mao' : recipe.montagem, level, rng: rng('arma') } as const;
+        if (recipe.categoria === 'lamina') buildBlade(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'tiro') buildGun(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'explosivo') buildMissilePod(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'optico') buildLaser(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'rajada') buildGatling(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'impacto') buildImpact(sketch, arm, weaponOptions);
+      }
       break;
     }
   }
@@ -177,13 +244,15 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
   const tris = meshes.reduce((sum, mesh) => sum + triangleCount(mesh), 0);
   const out: Diagnostic[] = [...diagnostics];
 
-  // Regra 1: a peça cabe no envelope do encaixe.
-  const envelope = slotEnvelope(recipe.encaixe, chassis);
-  if (!boundsInside(bounds, envelope)) {
-    out.push(diag('erro', 'fora_do_envelope', `A peça ${model.id} sai do envelope de ${recipe.encaixe}.`, 'Reduza a peça ou revise os limites em chassis.ts.', `${path}.geometria`));
+  // Regra 1: a peça padrão do catálogo cabe no envelope do encaixe humanoide.
+  if (!usedCustomGeometry) {
+    const envelope = slotEnvelope(recipe.encaixe, chassis);
+    if (!boundsInside(bounds, envelope)) {
+      out.push(diag('erro', 'fora_do_envelope', `A peça ${model.id} sai do envelope de ${recipe.encaixe}.`, 'Reduza a peça ou revise os limites em chassis.ts.', `${path}.geometria`));
+    }
   }
-  // Regra 2: pontos nomeados obrigatórios existem.
-  if (recipe.categoria !== 'nenhuma') {
+  // Regra 2: pontos nomeados obrigatórios existem (quando a arma do braço não foi substituída por modo custom).
+  if (recipe.categoria !== 'nenhuma' && !replacedArmWeapon) {
     const ids = new Set(points.map((p) => p.id));
     for (const id of requiredPointIds(recipe.categoria, model.municao || 4)) {
       if (!ids.has(id)) {
@@ -191,8 +260,8 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
       }
     }
   }
-  // Regra 3: orçamento de triângulos.
-  const budget = TRIANGLE_BUDGET[recipe.encaixe];
+  // Regra 3: orçamento de triângulos (folga maior para módulos multi-pernas aranha/centopeia).
+  const budget = usedCustomGeometry ? TRIANGLE_BUDGET[recipe.encaixe] * 2 : TRIANGLE_BUDGET[recipe.encaixe];
   if (tris > budget) {
     out.push(diag('aviso', 'acima_do_orcamento', `A peça ${model.id} tem ${tris} triângulos (limite ${budget}).`, 'Reduza lados de cilindros ou detalhes de raridade.', `${path}.triangulos`));
   }

@@ -341,7 +341,7 @@ export function createViewport(container: HTMLElement): Viewport | null {
   let outlineColor = '#0f172a';
   let prevPartHashes: Partial<Record<SlotId, string>> = {};
   let activeAnims: SlotAnimation[] = [];
-  const slotNodes = new Map<SlotId, { group: THREE.Group; basePos: Vec3; baseScale: Vec3 }>();
+  const slotNodes = new Map<SlotId, { group: THREE.Group; basePos: Vec3; baseRot: Vec3; baseScale: Vec3 }>();
 
   function addMesh(parent: THREE.Object3D, mesh: MeshData, region: MaterialRegion, hex: string, finish: Finish): void {
     const geometry = toGeometry(mesh);
@@ -369,7 +369,7 @@ export function createViewport(container: HTMLElement): Viewport | null {
         entry.baseScale[1] * sample.scaleFactor,
         entry.baseScale[2] * sample.scaleFactor,
       );
-      entry.group.rotation.y = sample.rotY;
+      entry.group.rotation.set(entry.baseRot[0], entry.baseRot[1] + sample.rotY, entry.baseRot[2]);
     }
   }
 
@@ -383,6 +383,7 @@ export function createViewport(container: HTMLElement): Viewport | null {
     for (const placed of robot.parts) {
       const group = new THREE.Group();
       group.position.set(...placed.socket);
+      group.rotation.set(...placed.rotation);
       group.scale.set(...placed.scale);
       group.name = `encaixe:${placed.slot}`;
       for (const region of MATERIAL_REGIONS) {
@@ -406,8 +407,24 @@ export function createViewport(container: HTMLElement): Viewport | null {
         group.add(box);
       }
       robotGroup.add(group);
-      slotNodes.set(placed.slot, { group, basePos: placed.socket, baseScale: placed.scale });
+      slotNodes.set(placed.slot, { group, basePos: placed.socket, baseRot: placed.rotation, baseScale: placed.scale });
     }
+    // Renderiza subpeças anatômicas (cauda na pelve/garupa, asas no dorso alto, pod nas costas).
+    for (const attach of robot.attachments) {
+      const group = new THREE.Group();
+      group.position.set(...attach.position);
+      group.rotation.set(...attach.rotation);
+      group.scale.set(...attach.scale);
+      group.name = `anexo:${attach.id}`;
+      for (const region of MATERIAL_REGIONS) {
+        const mesh = attach.regions[region];
+        if (mesh) addMesh(group, mesh, region, attach.palette[region], finish);
+      }
+      robotGroup.add(group);
+    }
+    // Ajusta altura do alvo da câmera suavemente para planos baixos (aranha, centopeia, quadrúpede).
+    const plan = robot.appearance.personalizacao.tronco.plano;
+    target.y = plan === 'centopeia' ? 0.42 : plan === 'aranha' ? 0.56 : plan === 'quadrupede' ? 0.68 : 0.86;
     applyAnimationsToNodes();
   }
 

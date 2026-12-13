@@ -6,10 +6,11 @@ import { robotThumbnailRgba } from '../export/thumbnail.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
 import type { Vec3, VisualFamily } from '../model/contract.ts';
+import { BODY_PLAN_LABELS, type RobotCustomizationInput } from '../model/customization.ts';
 import { serializeRecipe, parseRecipe } from '../studio/recipe-io.ts';
 import { createStudio } from '../studio/studio.ts';
 import { icon } from './icons.ts';
-import { createPanel } from './panel.ts';
+import { createPanel, type TabId } from './panel.ts';
 import { RENDER_STYLES, renderStyleMeta, type RenderStyle } from './pbr.ts';
 import { createViewport, type Theme, type ViewName } from './viewport.ts';
 
@@ -39,10 +40,10 @@ function toast(message: string): void {
 const studio = createStudio('48213');
 let lod: Lod = 0;
 
-// ---------- Tema ----------
+// ---------- Tema (Light mode como padrão) ----------
 const THEME_KEY = 'robocraft.tema';
 const savedTheme = localStorage.getItem(THEME_KEY);
-let theme: Theme = savedTheme === 'claro' || savedTheme === 'escuro' ? savedTheme : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'escuro' : 'claro';
+let theme: Theme = savedTheme === 'escuro' ? 'escuro' : 'claro';
 
 // ---------- Cena ----------
 const viewport = createViewport(el('cena'));
@@ -76,16 +77,26 @@ fill('btn-refazer', icon('redo', 18));
 el('versao').textContent = `ALPHA ${VERSION}`;
 
 function renderMetrics(robot: Robot): void {
-  const pct = Math.min(100, Math.round((robot.triangleCount / ROBOT_TRIANGLE_BUDGET) * 100));
   const errors = robot.diagnostics.filter((d) => d.severity === 'erro').length;
   const warnings = robot.diagnostics.length - errors;
-  const status = errors ? `${errors} erro(s)` : warnings ? `${warnings} aviso(s)` : 'tudo certo';
+  const s = robot.stats;
+  const planLabel = BODY_PLAN_LABELS[robot.appearance.personalizacao.tronco.plano];
+  const issueBadge =
+    errors > 0
+      ? `<span class="metric-sep" aria-hidden="true"></span><span class="metric-item bad">${errors} erro(s)</span>`
+      : warnings > 0
+        ? `<span class="metric-sep" aria-hidden="true"></span><span class="metric-item warn">${warnings} aviso(s)</span>`
+        : '';
   el('metricas').innerHTML = `
-    <div class="metric"><span class="metric-label">${icon('triangle', 14)} Triângulos</span><strong class="mono">${robot.triangleCount} / ${ROBOT_TRIANGLE_BUDGET}</strong></div>
-    <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="${ROBOT_TRIANGLE_BUDGET}" aria-valuenow="${robot.triangleCount}" aria-label="Triângulos usados"><span style="width:${pct}%"></span></div>
-    <div class="metric"><span class="metric-label">${icon('hash', 14)} Hash</span><strong class="mono">${robot.hash}</strong></div>
-    <div class="metric"><span class="metric-label">${icon('check', 14)} Checagens</span><strong class="${errors ? 'bad' : warnings ? 'warn' : 'good'}">${status}</strong></div>`;
-  el('metricas').title = robot.diagnostics.map((d) => `${d.message} ${d.hint}`).join('\n');
+    <span class="metric-item">${icon('triangle', 14)}<strong class="mono">${robot.triangleCount.toLocaleString('pt-BR')}</strong><span>tris</span></span>
+    <span class="metric-sep" aria-hidden="true"></span>
+    <span class="metric-item">${icon('layers', 14)}<strong class="mono">6</strong><span>peças</span></span>
+    <span class="metric-sep" aria-hidden="true"></span>
+    <span class="metric-item">${icon('body', 14)}<strong>${planLabel}</strong></span>
+    <span class="metric-sep" aria-hidden="true"></span>
+    <span class="metric-item"><strong class="mono ${s.sobrecarga ? 'warn' : ''}">${s.massa}/${s.capacidadeCarga}</strong><span>carga</span></span>${issueBadge}`;
+  const diagText = robot.diagnostics.map((d) => `${d.message} ${d.hint}`).join('\n');
+  el('metricas').title = `Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax}${diagText ? `\n${diagText}` : ''}`;
 }
 
 function renderHistory(): void {
@@ -115,7 +126,7 @@ function setShaderMenu(openMenu: boolean): void {
 function renderShaderPicker(): void {
   const active = viewport?.options().estilo ?? 'pbr';
   const meta = renderStyleMeta(active);
-  shaderButton.innerHTML = `${icon('shader', 16)}<span class="shader-tag">${meta.shortLabel}</span>${icon('chevron', 14)}`;
+  shaderButton.innerHTML = `${icon('sparkle', 15)}<span class="shader-label">${meta.label}</span>${icon('chevron', 14)}`;
   shaderButton.title = `Shader: ${meta.label} (S)`;
   shaderButton.setAttribute('aria-label', `Shader atual: ${meta.label}`);
 
@@ -257,8 +268,8 @@ function slug(): string {
   return base || 'robo';
 }
 
-fill('btn-aleatorio', `${icon('dice', 18)}<span>Aleatório</span>`);
-fill('btn-arquivo', `${icon('file', 18)}<span>Arquivo</span>${icon('chevron', 14)}`);
+fill('btn-aleatorio', `${icon('shuffle', 16)}<span>Aleatório</span>`);
+fill('btn-arquivo', `${icon('folder', 16)}<span>Arquivo</span>${icon('chevron', 14)}`);
 fill(
   'menu-arquivo',
   `<button type="button" role="menuitem" data-acao="glb">${icon('download', 16)} Baixar modelo 3D (.glb)</button>
@@ -382,16 +393,36 @@ function refresh(): void {
   else drawFallback();
 }
 
-// Interface de inspeção para verificação automatizada (câmera, shaders, famílias e telemetria de FX).
+// Interface de inspeção para verificação automatizada (câmera, shaders, arquétipos, planos e telemetria).
 (window as unknown as Record<string, unknown>).__robocraftDebug = {
   setShader: (style: RenderStyle) => setShader(style),
   setFamily: (familia: VisualFamily) => studio.dispatch({ type: 'robo.familia', familia }),
+  applyPreset: (id: string) => studio.dispatch({ type: 'personalizacao.preset', id }),
+  setCustom: (patch: RobotCustomizationInput) => studio.dispatch({ type: 'personalizacao.definir', patch }),
+  setTab: (next: TabId) => panel.setTab(next),
   setPart: (slot: keyof Robot['recipe']['pecas'], modelo: string) => studio.dispatch({ type: 'peca.trocar', slot, modelo }),
   randomize: () => studio.dispatch({ type: 'robo.proximaSeed' }),
   setView: (view: ViewName) => viewport?.setView(view),
   focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
   reframe: () => viewport?.reframe(),
   fxStats: () => viewport?.fxStats() ?? null,
+  getTheme: () => theme,
+  setTheme: (next: Theme) => {
+    theme = next;
+    applyTheme();
+  },
+  robotSummary: () => {
+    const r = currentRobot();
+    return {
+      nome: r.recipe.nome,
+      plan: r.appearance.personalizacao.tronco.plano,
+      triangleCount: r.triangleCount,
+      attachments: r.attachments.map((a) => ({ id: a.id, socketId: a.socketId, position: a.position })),
+      namedSockets: r.namedSockets,
+      stats: r.stats,
+      diagnostics: r.diagnostics,
+    };
+  },
 };
 
 studio.subscribe(refresh);
