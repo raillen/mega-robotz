@@ -24,6 +24,7 @@ import {
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import type { PbrLayerOverride, PbrMapChannel, PbrRegionScope } from '../model/pbr-material.ts';
+import { VULNERABILITY_LABELS } from '../model/weight-system.ts';
 import { parseRecipe, serializeRecipe } from '../studio/recipe-io.ts';
 import { createStudio } from '../studio/studio.ts';
 import { createSoundEngine } from './audio.ts';
@@ -127,14 +128,15 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-act]')) {
 function renderMetrics(robot: Robot): void {
   el('stat-tris').textContent = robot.triangleCount.toLocaleString('pt-BR');
   el('stat-parts').textContent = '6';
-  el('stat-plan').textContent = BODY_PLAN_LABELS[robot.appearance.personalizacao.tronco.plano];
+  el('stat-plan').textContent = robot.stats.peso.locomocaoSpec.nome;
   const s = robot.stats;
+  const det = s.peso.detalhamento;
   const loadEl = el('stat-load');
-  loadEl.textContent = `${s.massa}/${s.capacidadeCarga}`;
+  loadEl.textContent = `${Math.round(det.totalKg)}/${det.capacidadeCargaKg} kg`;
   loadEl.style.color = s.sobrecarga ? 'var(--danger)' : '';
   const statsWrap = document.querySelector<HTMLElement>('.topbar-stats');
   if (statsWrap) {
-    statsWrap.title = `Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax}`;
+    statsWrap.title = `Classe: ${s.peso.classePesoSpec.nome} · Locomoção: ${s.peso.locomocaoSpec.nome} · Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax} (clique para abrir ficha técnica)`;
   }
 }
 
@@ -698,20 +700,35 @@ function openInfoModal(): void {
   const robot = currentRobot();
   const stats = viewport?.rigStats();
   const custom = robot.appearance.personalizacao;
+  const peso = robot.stats.peso;
+  const det = peso.detalhamento;
+  const attrs = peso.atributos;
+  const fis = peso.fisica;
+  const vulns = peso.locomocaoSpec.vulnerabilidades;
+  const vulnStr = vulns.length > 0 ? vulns.map((v) => VULNERABILITY_LABELS[v]).join(', ') : 'Nenhuma';
   el('info-body').innerHTML = `
     <table class="info-table">
       <tr><td>Nome</td><td>${robot.recipe.nome}</td></tr>
       <tr><td>Plano corporal</td><td>${BODY_PLAN_LABELS[custom.tronco.plano]}</td></tr>
-      <tr><td>Locomoção</td><td>${LEG_LOCOMOTION_LABELS[custom.pernas.locomocao]}</td></tr>
-      <tr><td>Cauda</td><td>${TAIL_TYPE_LABELS[custom.cauda.tipo]}</td></tr>
-      <tr><td>Triângulos</td><td class="mono">${robot.triangleCount.toLocaleString('pt-BR')} / ${ROBOT_TRIANGLE_BUDGET.toLocaleString('pt-BR')}</td></tr>
-      <tr><td>Ossos no rig</td><td class="mono">${stats?.boneCount ?? 0}</td></tr>
-      <tr><td>Anticolisão de membros</td><td>${stats?.selfCollisionEnabled ? 'Ativa' : 'Desligada'}</td></tr>
-      <tr><td>Carga</td><td class="mono">${robot.stats.massa} / ${robot.stats.capacidadeCarga}</td></tr>
+      <tr><td>Locomoção (peça)</td><td>${LEG_LOCOMOTION_LABELS[custom.pernas.locomocao]}</td></tr>
+      <tr><td>Classe locomotora</td><td>${peso.locomocaoSpec.nome} (${peso.locomocaoSpec.nomeEn})</td></tr>
+      <tr><td>Terreno favorável</td><td>${peso.locomocaoSpec.terrenoFavoravel}</td></tr>
+      <tr><td>Vulnerabilidades</td><td>${vulnStr}</td></tr>
+      <tr><td>Classe de peso</td><td>${peso.classePesoSpec.nome} — ${peso.classePesoSpec.papel}</td></tr>
+      <tr><td>Massa / Capacidade</td><td class="mono">${det.totalKg.toFixed(1)} / ${det.capacidadeCargaKg} kg (${Math.round(det.razaoCarga * 100)}%)</td></tr>
+      <tr><td>Agilidade · Velocidade · Evasão</td><td class="mono">${attrs.agilidade} · ${attrs.velocidade} · ${attrs.evasao}</td></tr>
+      <tr><td>Força · Blindagem (Tank) · Estab.</td><td class="mono">${attrs.forca} · ${attrs.blindagem} · ${attrs.estabilidade}</td></tr>
+      <tr><td>Física (cadência · red. dano · impacto)</td><td class="mono">×${fis.animSpeedMultiplier.toFixed(2)} · -${Math.round(fis.damageReduction * 100)}% · ×${fis.meleeImpactMultiplier.toFixed(2)}</td></tr>
       <tr><td>Energia</td><td class="mono">${robot.stats.energiaUsada} / ${robot.stats.energiaMax}</td></tr>
+      <tr><td>Triângulos · Ossos · Anticolisão</td><td class="mono">${robot.triangleCount.toLocaleString('pt-BR')} · ${stats?.boneCount ?? 0} · ${stats?.selfCollisionEnabled ? 'Ativa' : 'Off'}</td></tr>
     </table>`;
   infoBackdrop.hidden = false;
 }
+
+document.querySelector<HTMLElement>('.topbar-stats')?.addEventListener('click', () => {
+  sound.playUiClick();
+  openInfoModal();
+});
 
 el('btn-help').addEventListener('click', () => {
   sound.playUiClick();

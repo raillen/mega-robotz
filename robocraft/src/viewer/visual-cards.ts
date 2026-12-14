@@ -420,6 +420,7 @@ export function backPodArt(value: string): string {
 /** Diagrama SVG para Acabamentos de Pintura. */
 export function finishArt(value: string): string {
   switch (value) {
+    case 'metalico':
     case 'metal':
       return wrapSvg(`<circle cx="32" cy="24" r="14" fill="${SOFT}" stroke="${ACC}"/><path d="M23 15l18 18M27 12l12 12" stroke="#fff" stroke-width="2.2"/>`);
     case 'fosco':
@@ -428,6 +429,7 @@ export function finishArt(value: string): string {
       return wrapSvg(`<circle cx="32" cy="24" r="14" fill="#fff" stroke="${ACC}"/><path d="M23 17a10 10 0 0 1 10-4" stroke="${ACC}" stroke-width="2.4"/>`);
     case 'brilhante':
       return wrapSvg(`<circle cx="32" cy="24" r="14" fill="${FILL}" stroke="${ACC}"/><path d="M24 16a9 9 0 0 1 9-3" stroke="#fff" stroke-width="3"/><path d="M44 10l2 4 4 2-4 2-2 4-2-4-4-2 4-2z" fill="${ACC}" stroke="none"/>`);
+    case 'acetinado':
     case 'tinta':
     default:
       return wrapSvg(`<circle cx="32" cy="24" r="14" fill="${FILL}"/><path d="M24 17a9 9 0 0 1 8-3" stroke="#fff" stroke-width="2.2"/>`);

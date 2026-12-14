@@ -783,7 +783,12 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     }
   }
 
-  const stats = computeRobotStats(custom, tris);
+  const stats = computeRobotStats(custom, tris, {
+    chassi: recipe.chassi,
+    acabamento: appearance.acabamento,
+    proporcoes: appearance.proporcoes,
+    pecas: recipe.pecas,
+  });
 
   return {
     recipe,

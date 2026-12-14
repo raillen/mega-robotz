@@ -78,6 +78,7 @@ import {
   type WingType,
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
+import { VULNERABILITY_LABELS } from '../model/weight-system.ts';
 import {
   PBR_LIMITS,
   PBR_MAP_CHANNELS,
@@ -381,6 +382,7 @@ export function createPanel(
   let modelFilter: ModelFilterId = 'todos';
   let activeArmSlot: 'bracoDireito' | 'bracoEsquerdo' = 'bracoDireito';
   const open = new Set<string>([
+    'corpo-peso',
     'corpo-plano',
     'corpo-locomocao',
     'corpo-cauda',
@@ -829,7 +831,85 @@ export function createPanel(
     const resetProps = h('button', { type: 'button', class: 'btn sm ghost' }, 'Tudo em 100%');
     resetProps.addEventListener('click', () => run({ type: 'proporcao.padrao' }));
 
+    const peso = robot.stats.peso;
+    const det = peso.detalhamento;
+    const attrs = peso.atributos;
+    const loadPct = Math.min(100, Math.round(det.razaoCarga * 100));
+
+    const weightContent = (): HTMLElement[] => {
+      const attrItems: readonly [string, number][] = [
+        ['Agilidade', attrs.agilidade],
+        ['Velocidade', attrs.velocidade],
+        ['Força', attrs.forca],
+        ['Blindagem (Tank)', attrs.blindagem],
+        ['Evasão', attrs.evasao],
+        ['Estabilidade', attrs.estabilidade],
+      ];
+
+      const attrGrid = h(
+        'div',
+        { class: 'attr-grid' },
+        ...attrItems.map(([label, val]) =>
+          h(
+            'div',
+            { class: 'attr-item' },
+            h('div', { class: 'attr-top' }, h('span', {}, label), h('strong', { class: 'mono' }, String(val))),
+            h('div', { class: 'attr-track' }, h('div', { class: 'attr-fill', style: `width:${val}%` })),
+          ),
+        ),
+      );
+
+      const vulns = peso.locomocaoSpec.vulnerabilidades;
+      const vulnText = vulns.length > 0 ? vulns.map((v) => VULNERABILITY_LABELS[v]).join(', ') : 'Nenhuma';
+
+      const breakdownGrid = h(
+        'div',
+        { class: 'mass-grid mono' },
+        h('span', {}, `Tronco ${det.troncoKg}kg`),
+        h('span', {}, `Cabeça ${det.cabecaKg}kg`),
+        h('span', {}, `Braços ${(det.bracoDireitoKg + det.bracoEsquerdoKg).toFixed(1)}kg`),
+        h('span', {}, `Pernas ${det.pernasKg}kg`),
+        h('span', {}, `Módulos ${det.modulosKg}kg`),
+        h('span', {}, `Mat. ×${det.fatorMaterial.toFixed(2)}`),
+      );
+
+      return [
+        h(
+          'div',
+          { class: 'weight-summary-row' },
+          h('span', { class: `weight-badge ${peso.classePeso}` }, `${peso.classePesoSpec.nome} · ${peso.classePesoSpec.papel}`),
+          h('span', { class: 'mono weight-kg' }, `${det.totalKg.toFixed(1)} / ${det.capacidadeCargaKg} kg`),
+        ),
+        h(
+          'div',
+          { class: `weight-gauge ${peso.classePeso}${peso.sobrecarga ? ' overload' : ''}` },
+          h('div', { class: 'weight-gauge-fill', style: `width:${loadPct}%` }),
+        ),
+        h('p', { class: 'hint' }, `${peso.classePesoSpec.resumo}`),
+        h(
+          'div',
+          { class: 'loco-profile-box' },
+          h('div', { class: 'loco-profile-row' }, h('span', {}, 'Classe locomotora'), h('strong', {}, `${peso.locomocaoSpec.nome} (${peso.locomocaoSpec.nomeEn})`)),
+          h('div', { class: 'loco-profile-row' }, h('span', {}, 'Terreno favorável'), h('strong', {}, peso.locomocaoSpec.terrenoFavoravel)),
+          h(
+            'div',
+            { class: 'loco-profile-row' },
+            h('span', {}, 'Vulnerabilidade'),
+            h('strong', { class: vulns.length > 0 ? 'vuln-text' : '' }, vulnText),
+          ),
+        ),
+        attrGrid,
+        breakdownGrid,
+      ];
+    };
+
     return [
+      section(
+        'corpo-peso',
+        'Peso & Desempenho',
+        `${peso.classePesoSpec.nome} · ${det.totalKg.toFixed(0)}/${det.capacidadeCargaKg} kg · ${peso.locomocaoSpec.nome}`,
+        weightContent,
+      ),
       section('corpo-plano', 'Plano corporal', BODY_PLAN_LABELS[tr.plano], planContent),
       section(
         'corpo-locomocao',

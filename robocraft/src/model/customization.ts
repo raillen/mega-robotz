@@ -6,6 +6,11 @@
 // vive aqui dentro como parâmetros serializáveis por robô.
 
 import type { SlotId, VisualFamily } from './contract.ts';
+import {
+  computeRobotWeightProfile,
+  type RobotWeightProfile,
+  type WeightComputationInput,
+} from './weight-system.ts';
 
 export const LOOT_SLOT_IDS = [
   'cabeca',
@@ -825,7 +830,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
 ];
 
-/** Orçamentos derivados ao vivo (seção 3.4 do documento). */
+/** Orçamentos e perfil completo de peso / combate derivados ao vivo. */
 export interface RobotStats {
   readonly massa: number;
   readonly capacidadeCarga: number;
@@ -835,83 +840,35 @@ export interface RobotStats {
   readonly estabilidade: number;
   readonly powerScore: number;
   readonly sobrecarga: boolean;
+  readonly peso: RobotWeightProfile;
 }
 
-export function computeRobotStats(custom: RobotCustomization, triangleCount: number): RobotStats {
+export function computeRobotStats(
+  custom: RobotCustomization,
+  triangleCount: number,
+  context?: Omit<WeightComputationInput, 'custom'>,
+): RobotStats {
   const plano = custom.tronco.plano;
   const loc = effectiveLegLocomotion(custom);
   const armR = effectiveArmMode(custom, 'bracoDireito');
   const armL = effectiveArmMode(custom, 'bracoEsquerdo');
 
-  let massa = 32 * custom.tronco.largura * custom.tronco.profundidade;
-  let capacidadeCarga = 75;
+  const peso = computeRobotWeightProfile({
+    custom,
+    chassi: context?.chassi,
+    acabamento: context?.acabamento,
+    proporcoes: context?.proporcoes,
+    pecas: context?.pecas,
+  });
+
   let energiaMax = 100;
   let energiaUsada = 18;
-  let velocidade = 65;
-  let estabilidade = 65;
 
-  if (plano === 'tanque' || loc === 'esteira') {
-    capacidadeCarga = 130;
-    velocidade = 42;
-    estabilidade = 95;
-    massa += 24;
-  } else if (plano === 'aranha' || loc === 'aranha') {
-    capacidadeCarga = 110;
-    velocidade = 74;
-    estabilidade = 92;
-    massa += 16;
-  } else if (plano === 'centopeia' || loc === 'centopeia') {
-    const segs = custom.tronco.segmentosColuna;
-    capacidadeCarga = 85 + segs * 8;
-    velocidade = 68;
-    estabilidade = 88;
-    massa += segs * 6;
-  } else if (plano === 'centauro' || loc === 'centauro') {
-    capacidadeCarga = 115;
-    velocidade = 84;
-    estabilidade = 86;
-    massa += 20;
-  } else if (plano === 'quadrupede' || loc === 'quadrupede') {
-    capacidadeCarga = 98;
-    velocidade = 88;
-    estabilidade = 84;
-    massa += 12;
-  } else if (plano === 'ave' || loc === 'ave_reversa') {
-    capacidadeCarga = 72;
-    velocidade = 92;
-    estabilidade = 58;
-    massa -= 4;
-  } else if (loc === 'foguete') {
-    capacidadeCarga = 84;
-    velocidade = 100;
-    estabilidade = 68;
+  if (loc === 'foguete') {
     energiaUsada += 24;
     energiaMax += 25;
-  } else if (loc === 'tentaculos') {
-    capacidadeCarga = 106;
-    velocidade = 74;
-    estabilidade = 94;
-    massa += 14;
-  } else if (loc === 'cauda_cobra') {
-    capacidadeCarga = 96;
-    velocidade = 86;
-    estabilidade = 88;
-    massa += 10;
   } else if (loc === 'sereia') {
-    capacidadeCarga = 88;
-    velocidade = 94;
-    estabilidade = 76;
     energiaUsada += 10;
-  } else if (loc === 'monoroda') {
-    capacidadeCarga = 82;
-    velocidade = 96;
-    estabilidade = 62;
-    massa += 8;
-  } else if (loc === 'mola') {
-    capacidadeCarga = 78;
-    velocidade = 90;
-    estabilidade = 66;
-    massa += 4;
   } else if (
     plano === 'hover' ||
     loc === 'flutuante' ||
@@ -919,69 +876,60 @@ export function computeRobotStats(custom: RobotCustomization, triangleCount: num
     loc === 'espiral_energia' ||
     loc === 'pods_flutuantes'
   ) {
-    capacidadeCarga = loc === 'pods_flutuantes' ? 92 : 82;
-    velocidade = loc === 'espiral_energia' ? 96 : 92;
-    estabilidade = loc === 'anel_orbital' ? 76 : 68;
     energiaUsada += 20;
     energiaMax += 15;
   }
 
   for (const mode of [armR, armL]) {
     if (mode === 'bazooka' || mode === 'canhao') {
-      massa += 14;
       energiaUsada += 18;
     } else if (mode === 'serra' || mode === 'broca' || mode === 'martelo') {
-      massa += 10;
       energiaUsada += 12;
-    } else if (mode === 'escudo') {
-      massa += 11;
-      estabilidade += 6;
     } else if (mode === 'asa') {
-      velocidade += 6;
       energiaUsada += 8;
-    } else {
-      massa += 6;
+    } else if (mode !== 'escudo') {
       energiaUsada += 6;
     }
   }
 
   if (custom.asas.tipo !== 'nenhuma' && custom.asas.tipo !== 'padrao') {
-    massa += 8 * custom.asas.envergadura;
     energiaUsada += 16;
-    velocidade += 10;
   }
   if (custom.dorso.tipo === 'canhao_dorsal') {
-    massa += 12;
     energiaUsada += 18;
   } else if (custom.dorso.tipo === 'propulsor' || custom.dorso.tipo === 'tanque') {
     energiaMax += 25;
-    velocidade += 8;
-    massa += 7;
   }
   if (custom.cauda.tipo === 'escorpiao' || custom.cauda.tipo === 'clava' || custom.cauda.tipo === 'lamina') {
-    massa += 6;
     energiaUsada += 6;
   }
 
-  const massaRound = Math.round(massa);
-  const cargaRound = Math.round(capacidadeCarga);
-  const sobrecarga = massaRound > cargaRound || energiaUsada > energiaMax;
+  const massaRound = Math.round(peso.detalhamento.totalKg);
+  const cargaRound = Math.round(peso.detalhamento.capacidadeCargaKg);
+  const energiaUsadaRound = Math.round(energiaUsada * (peso.sobrecarga ? 1.15 : 1));
+  const energiaMaxRound = Math.round(energiaMax);
+  const sobrecarga = peso.sobrecarga || energiaUsadaRound > energiaMaxRound;
+  const attrs = peso.atributos;
   const powerScore = Math.round(
-    180 +
-      velocidade * 1.4 +
-      estabilidade * 1.3 +
-      energiaUsada * 1.8 +
+    140 +
+      attrs.agilidade * 1.1 +
+      attrs.velocidade * 1.1 +
+      attrs.forca * 1.35 +
+      attrs.blindagem * 1.35 +
+      attrs.evasao * 0.9 +
+      attrs.estabilidade * 1.1 +
       Math.min(120, triangleCount / 320),
   );
 
   return {
     massa: massaRound,
     capacidadeCarga: cargaRound,
-    energiaUsada: Math.round(energiaUsada),
-    energiaMax: Math.round(energiaMax),
-    velocidade: Math.max(20, Math.min(100, Math.round(velocidade))),
-    estabilidade: Math.max(20, Math.min(100, Math.round(estabilidade))),
+    energiaUsada: energiaUsadaRound,
+    energiaMax: energiaMaxRound,
+    velocidade: attrs.velocidade,
+    estabilidade: attrs.estabilidade,
     powerScore,
     sobrecarga,
+    peso,
   };
 }
