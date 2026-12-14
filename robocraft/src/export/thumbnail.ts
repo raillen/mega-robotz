@@ -7,9 +7,10 @@
 
 import { encodePngRgba } from '../core/encoding/png.ts';
 import { normalize, rotateMesh, scaleMesh } from '../core/geometry/mesh.ts';
+import type { PaintPattern } from '../core/materials/atlas.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, type MaterialMaps } from '../core/materials/recipes.ts';
 import type { Finish } from '../model/appearance.ts';
-import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type Vec3 } from '../model/contract.ts';
+import { MATERIAL_REGIONS, type GeneratedPart, type MaterialRegion, type MeshData, type Palette, type SlotId, type Vec3 } from '../model/contract.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import type { Robot } from '../generators/robot.ts';
 
@@ -46,11 +47,18 @@ function shrink(data: Uint8ClampedArray, size: number, to: number): Uint8Clamped
   return out;
 }
 
-function mapsFor(region: MaterialRegion, hex: string, finish: Finish): MaterialMaps {
-  const key = `${region}|${hex}|${finish}`;
+function mapsFor(
+  region: MaterialRegion,
+  hex: string,
+  finish: Finish,
+  paintPattern: PaintPattern = 'solido',
+  accentHex?: string,
+): MaterialMaps {
+  const patKey = region === 'placa' && paintPattern !== 'solido' ? `${paintPattern}|${(accentHex ?? '').toUpperCase()}` : 'solido';
+  const key = `${region}|${hex}|${finish}|${patKey}`;
   let maps = MAP_CACHE.get(key);
   if (!maps) {
-    const full = bakeRegionMaps(region, finish, hex, 1, PBR_MAP_SIZE);
+    const full = bakeRegionMaps(region, finish, hex, 1, PBR_MAP_SIZE, 'padrao', undefined, paintPattern, accentHex);
     const to = PBR_THUMB_MAP_SIZE;
     maps = {
       size: to,
@@ -83,6 +91,7 @@ interface ColoredMesh {
   readonly scale: Vec3;
   readonly region: MaterialRegion;
   readonly color: string;
+  readonly accentColor?: string;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -106,7 +115,13 @@ function worldPoint(mesh: MeshData, i: number, offset: Vec3, scale: Vec3): Vec3 
   ];
 }
 
-function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finish: Finish = 'acetinado', groundShadow = false): Uint8ClampedArray {
+function render(
+  meshes: readonly ColoredMesh[],
+  options: ThumbnailOptions,
+  finish: Finish = 'acetinado',
+  groundShadow = false,
+  paintPattern: PaintPattern = 'solido',
+): Uint8ClampedArray {
   const pbr = options.style === 'pbr';
   const size = options.size ?? 256;
   const scale = 2; // supersampling 2×2
@@ -146,9 +161,9 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
   const gloss = finish === 'metalico' ? { spec: 0.75, power: 40 } : finish === 'fosco' ? { spec: 0.16, power: 10 } : { spec: 0.5, power: 26 };
   const half = normalize([light[0] - d[0], light[1] - d[1], light[2] - d[2]]);
   const fill = normalize([-0.6, 0.2, -0.3]);
-  for (const { mesh, offset, region, color: hex, scale: meshScale } of meshes) {
+  for (const { mesh, offset, region, color: hex, accentColor, scale: meshScale } of meshes) {
     const base = hexToRgb(hex);
-    const maps = pbr ? mapsFor(region, hex, finish) : null;
+    const maps = pbr ? mapsFor(region, hex, finish, paintPattern, accentColor) : null;
     const coat = clearcoatFor(finish, region);
     // A junta (Tinpet) é metal cinza: brilho mais duro que a carcaça.
     const g = region === 'junta' ? { spec: Math.max(gloss.spec, 0.55), power: 34 } : gloss;
@@ -350,17 +365,21 @@ function render(meshes: readonly ColoredMesh[], options: ThumbnailOptions, finis
 
 /** RGBA cru (size × size × 4), para compor folhas de contato. */
 export function robotThumbnailRgba(robot: Robot, options: ThumbnailOptions = {}): Uint8ClampedArray {
+  const brokenSlots = new Set<SlotId>(robot.appearance.pecasQuebradas);
   const meshes: ColoredMesh[] = [{ mesh: robot.frame, offset: [0, 0, 0], scale: [1, 1, 1], region: 'junta', color: robot.framePalette.junta }];
   for (const placed of robot.parts) {
+    const isBroken = brokenSlots.has(placed.slot);
+    const detachRegion = isBroken ? placed.part.damage.detachRegion : undefined;
     const hasRot = placed.rotation.some((v) => Math.abs(v) > 1e-6);
     for (const region of MATERIAL_REGIONS) {
+      if (detachRegion && region === detachRegion) continue;
       const raw = placed.part.regions[region];
       if (!raw) continue;
       if (hasRot) {
         const rotated = rotateMesh(scaleMesh(raw, placed.scale), placed.rotation);
-        meshes.push({ mesh: rotated, offset: placed.socket, scale: [1, 1, 1], region, color: placed.palette[region] });
+        meshes.push({ mesh: rotated, offset: placed.socket, scale: [1, 1, 1], region, color: placed.palette[region], accentColor: placed.palette.acento });
       } else {
-        meshes.push({ mesh: raw, offset: placed.socket, scale: placed.scale, region, color: placed.palette[region] });
+        meshes.push({ mesh: raw, offset: placed.socket, scale: placed.scale, region, color: placed.palette[region], accentColor: placed.palette.acento });
       }
     }
   }
@@ -376,10 +395,11 @@ export function robotThumbnailRgba(robot: Robot, options: ThumbnailOptions = {})
         scale: hasRot ? [1, 1, 1] : attach.scale,
         region,
         color: attach.palette[region],
+        accentColor: attach.palette.acento,
       });
     }
   }
-  return render(meshes, options, robot.appearance.acabamento, options.groundShadow ?? true);
+  return render(meshes, options, robot.appearance.acabamento, options.groundShadow ?? true, robot.appearance.padraoPintura);
 }
 
 export function partThumbnailRgba(part: GeneratedPart, options: ThumbnailOptions = {}): Uint8ClampedArray {

@@ -679,6 +679,8 @@ button:disabled {
   position: absolute;
   right: 0;
   min-width: 224px;
+  max-height: min(65vh, 460px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2032,6 +2034,61 @@ button:disabled {
   line-height: 1.4;
 }
 
+.chip.on.danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.fav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.fav-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.fav-meta strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fav-meta small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.fav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.drop-card {
+  gap: 7px;
+}
+
 /* ---------- Toast & Modals ---------- */
 
 .toast {
@@ -2328,3 +2385,234 @@ button:disabled {
     gap: 4px;
   }
 }
+
+/* Popover de histórico de alterações (aditivo) */
+.history-popover {
+  left: -64px;
+  right: auto;
+  min-width: 224px;
+  max-width: min(268px, calc(100vw - 24px));
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+
+.history-popover .menu-item.future {
+  opacity: 0.58;
+}
+
+.history-step-num {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  min-width: 20px;
+}
+
+/* ---------- HUD Técnico: Bateria & Energia (aditivo) ---------- */
+
+.energy-hud {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.energy-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.energy-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.energy-badge.warn {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+.energy-badge.danger {
+  background: rgba(220, 38, 38, 0.14);
+  color: var(--danger);
+}
+
+.battery-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.battery-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #10b981);
+  transition: width 180ms ease;
+}
+
+.battery-fill.warn {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+
+.battery-fill.danger {
+  background: linear-gradient(90deg, #dc2626, #ef4444);
+}
+
+.energy-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.energy-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.energy-kpi span {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.energy-kpi strong {
+  font-size: 11.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.energy-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.energy-sub-row {
+  display: grid;
+  grid-template-columns: 74px 1fr 44px;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.energy-sub-row strong {
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--ink);
+}
+
+.energy-sub-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.energy-sub-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* ---------- Partículas & VFX customizáveis (aditivo) ---------- */
+
+.vfx-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.vfx-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.vfx-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vfx-color-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vfx-color-input {
+  width: 34px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.modal-slot-exports {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 4px;
+}
+
+@media (max-width: 480px) {
+  .energy-sub-row {
+    grid-template-columns: 66px 1fr 40px;
+    gap: 5px;
+    font-size: 10.5px;
+  }
+  #shader-menu {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+  }
+}
+
+

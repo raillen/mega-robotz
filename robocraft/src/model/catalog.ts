@@ -74,6 +74,24 @@ armPair('CVL-02', 'Manopla Cavaleiro', 'cavaleiro', 'impacto', 'mao', { peso: 5,
 armPair('HDR-01', 'Metralhadora Hidra', 'hidra', 'rajada', 'antebraco', { peso: 4, alcance: 4, municao: 0, dano: 10, precisao: 55 });
 armPair('HDR-02', 'Ninho Hidra', 'hidra', 'explosivo', 'antebraco', { peso: 4, alcance: 6, municao: 6, dano: 30, precisao: 100 });
 
+// Armas clássicas das 4 famílias concluídas (canhão, cone, defesa, suporte) e das 6 novas famílias visuais.
+armPair('CRC-05', 'Canhão Couraça', 'couraceiro', 'canhao', 'antebraco', { peso: 5, alcance: 6, municao: 4, dano: 56, precisao: 65 });
+armPair('CVL-03', 'Escudo Cavaleiro', 'cavaleiro', 'defesa', 'antebraco', { peso: 4, alcance: 0, municao: 0, dano: 0, precisao: 100 });
+armPair('VSP-05', 'Reparador Vespa', 'vespa', 'suporte', 'antebraco', { peso: 1, alcance: 0, municao: 0, dano: 0, precisao: 100 });
+
+armPair('TBR-01', 'Canhão Hidro Tubarão', 'tubarao', 'canhao', 'antebraco', { peso: 4, alcance: 6, municao: 5, dano: 52, precisao: 70 });
+armPair('TBR-02', 'Bocal Tubarão', 'tubarao', 'cone', 'mao', { peso: 3, alcance: 3, municao: 0, dano: 36, precisao: 85 });
+armPair('ESC-01', 'Pinça Ferrão Escorpião', 'escorpiao', 'lamina', 'mao', { peso: 3, alcance: 1, municao: 0, dano: 46, precisao: 72 });
+armPair('ESC-02', 'Sopro Ácido Escorpião', 'escorpiao', 'cone', 'mao', { peso: 3, alcance: 2, municao: 0, dano: 38, precisao: 85 });
+armPair('ARN-01', 'Rede Choque Aranha', 'aranha', 'cone', 'mao', { peso: 2, alcance: 3, municao: 0, dano: 30, precisao: 90 });
+armPair('ARN-02', 'Radar Teia Aranha', 'aranha', 'suporte', 'antebraco', { peso: 2, alcance: 0, municao: 0, dano: 0, precisao: 100 });
+armPair('TRT-01', 'Escudo Casco Tartaruga', 'tartaruga', 'defesa', 'antebraco', { peso: 5, alcance: 0, municao: 0, dano: 0, precisao: 100 });
+armPair('TRT-02', 'Canhão Fortaleza Tartaruga', 'tartaruga', 'canhao', 'antebraco', { peso: 5, alcance: 7, municao: 4, dano: 58, precisao: 62 });
+armPair('DRG-01', 'Lança-Chamas Dragão', 'dragao', 'cone', 'mao', { peso: 4, alcance: 3, municao: 0, dano: 44, precisao: 82 });
+armPair('DRG-02', 'Canhão Plasma Dragão', 'dragao', 'canhao', 'antebraco', { peso: 4, alcance: 6, municao: 4, dano: 54, precisao: 68 });
+armPair('NNJ-01', 'Katana Ninja', 'ninja', 'lamina', 'mao', { peso: 2, alcance: 2, municao: 0, dano: 44, precisao: 82 });
+armPair('NNJ-02', 'Sensor Sombra Ninja', 'ninja', 'suporte', 'antebraco', { peso: 1, alcance: 0, municao: 0, dano: 0, precisao: 100 });
+
 const BODY_MODELS: PartModel[] = [
   { id: 'VSP-CB', nome: 'Elmo Vespa', encaixe: 'cabeca', familia: 'vespa', categoria: 'nenhuma', montagem: 'nenhuma', peso: 1, alcance: 0, municao: 0, dano: 0, precisao: 0 },
   { id: 'CRC-CB', nome: 'Elmo Couraça', encaixe: 'cabeca', familia: 'couraceiro', categoria: 'nenhuma', montagem: 'nenhuma', peso: 3, alcance: 0, municao: 0, dano: 0, precisao: 0 },
@@ -117,15 +135,39 @@ bodySet('DMN', 'demonio', { cabeca: 'Elmo Demônio', tronco: 'Tórax Demônio', 
 bodySet('CVL', 'cavaleiro', { cabeca: 'Elmo Cavaleiro', tronco: 'Peitoral Cavaleiro', perna: 'Grevas Cavaleiro', costas: 'Capa Cavaleiro' }, { cabeca: 4, tronco: 4, perna: 4, costas: 3 });
 bodySet('HDR', 'hidra', { cabeca: 'Cabeças Hidra', tronco: 'Tórax Hidra', perna: 'Perna Hidra', costas: 'Cauda Hidra' }, { cabeca: 3, tronco: 4, perna: 4, costas: 3 });
 
+// 6 novas famílias visuais do roadmap: Tubarão, Escorpião, Aranha, Tartaruga, Dragão e Ninja.
+bodySet('TBR', 'tubarao', { cabeca: 'Elmo Tubarão', tronco: 'Tórax Tubarão', perna: 'Perna Tubarão', costas: 'Barbatana Tubarão' }, { cabeca: 3, tronco: 4, perna: 3, costas: 3 });
+bodySet('ESC', 'escorpiao', { cabeca: 'Elmo Escorpião', tronco: 'Carapaça Escorpião', perna: 'Perna Escorpião', costas: 'Ferrão Escorpião' }, { cabeca: 3, tronco: 4, perna: 3, costas: 3 });
+bodySet('ARN', 'aranha', { cabeca: 'Elmo Aranha', tronco: 'Tórax Aranha', perna: 'Perna Aranha', costas: 'Patas Dorsais Aranha' }, { cabeca: 2, tronco: 2, perna: 2, costas: 2 });
+bodySet('TRT', 'tartaruga', { cabeca: 'Elmo Tartaruga', tronco: 'Couraça Tartaruga', perna: 'Perna Tartaruga', costas: 'Casco Tartaruga' }, { cabeca: 4, tronco: 5, perna: 5, costas: 5 });
+bodySet('DRG', 'dragao', { cabeca: 'Elmo Dragão', tronco: 'Peitoral Dragão', perna: 'Perna Dragão', costas: 'Asas Dragão' }, { cabeca: 3, tronco: 4, perna: 3, costas: 4 });
+bodySet('NNJ', 'ninja', { cabeca: 'Elmo Ninja', tronco: 'Tórax Ninja', perna: 'Perna Ninja', costas: 'Cachecol Ninja' }, { cabeca: 1, tronco: 2, perna: 1, costas: 1 });
+
 // Locomoções das referências do Medarot R: tanque (TND), rodas (DGI, KKG), flutuante (Airy Ram, ONF) e inseto (Gairot).
 legPair('CRC-ES', 'Esteira Couraça', 'couraceiro', 'esteira', 5);
 legPair('BSR-ES', 'Esteira Besouro', 'besouro', 'esteira', 5);
+legPair('TRT-ES', 'Esteira Tartaruga', 'tartaruga', 'esteira', 5);
 legPair('LOB-RD', 'Rodas Lobo', 'lobo', 'rodas', 2);
 legPair('CVL-RD', 'Rodas Cavaleiro', 'cavaleiro', 'rodas', 3);
 legPair('FLC-FL', 'Propulsor Falcão', 'falcao', 'flutuante', 1);
 legPair('DMN-FL', 'Propulsor Demônio', 'demonio', 'flutuante', 2);
+legPair('TBR-FL', 'Hidro-Jato Tubarão', 'tubarao', 'flutuante', 2);
 legPair('LCN-MP', 'Patas Lucano', 'lucano', 'multipernas', 3);
 legPair('HDR-MP', 'Patas Hidra', 'hidra', 'multipernas', 4);
+legPair('ESC-MP', 'Patas Escorpião', 'escorpiao', 'multipernas', 3);
+legPair('ARN-MP', 'Patas Aranha', 'aranha', 'multipernas', 2);
+
+// Armas de cabeça (explosivo leve, óptico no visor, suporte radar) e armas de costas/ombro (canhão, mísseis, óptico, defesa, suporte).
+BODY_MODELS.push(
+  { id: 'BSR-CB-MS', nome: 'Elmo Míssil Besouro', encaixe: 'cabeca', familia: 'besouro', categoria: 'explosivo', montagem: 'cabeca', peso: 4, alcance: 6, municao: 4, dano: 34, precisao: 100 },
+  { id: 'DMN-CB-OP', nome: 'Elmo Laser Demônio', encaixe: 'cabeca', familia: 'demonio', categoria: 'optico', montagem: 'cabeca', peso: 3, alcance: 8, municao: 0, dano: 38, precisao: 82 },
+  { id: 'ARN-CB-SP', nome: 'Elmo Radar Aranha', encaixe: 'cabeca', familia: 'aranha', categoria: 'suporte', montagem: 'cabeca', peso: 2, alcance: 0, municao: 0, dano: 0, precisao: 100 },
+  { id: 'CRC-AC-CN', nome: 'Canhão de Ombro Couraça', encaixe: 'acessorio', familia: 'couraceiro', categoria: 'canhao', montagem: 'ombro', peso: 5, alcance: 7, municao: 4, dano: 56, precisao: 68 },
+  { id: 'DRG-AC-MS', nome: 'Casulo Dorsal Dragão', encaixe: 'acessorio', familia: 'dragao', categoria: 'explosivo', montagem: 'ombro', peso: 4, alcance: 7, municao: 6, dano: 40, precisao: 100 },
+  { id: 'FLC-AC-OP', nome: 'Laser Dorsal Falcão', encaixe: 'acessorio', familia: 'falcao', categoria: 'optico', montagem: 'ombro', peso: 2, alcance: 9, municao: 0, dano: 36, precisao: 84 },
+  { id: 'TRT-AC-DF', nome: 'Escudo Dorsal Tartaruga', encaixe: 'acessorio', familia: 'tartaruga', categoria: 'defesa', montagem: 'ombro', peso: 5, alcance: 0, municao: 0, dano: 0, precisao: 100 },
+  { id: 'NNJ-AC-SP', nome: 'Drone Radar Ninja', encaixe: 'acessorio', familia: 'ninja', categoria: 'suporte', montagem: 'ombro', peso: 2, alcance: 0, municao: 0, dano: 0, precisao: 100 },
+);
 
 export const PART_MODELS: readonly PartModel[] = [...ARM_MODELS, ...BODY_MODELS];
 

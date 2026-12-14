@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
+import { bakeChestBadgeRgba, type PaintPattern } from '../core/materials/atlas.ts';
 import type { Robot } from '../generators/robot.ts';
 import type { Finish } from '../model/appearance.ts';
 import { slotEnvelope } from '../model/chassis.ts';
@@ -16,6 +17,7 @@ import { MATERIAL_REGIONS, type MaterialRegion, type MeshData, type SlotId, type
 import { effectiveArmMode, effectiveLegLocomotion } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import { resolveEffectivePbr, type EffectivePbr } from '../model/pbr-material.ts';
+import { resolveVfxColors, type ResolvedVfxPalette } from '../model/vfx.ts';
 import {
   classifyFootstepKind,
   classifyThrusterMode,
@@ -145,6 +147,7 @@ export interface Viewport {
   readonly selfCollision: () => boolean;
   readonly rigStats: () => RigStats;
   readonly fxStats: () => { activeAnimations: number; activeParticles: number; shockwaveActive: boolean; style: RenderStyle };
+  readonly capturePng: () => Promise<Blob | null>;
 }
 
 const VIEW_DIRECTIONS: Readonly<Record<ViewName, readonly [number, number, number]>> = {
@@ -428,7 +431,10 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   pmrem.dispose();
   const shaders = new PbrMaterials(isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
+  let activeTheme: Theme = 'claro';
+
   function applyStyle(style: RenderStyle): void {
+    scene.fog = null;
     if (style === 'pbr') {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
@@ -447,6 +453,22 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       key.color.set('#ffffff');
       rim.intensity = 1.05;
       fill.visible = true;
+    } else if (style === 'mecha90') {
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 1.15;
+      key.intensity = 2.3;
+      key.color.set('#fffaf0');
+      rim.intensity = 1.18;
+      fill.visible = true;
+    } else if (style === 'dreamcast') {
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 1.35;
+      key.intensity = 2.45;
+      key.color.set('#ffffff');
+      rim.intensity = 1.1;
+      fill.visible = true;
     } else if (style === 'desenho') {
       renderer.toneMapping = THREE.NoToneMapping;
       scene.environment = null;
@@ -458,10 +480,19 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     } else if (style === 'ps1') {
       renderer.toneMapping = THREE.NoToneMapping;
       scene.environment = null;
+      scene.fog = new THREE.Fog(activeTheme === 'escuro' ? '#131924' : '#ccd6e3', 7.2, 16.5);
       hemi.intensity = 1.25;
       key.intensity = 2.2;
       key.color.set('#fff8eb');
       rim.intensity = 0.7;
+      fill.visible = false;
+    } else if (style === 'raiox') {
+      renderer.toneMapping = THREE.NoToneMapping;
+      scene.environment = null;
+      hemi.intensity = 0.85;
+      key.intensity = 1.2;
+      key.color.set('#e0f2fe');
+      rim.intensity = 0.85;
       fill.visible = false;
     } else {
       renderer.toneMapping = THREE.NoToneMapping;
@@ -695,7 +726,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   }
 
   // ---------- Sistema de partículas 3D (faíscas estrela 4 pontas GLSL) e anel de energia ----------
-  const particlePool = new ParticlePool(220);
+  const particlePool = new ParticlePool(320);
   const particleGeo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(particlePool.positions, 3);
   const colAttr = new THREE.BufferAttribute(particlePool.colors, 3);
@@ -816,13 +847,28 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     hex: string,
     finish: Finish,
     effective?: EffectivePbr,
+    paintPattern: PaintPattern = 'solido',
+    accentHex?: string,
+    internalFrame = false,
   ): void {
     const geometry = toGeometry(mesh);
-    const mat = shaders.get(region, hex, finish, options.estilo, effective);
+    const isXray = options.estilo === 'raiox';
+    const mat = isXray && internalFrame
+      ? shaders.getInternalXray(hex)
+      : shaders.get(region, hex, finish, options.estilo, effective, paintPattern, accentHex);
     const node = new THREE.Mesh(geometry, mat);
     node.userData.materialRegion = region;
+    if (isXray) {
+      node.renderOrder = region === 'emissivo' ? 3 : internalFrame || region === 'junta' ? 2 : 1;
+    }
     parent.add(node);
-    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma') {
+    if (isXray) {
+      const wire = new THREE.Mesh(geometry, shaders.getXrayWireframe(region, internalFrame));
+      wire.renderOrder = internalFrame || region === 'junta' || region === 'emissivo' ? 4 : 5;
+      wire.userData.xrayWireframe = true;
+      parent.add(wire);
+    }
+    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma' && !isXray) {
       const hull = new THREE.Mesh(outlineGeometry(mesh), new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide }));
       parent.add(hull);
     }
@@ -838,16 +884,31 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     finish: Finish,
     pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton }[],
     effective?: EffectivePbr,
+    paintPattern: PaintPattern = 'solido',
+    accentHex?: string,
   ): void {
     const geometry = buildSkinnedGeometry(mesh, weights);
-    const mat = shaders.get(region, hex, finish, options.estilo, effective);
+    const isXray = options.estilo === 'raiox';
+    const mat = shaders.get(region, hex, finish, options.estilo, effective, paintPattern, accentHex);
     const node = new THREE.SkinnedMesh(geometry, mat);
     node.frustumCulled = false;
     node.userData.materialRegion = region;
+    if (isXray) {
+      node.renderOrder = region === 'emissivo' ? 3 : region === 'junta' ? 2 : 1;
+    }
     parent.add(node);
     pendingBind.push({ mesh: node, skeleton });
 
-    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma') {
+    if (isXray) {
+      const wire = new THREE.SkinnedMesh(geometry, shaders.getXrayWireframe(region, false));
+      wire.frustumCulled = false;
+      wire.renderOrder = region === 'junta' || region === 'emissivo' ? 4 : 5;
+      wire.userData.xrayWireframe = true;
+      parent.add(wire);
+      pendingBind.push({ mesh: wire, skeleton });
+    }
+
+    if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma' && !isXray) {
       const hullGeo = outlineGeometry(mesh, weights);
       const hullMat = new THREE.MeshBasicMaterial({ color: outlineColor, side: THREE.BackSide });
       const hull = new THREE.SkinnedMesh(hullGeo, hullMat);
@@ -927,6 +988,14 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       cape.material.emissiveIntensity = 0.65;
       cape.material.transparent = true;
       cape.material.opacity = 0.62;
+    } else if (options.estilo === 'raiox') {
+      cape.material.color.set('#0284c7');
+      cape.material.emissive.set('#38bdf8');
+      cape.material.emissiveIntensity = 0.5;
+      cape.material.wireframe = true;
+      cape.material.transparent = true;
+      cape.material.opacity = 0.34;
+      cape.material.depthWrite = false;
     } else if (options.estilo === 'desenho') {
       cape.material.roughness = 0.92;
       cape.material.metalness = 0;
@@ -942,9 +1011,19 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     liveCapes.push(cape);
   }
 
+  let brokenSparkAnchors: { node: THREE.Object3D; localPos: THREE.Vector3; rgb: readonly [number, number, number] }[] = [];
+  let brokenSparkTimer = 0;
+  let headWeaponAnchors: { node: THREE.Object3D; localPos: THREE.Vector3; localDir: THREE.Vector3 }[] = [];
+  let backWeaponAnchors: { node: THREE.Object3D; localPos: THREE.Vector3; localDir: THREE.Vector3 }[] = [];
+  let dorsalAnchorCursor = 0;
+
   function draw(): void {
     clearFocusPatches();
     focusGroups.clear();
+    brokenSparkAnchors = [];
+    headWeaponAnchors = [];
+    backWeaponAnchors = [];
+    dorsalAnchorCursor = 0;
     for (const cape of liveCapes) cape.dispose();
     liveCapes = [];
     disposeGroup(robotGroup);
@@ -960,6 +1039,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
     shaders.beginBuild();
     const finish = robot.appearance.acabamento;
+    const paintPattern = robot.appearance.padraoPintura;
+    const brokenSlots = new Set<SlotId>(robot.appearance.pecasQuebradas);
     const pbrCfg = robot.appearance.pbr;
     const pbrFor = (region: MaterialRegion, slot?: SlotId): EffectivePbr => resolveEffectivePbr(pbrCfg, finish, region, slot);
     const custom = robot.appearance.personalizacao;
@@ -1002,11 +1083,11 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     headAnchor.position.set(headRelChest[0], headRelChest[1], headRelChest[2]);
     chestAnchor.add(headAnchor);
 
-    // Armação interna Tinpet acompanha a pelve durante pulo/corrida!
+    // Armação interna Tinpet acompanha a pelve durante pulo/corrida (destaque diagnóstico em modo Raio-X!)
     const frameGroup = new THREE.Group();
     frameGroup.name = 'rig_frame';
     frameGroup.position.set(-torsoPos[0], -torsoPos[1], -torsoPos[2]);
-    addStaticMesh(frameGroup, robot.frame, 'junta', robot.framePalette.junta, finish, pbrFor('junta', 'tronco'));
+    addStaticMesh(frameGroup, robot.frame, 'junta', robot.framePalette.junta, finish, pbrFor('junta', 'tronco'), 'solido', undefined, true);
     pelvisAnchor.add(frameGroup);
 
     const torsoBones = createTorsoBones(bodyPlan, segmentCount);
@@ -1078,14 +1159,76 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         registerFocusNode('dorso', group);
       }
 
+      const isBroken = brokenSlots.has(slot);
+      const detachRegion = isBroken ? placed.part.damage.detachRegion : null;
+      const shouldSkipRegion = (region: MaterialRegion): boolean => detachRegion === region;
+
+      if (slot === 'cabeca' || slot === 'acessorio') {
+        const wPts = placed.part.points.filter(
+          (pt) => pt.id === 'saida_disparo' || pt.id === 'emissor' || pt.id.startsWith('tubo_missil_'),
+        );
+        const dest = slot === 'cabeca' ? headWeaponAnchors : backWeaponAnchors;
+        for (const pt of wPts) {
+          dest.push({
+            node: group,
+            localPos: new THREE.Vector3(...pt.position),
+            localDir: new THREE.Vector3(...pt.direction).normalize(),
+          });
+        }
+      }
+
+      if (isBroken) {
+        const sparkPts = placed.part.damage.sparkPointIds
+          .map((id) => placed.part.points.find((pt) => pt.id === id))
+          .filter((pt): pt is NonNullable<typeof pt> => Boolean(pt));
+        const rgb = hexToRgb01(placed.palette.emissivo);
+        if (sparkPts.length > 0) {
+          for (const pt of sparkPts) {
+            brokenSparkAnchors.push({ node: group, localPos: new THREE.Vector3(...pt.position), rgb });
+          }
+        } else {
+          brokenSparkAnchors.push({ node: group, localPos: new THREE.Vector3(0, 0.04, 0.06), rgb });
+        }
+      }
+
       if (slot === 'tronco') {
         group.add(torsoBones.root);
         skeletonsToInit.push(torsoBones.skeleton);
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
-          if (!mesh) continue;
+          if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeTorsoSkinWeights(mesh.positions, bodyPlan, segmentCount);
-          addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+          addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
+        }
+        // Emblema no peito (decalque + número de unidade) acompanhando o peito sem Z-fighting.
+        if (
+          (robot.appearance.decalque !== 'nenhum' || robot.appearance.numeroPeito !== '') &&
+          !horizontalPlan
+        ) {
+          const badgeSize = 128;
+          const badgeRgba = bakeChestBadgeRgba(
+            robot.appearance.decalque,
+            robot.appearance.numeroPeito,
+            placed.palette.placa,
+            placed.palette.acento,
+            badgeSize,
+          );
+          const badgeTex = new THREE.DataTexture(new Uint8Array(badgeRgba.buffer, badgeRgba.byteOffset, badgeRgba.byteLength), badgeSize, badgeSize, THREE.RGBAFormat);
+          badgeTex.colorSpace = THREE.SRGBColorSpace;
+          badgeTex.flipY = true;
+          badgeTex.needsUpdate = true;
+          const badgeMat = new THREE.MeshBasicMaterial({
+            map: badgeTex,
+            transparent: true,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          const badgeMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.155, 0.155), badgeMat);
+          badgeMesh.position.set(0, 0.055 * torsoScale[1], 0.165 * torsoScale[2]);
+          badgeMesh.renderOrder = 4;
+          chestAnchor.add(badgeMesh);
         }
       } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
         const isLeft = slot === 'bracoEsquerdo';
@@ -1117,9 +1260,9 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
-          if (!mesh) continue;
+          if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeArmSkinWeights(mesh.positions, armMode);
-          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
       } else if (slot === 'pernaEsquerda' || slot === 'pernaDireita') {
         const isLeft = slot === 'pernaEsquerda';
@@ -1133,37 +1276,40 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
-          if (!mesh) continue;
+          if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds, segmentCount);
-          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
       } else if (slot === 'acessorio') {
         const backKind = MOTIFS[placed.part.recipe.familia].costas;
         const isClassicCape = backKind === 'capa' && Object.keys(placed.part.regions).length > 0;
         const isClassicWings =
-          (backKind === 'asas_inseto' || backKind === 'asas_ave' || backKind === 'asas_morcego') &&
+          (backKind === 'asas_inseto' || backKind === 'asas_ave' || backKind === 'asas_morcego' || backKind === 'asas_dragao') &&
           Object.keys(placed.part.regions).length > 0;
-        const isClassicTail = backKind === 'cauda' && Object.keys(placed.part.regions).length > 0;
+        const isClassicScorpion = backKind === 'cauda_escorpiao' && Object.keys(placed.part.regions).length > 0;
+        const isClassicTail = (backKind === 'cauda' || isClassicScorpion) && Object.keys(placed.part.regions).length > 0;
 
         if (isClassicCape) {
           // Mantém o manto/fechos blindados nos ombros e substitui a placa rígida de tecido por física Verlet real!
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
-            if (!mesh || region === 'acento') continue;
-            addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'));
+            if (!mesh || region === 'acento' || shouldSkipRegion(region)) continue;
+            addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
-          const scaleY = Math.max(0.4, placed.scale[1]);
-          const floorLocalY = -placed.socket[1] / scaleY + 0.04;
-          const armorMult = custom.tronco.blindagem === 'pesada' ? 1.2 : custom.tronco.blindagem === 'leve' ? 0.92 : 1.0;
-          const bulk = Math.max(0.85, Math.max(torsoScale[0], torsoScale[2]) * armorMult);
-          const colliders: ClothCollider[] = [
-            { center: [0, -0.06, 0.06], radius: 0.165 * bulk },
-            { center: [0, -0.34, 0.04], radius: 0.18 * bulk },
-            { center: [0, -0.64, 0.02], radius: 0.17 * bulk },
-            { center: [-0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
-            { center: [0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
-          ];
-          mountCapeCloth(group, [0, 0.098, -0.125], placed.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
+          if (!isBroken) {
+            const scaleY = Math.max(0.4, placed.scale[1]);
+            const floorLocalY = -placed.socket[1] / scaleY + 0.04;
+            const armorMult = custom.tronco.blindagem === 'pesada' ? 1.2 : custom.tronco.blindagem === 'leve' ? 0.92 : 1.0;
+            const bulk = Math.max(0.85, Math.max(torsoScale[0], torsoScale[2]) * armorMult);
+            const colliders: ClothCollider[] = [
+              { center: [0, -0.06, 0.06], radius: 0.165 * bulk },
+              { center: [0, -0.34, 0.04], radius: 0.18 * bulk },
+              { center: [0, -0.64, 0.02], radius: 0.17 * bulk },
+              { center: [-0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
+              { center: [0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
+            ];
+            mountCapeCloth(group, [0, 0.098, -0.125], placed.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
+          }
         } else if (isClassicWings && !wingBones) {
           registerFocusNode('asas', group);
           wingBones = createWingBones();
@@ -1171,34 +1317,34 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           skeletonsToInit.push(wingBones.skeleton);
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
-            if (!mesh) continue;
+            if (!mesh || shouldSkipRegion(region)) continue;
             const weights = computeWingSkinWeights(mesh.positions);
-            addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+            addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
         } else if (isClassicTail && !tailBones) {
           registerFocusNode('cauda', group);
           const allPos = mergeRegionPositions(placed.part.regions);
-          const { maxLength, tipDir } = computeTailSkinWeights(allPos);
-          tailBones = createTailBones(maxLength, tipDir);
+          const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isClassicScorpion);
+          tailBones = createTailBones(maxLength, tipDir, anchors);
           group.add(tailBones.root);
           skeletonsToInit.push(tailBones.skeleton);
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
-            if (!mesh) continue;
-            const { weights } = computeTailSkinWeights(mesh.positions);
-            addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+            if (!mesh || shouldSkipRegion(region)) continue;
+            const { weights } = computeTailSkinWeights(mesh.positions, isClassicScorpion);
+            addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
         } else {
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
-            if (mesh) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'));
+            if (mesh && !shouldSkipRegion(region)) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
         }
       } else {
         // Cabeça acompanha headAnchor rigidamente (sem distorcer viseira/bico/chifres)
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
-          if (mesh) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, slot));
+          if (mesh && !shouldSkipRegion(region)) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
       }
 
@@ -1307,15 +1453,15 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     const pawBoneCount =
       (legLBones ? 2 : 0) + (legRBones ? 2 : 0) + (armLBones && leftIsPaw ? 2 : 0) + (armRBones && rightIsPaw ? 2 : 0);
 
-    // Ponto de boca do canhão dorsal relativo a chestAnchor (quando equipado com canhao_dorsal)
+    // Ponto de boca do canhão dorsal relativo a chestAnchor (alinhado com os canos elevados ~16° acima da cabeça)
     const backAttach = robot.attachments.find((a) => a.id === 'backPod');
     const dorsalMuzzleLocal = backAttach
       ? new THREE.Vector3(
           backAttach.position[0] - chestWorld[0],
-          backAttach.position[1] - chestWorld[1] + 0.16,
-          backAttach.position[2] - chestWorld[2] + 0.44,
+          backAttach.position[1] - chestWorld[1] + 0.44 * backAttach.scale[1],
+          backAttach.position[2] - chestWorld[2] + 0.38 * backAttach.scale[2],
         )
-      : new THREE.Vector3(0, 0.24, 0.28);
+      : new THREE.Vector3(0, 0.42, 0.28);
 
     // Dimensões anatômicas reais para o solver de autocolisão de corpo inteiro
     const prop = robot.appearance.proporcoes;
@@ -1417,6 +1563,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     if (mode === 'none') return;
 
     activeAnims = createSlotAnimations(mode, changed);
+    sound?.playPartSnap(changed[0]);
 
     const torso = robot.parts.find((p) => p.slot === 'tronco') ?? robot.parts[0];
     const primaryHex = torso?.palette.emissivo ?? '#14b8a6';
@@ -1545,38 +1692,86 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         }
       }
 
-      // VFX de Disparo (clarão de boca + projéteis energéticos + faíscas)
+      // VFX de Disparo, Jatos e Passos usando canais customizáveis (jatos, armas, passos)
       const torso = current.parts.find((p) => p.slot === 'tronco') ?? current.parts[0];
       const energyHex = torso?.palette.emissivo ?? '#38bdf8';
       const accentHex = torso?.palette.acento ?? '#f59e0b';
-      const energyRgb = hexToRgb01(energyHex);
-      const accentRgb = hexToRgb01(accentHex);
+
+      const vfxCfg = current.appearance.vfx;
+      const jetVfx = resolveVfxColors(vfxCfg.jatos, energyHex, accentHex);
+      const weaponVfx = resolveVfxColors(vfxCfg.armas, energyHex, accentHex);
+      const stepVfx = resolveVfxColors(vfxCfg.passos, accentHex, energyHex);
 
       robotGroup.getWorldQuaternion(_robotQuat);
       _worldDir.set(0, 0, 1).applyQuaternion(_robotQuat).normalize();
+
+      const emitWeaponVfx = (
+        kind: NonNullable<typeof currentRig>['context']['rangedLeft'],
+        origin: THREE.Vector3,
+        dir: THREE.Vector3,
+        vfx: ResolvedVfxPalette,
+        soundKind: Parameters<SoundEngine['playWeaponFire']>[0],
+      ): void => {
+        sound?.playWeaponFire(soundKind);
+        const mult = vfx.intensity;
+        if (kind === 'cone') {
+          const isDefault = vfxCfg.armas.estilo === 'padrao' && !vfxCfg.armas.cor;
+          particlePool.burstCone({
+            origin: [origin.x, origin.y, origin.z],
+            direction: [dir.x, dir.y, dir.z],
+            count: Math.max(12, Math.round(28 * mult)),
+            halfAngleRad: 0.44,
+            speedMin: 1.5,
+            speedMax: 3.4,
+            primaryRgb: isDefault ? ([1.0, 0.48, 0.12] as const) : vfx.primaryRgb,
+            secondaryRgb: isDefault ? ([1.0, 0.86, 0.28] as const) : vfx.secondaryRgb,
+            sizeScale: 1.32,
+          });
+          return;
+        }
+        if (kind === 'suporte') {
+          const isDefault = vfxCfg.armas.estilo === 'padrao' && !vfxCfg.armas.cor;
+          const auraPrimary: readonly [number, number, number] = isDefault ? [0.22, 0.94, 0.68] : vfx.primaryRgb;
+          const auraSecondary: readonly [number, number, number] = isDefault ? [0.45, 0.96, 1.0] : vfx.secondaryRgb;
+          const waveColor = isDefault ? '#34d399' : vfx.primaryHex;
+          particlePool.burstAura({
+            origin: [origin.x, Math.max(0.08, origin.y - 0.12), origin.z],
+            radius: 0.24,
+            count: Math.max(14, Math.round(24 * mult)),
+            riseSpeed: 1.35,
+            expandSpeed: 0.95,
+            primaryRgb: auraPrimary,
+            secondaryRgb: auraSecondary,
+          });
+          triggerShockwave(shockwave, [origin.x, 0.03, origin.z], 1.25 * Math.min(1.4, mult), waveColor);
+          return;
+        }
+        spawnProjectile(origin, dir, vfx.primaryHex);
+        particlePool.burstCone({
+          origin: [origin.x, origin.y, origin.z],
+          direction: [dir.x, dir.y, dir.z],
+          count: Math.max(8, Math.round(14 * mult)),
+          halfAngleRad: kind === 'explosivo' || kind === 'bazooka' ? 0.36 : 0.22,
+          speedMin: 0.95,
+          speedMax: 2.5,
+          primaryRgb: vfx.primaryRgb,
+          secondaryRgb: vfx.secondaryRgb,
+          sizeScale: kind === 'canhao' || kind === 'bazooka' ? 1.25 : 1.0,
+        });
+      };
 
       if (pose.firePulseL > 0.05 && currentRig.muzzleBoneL) {
         _worldPos.copy(currentRig.muzzleLocalL);
         currentRig.muzzleBoneL.localToWorld(_worldPos);
         muzzleL.visible = true;
         muzzleL.position.copy(_worldPos);
-        const s = 0.65 + pose.firePulseL * 0.95;
+        const s = (0.65 + pose.firePulseL * 0.95) * (0.8 + weaponVfx.intensity * 0.22);
         muzzleL.scale.set(s, s, s);
-        muzzleMatL.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatL.color.set(weaponVfx.primaryHex).lerp(new THREE.Color('#ffffff'), 0.52);
         muzzleMatL.opacity = pose.firePulseL * 0.92;
         if (prevFireL <= 0.7 && pose.firePulseL > 0.7) {
-          spawnProjectile(_worldPos, _worldDir, energyHex);
-          sound?.playWeaponFire(currentRig.context.rangedLeft ?? 'tiro');
-          particlePool.burst({
-            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-            count: 14,
-            spread: 0.08,
-            speedMin: 0.9,
-            speedMax: 2.3,
-            primaryRgb: energyRgb,
-            secondaryRgb: accentRgb,
-            upwardBias: 0.25,
-          });
+          const kindL = currentRig.context.rangedLeft ?? 'tiro';
+          emitWeaponVfx(kindL, _worldPos, _worldDir, weaponVfx, kindL);
         }
       } else {
         muzzleL.visible = false;
@@ -1587,51 +1782,66 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         currentRig.muzzleBoneR.localToWorld(_worldPos);
         muzzleR.visible = true;
         muzzleR.position.copy(_worldPos);
-        const s = 0.65 + pose.firePulseR * 0.95;
+        const s = (0.65 + pose.firePulseR * 0.95) * (0.8 + weaponVfx.intensity * 0.22);
         muzzleR.scale.set(s, s, s);
-        muzzleMatR.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatR.color.set(weaponVfx.primaryHex).lerp(new THREE.Color('#ffffff'), 0.52);
         muzzleMatR.opacity = pose.firePulseR * 0.92;
         if (prevFireR <= 0.7 && pose.firePulseR > 0.7) {
-          spawnProjectile(_worldPos, _worldDir, energyHex);
-          sound?.playWeaponFire(currentRig.context.rangedRight ?? 'tiro');
-          particlePool.burst({
-            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-            count: 14,
-            spread: 0.08,
-            speedMin: 0.9,
-            speedMax: 2.3,
-            primaryRgb: energyRgb,
-            secondaryRgb: accentRgb,
-            upwardBias: 0.25,
-          });
+          const kindR = currentRig.context.rangedRight ?? 'tiro';
+          emitWeaponVfx(kindR, _worldPos, _worldDir, weaponVfx, kindR);
         }
       } else {
         muzzleR.visible = false;
       }
 
-      // Disparo do canhão dorsal (ex.: Lobo Quadrúpede com canhao_dorsal nas costas!)
+      // Disparo de armas de cabeça (tubo_missil_*, emissor, saida_disparo) e mochila/canhão dorsal
       if (pose.firePulseDorsal > 0.05) {
-        _worldPos.copy(currentRig.dorsalMuzzleLocal);
-        currentRig.chestAnchor.localToWorld(_worldPos);
+        const useHeadAnchors =
+          headWeaponAnchors.length > 0 &&
+          currentRig.context.headWeaponKind &&
+          currentRig.context.headWeaponKind !== 'none';
+        const useBackAnchors =
+          backWeaponAnchors.length > 0 &&
+          currentRig.context.backWeaponKind &&
+          currentRig.context.backWeaponKind !== 'none';
+        const activeAnchors = useHeadAnchors && useBackAnchors
+          ? [...headWeaponAnchors, ...backWeaponAnchors]
+          : useHeadAnchors
+            ? headWeaponAnchors
+            : useBackAnchors
+              ? backWeaponAnchors
+              : [];
+
+        const dorsalKind =
+          currentRig.context.headWeaponKind && currentRig.context.headWeaponKind !== 'none'
+            ? currentRig.context.headWeaponKind
+            : currentRig.context.backWeaponKind && currentRig.context.backWeaponKind !== 'none'
+              ? currentRig.context.backWeaponKind
+              : 'canhao';
+
+        if (activeAnchors.length > 0) {
+          const picked = activeAnchors[dorsalAnchorCursor % activeAnchors.length]!;
+          _worldPos.copy(picked.localPos);
+          picked.node.localToWorld(_worldPos);
+        } else {
+          _worldPos.copy(currentRig.dorsalMuzzleLocal);
+          currentRig.chestAnchor.localToWorld(_worldPos);
+          // Canos dorsais elevados ~16° para cima sobre a cabeça
+          _worldDir.set(0, Math.sin(0.28), Math.cos(0.28));
+          currentRig.chestAnchor.getWorldQuaternion(_chestQuat);
+          _worldDir.applyQuaternion(_chestQuat).normalize();
+        }
+
         muzzleD.visible = true;
         muzzleD.position.copy(_worldPos);
-        const s = 0.78 + pose.firePulseDorsal * 1.1;
+        const s = (0.78 + pose.firePulseDorsal * 1.1) * (0.8 + weaponVfx.intensity * 0.22);
         muzzleD.scale.set(s, s, s);
-        muzzleMatD.color.set(energyHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        muzzleMatD.color.set(weaponVfx.primaryHex).lerp(new THREE.Color('#ffffff'), 0.52);
         muzzleMatD.opacity = pose.firePulseDorsal * 0.94;
         if (prevFireD <= 0.7 && pose.firePulseDorsal > 0.7) {
-          spawnProjectile(_worldPos, _worldDir, energyHex);
-          sound?.playWeaponFire('dorsal');
-          particlePool.burst({
-            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-            count: 18,
-            spread: 0.1,
-            speedMin: 1.0,
-            speedMax: 2.6,
-            primaryRgb: energyRgb,
-            secondaryRgb: accentRgb,
-            upwardBias: 0.25,
-          });
+          dorsalAnchorCursor += 1;
+          const sndKind = dorsalKind === 'suporte' || dorsalKind === 'optico' || dorsalKind === 'explosivo' ? dorsalKind : 'dorsal';
+          emitWeaponVfx(dorsalKind, _worldPos, _worldDir, weaponVfx, sndKind);
         }
       } else {
         muzzleD.visible = false;
@@ -1650,16 +1860,16 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         sound?.playMeleeImpact(meleeKind);
         particlePool.burst({
           origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-          count: 24,
+          count: Math.max(12, Math.round(24 * weaponVfx.intensity)),
           spread: 0.14,
           speedMin: 1.0,
           speedMax: 2.6,
-          primaryRgb: accentRgb,
-          secondaryRgb: energyRgb,
+          primaryRgb: weaponVfx.primaryRgb,
+          secondaryRgb: weaponVfx.secondaryRgb,
           upwardBias: 0.35,
         });
         if (currentRig.context.meleeLeft === 'martelo' || currentRig.context.meleeRight === 'martelo') {
-          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.25, accentHex);
+          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.25, weaponVfx.primaryHex);
         }
       }
 
@@ -1668,19 +1878,21 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         currentRig.tail.chain[4].getWorldPosition(_worldPos);
         sound?.playMeleeImpact(currentRig.context.tailAttackKind ?? 'chicote');
         const venomRgb: readonly [number, number, number] =
-          currentRig.context.tailAttackKind === 'escorpiao' ? [0.22, 0.96, 0.45] : energyRgb;
+          currentRig.context.tailAttackKind === 'escorpiao' && vfxCfg.armas.estilo === 'padrao' && !vfxCfg.armas.cor
+            ? [0.22, 0.96, 0.45]
+            : weaponVfx.primaryRgb;
         particlePool.burst({
           origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-          count: 30,
+          count: Math.max(14, Math.round(30 * weaponVfx.intensity)),
           spread: 0.16,
           speedMin: 1.1,
           speedMax: 2.9,
           primaryRgb: venomRgb,
-          secondaryRgb: accentRgb,
+          secondaryRgb: weaponVfx.secondaryRgb,
           upwardBias: 0.2,
         });
         if (currentRig.context.tailAttackKind === 'clava') {
-          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.3, accentHex);
+          triggerShockwave(shockwave, [_worldPos.x, 0.02, _worldPos.z], 1.3, weaponVfx.primaryHex);
         }
       }
 
@@ -1691,27 +1903,47 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         sound?.playMeleeImpact(currentRig.context.headAttackKind ?? 'bicada');
         particlePool.burst({
           origin: [_worldPos.x, _worldPos.y, _worldPos.z],
-          count: 22,
+          count: Math.max(12, Math.round(22 * weaponVfx.intensity)),
           spread: 0.12,
           speedMin: 1.0,
           speedMax: 2.5,
-          primaryRgb: accentRgb,
-          secondaryRgb: energyRgb,
+          primaryRgb: weaponVfx.primaryRgb,
+          secondaryRgb: weaponVfx.secondaryRgb,
           upwardBias: 0.22,
         });
         if (currentRig.context.headAttackKind === 'investida_chifre') {
-          triggerShockwave(shockwave, [0, 0.02, 0.25], 1.15, energyHex);
+          triggerShockwave(shockwave, [0, 0.02, 0.25], 1.15, weaponVfx.primaryHex);
         }
       }
 
-      // Áudio de passos sincronizados com a fase exata da marcha/corrida do perfil do robô
+      // Áudio e partículas customizáveis de passos sincronizados com a fase exata da marcha/corrida
       if (activeAnimation === 'caminhar' || activeAnimation === 'correr') {
         const stepKind = classifyFootstepKind(currentRig.context.locomotionProfile);
+        const emitFootstepVfx = (footNode: THREE.Object3D | undefined, sideFallbackX: number): void => {
+          if (footNode) {
+            footNode.getWorldPosition(_worldPos);
+          } else {
+            _worldPos.set(sideFallbackX, 0.04, 0);
+          }
+          const isRun = activeAnimation === 'correr';
+          const count = Math.max(6, Math.round((isRun ? 14 : 9) * stepVfx.intensity));
+          particlePool.burstAura({
+            origin: [_worldPos.x, 0.03, _worldPos.z],
+            radius: isRun ? 0.09 : 0.06,
+            count,
+            riseSpeed: isRun ? 0.72 : 0.48,
+            expandSpeed: isRun ? 1.15 : 0.78,
+            primaryRgb: stepVfx.primaryRgb,
+            secondaryRgb: stepVfx.secondaryRgb,
+          });
+        };
         if (pose.stepPulseL > 0.62 && prevStepL <= 0.62) {
           sound?.playFootstep(stepKind);
+          emitFootstepVfx(currentRig.legL?.foot, 0.14);
         }
         if (pose.stepPulseR > 0.62 && prevStepR <= 0.62) {
           sound?.playFootstep(stepKind);
+          emitFootstepVfx(currentRig.legR?.foot, -0.14);
         }
       }
 
@@ -1730,24 +1962,52 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
             );
       sound?.updateThruster(thrusterIntensity, thrusterMode);
 
-      // VFX contínuo de propulsores / jatos em voo, pernas foguete ou turbinas hidrojato aquáticas
-      if (pose.thrusterPulse > 0.2) {
+      // VFX contínuo customizável de jatos / propulsores (jatos sempre ativos quando em voo, foguete, hover, hidrojato ou propulsor dorsal)
+      const hasJetHardware =
+        currentRig.context.flightMode === 'foguete' ||
+        currentRig.context.flightMode === 'flutuante' ||
+        currentRig.context.locomotionProfile === 'aquatico' ||
+        currentRig.context.backPodType === 'propulsor' ||
+        currentRig.context.wingType === 'jato';
+      const effectiveJetPulse = Math.max(pose.thrusterPulse, hasJetHardware ? 0.38 : 0);
+      if (effectiveJetPulse > 0.2) {
         thrusterTimer += dt;
-        if (thrusterTimer >= 0.075) {
+        const interval = Math.max(0.045, 0.085 / Math.max(0.6, jetVfx.intensity));
+        if (thrusterTimer >= interval) {
           thrusterTimer = 0;
           const isAqua = currentRig.context.locomotionProfile === 'aquatico';
-          const thrusterNode = currentRig.legL?.foot ?? currentRig.pelvisAnchor;
-          thrusterNode.getWorldPosition(_worldPos);
-          particlePool.burst({
-            origin: [_worldPos.x, Math.max(0.05, _worldPos.y - 0.04), _worldPos.z - 0.06],
-            count: Math.round(5 + pose.thrusterPulse * 6),
-            spread: isAqua ? 0.16 : 0.12,
-            speedMin: 0.5,
-            speedMax: 1.4,
-            primaryRgb: isAqua ? [0.22, 0.86, 0.98] : energyRgb,
-            secondaryRgb: isAqua ? [0.85, 0.97, 1.0] : [1, 0.85, 0.35],
-            upwardBias: isAqua ? 0.25 : -0.65,
-          });
+          const useCustomJetColors = vfxCfg.jatos.estilo !== 'padrao' || Boolean(vfxCfg.jatos.cor);
+          const jetPrimary: readonly [number, number, number] =
+            isAqua && !useCustomJetColors ? [0.22, 0.86, 0.98] : jetVfx.primaryRgb;
+          const jetSecondary: readonly [number, number, number] =
+            isAqua && !useCustomJetColors ? [0.85, 0.97, 1.0] : useCustomJetColors ? jetVfx.secondaryRgb : [1, 0.85, 0.35];
+
+          const nozzles: THREE.Object3D[] = [];
+          if (currentRig.backPodAnchor && (currentRig.context.backPodType === 'propulsor' || currentRig.context.wingType === 'jato')) {
+            nozzles.push(currentRig.backPodAnchor);
+          }
+          if (currentRig.legL?.foot && currentRig.legR?.foot && (currentRig.context.locomotionProfile === 'foguete' || isAqua)) {
+            nozzles.push(currentRig.legL.foot, currentRig.legR.foot);
+          }
+          if (nozzles.length === 0) {
+            nozzles.push(currentRig.legL?.foot ?? currentRig.pelvisAnchor);
+          }
+
+          const perNozzle = Math.max(4, Math.round(((4 + effectiveJetPulse * 6) * jetVfx.intensity) / nozzles.length));
+          for (const nozzle of nozzles) {
+            nozzle.getWorldPosition(_worldPos);
+            particlePool.burstCone({
+              origin: [_worldPos.x, Math.max(0.05, _worldPos.y - 0.04), _worldPos.z - 0.05],
+              direction: isAqua ? [0, 0.15, -1] : [0, -0.88, -0.45],
+              count: perNozzle,
+              halfAngleRad: isAqua ? 0.38 : 0.28,
+              speedMin: 0.65,
+              speedMax: 1.65 * Math.min(1.5, jetVfx.intensity),
+              primaryRgb: jetPrimary,
+              secondaryRgb: jetSecondary,
+              sizeScale: 1.05,
+            });
+          }
         }
       } else {
         thrusterTimer = 0;
@@ -1758,15 +2018,15 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         if ((pose.jumpPulse > 0.62 && prevJump <= 0.62) || (pose.airHeight > 0.06 && prevAirHeight <= 0.06)) {
           if (pose.jumpPulse > 0.62 && prevJump <= 0.62) sound?.playJump();
           if (pose.airHeight > 0.06 && prevAirHeight <= 0.06) {
-            triggerShockwave(shockwave, [0, 0.02, 0], 1.15, energyHex);
+            triggerShockwave(shockwave, [0, 0.02, 0], 1.15, jetVfx.primaryHex);
             particlePool.burst({
               origin: [0, 0.08, 0],
-              count: 26,
+              count: Math.max(14, Math.round(26 * jetVfx.intensity)),
               spread: 0.25,
               speedMin: 0.8,
               speedMax: 2.1,
-              primaryRgb: energyRgb,
-              secondaryRgb: accentRgb,
+              primaryRgb: jetVfx.primaryRgb,
+              secondaryRgb: jetVfx.secondaryRgb,
               upwardBias: 0.8,
             });
           }
@@ -1777,16 +2037,15 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
             sound?.playLand(heavy);
           }
           if (pose.airHeight <= 0.04 && prevAirHeight > 0.08) {
-            triggerShockwave(shockwave, [0, 0.02, 0], 1.35, accentHex);
-            particlePool.burst({
-              origin: [0, 0.06, 0],
-              count: 28,
-              spread: 0.32,
-              speedMin: 0.9,
-              speedMax: 2.2,
-              primaryRgb: accentRgb,
-              secondaryRgb: energyRgb,
-              upwardBias: 0.4,
+            triggerShockwave(shockwave, [0, 0.02, 0], 1.35, stepVfx.primaryHex);
+            particlePool.burstAura({
+              origin: [0, 0.04, 0],
+              radius: 0.16,
+              count: Math.max(14, Math.round(28 * stepVfx.intensity)),
+              riseSpeed: 0.78,
+              expandSpeed: 1.65,
+              primaryRgb: stepVfx.primaryRgb,
+              secondaryRgb: stepVfx.secondaryRgb,
             });
           }
         }
@@ -1827,6 +2086,30 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       const remaining = stepSlotAnimations(activeAnims, dt);
       applyAnimationsToNodes();
       if (remaining === 0) activeAnims = [];
+    }
+
+    // 3b. Faíscas contínuas de peças em estado quebrado (Roadmap item 7)
+    if (brokenSparkAnchors.length > 0) {
+      brokenSparkTimer += dt;
+      if (brokenSparkTimer >= 0.14) {
+        brokenSparkTimer = 0;
+        for (const anchor of brokenSparkAnchors) {
+          _worldPos.copy(anchor.localPos);
+          anchor.node.localToWorld(_worldPos);
+          particlePool.burst({
+            origin: [_worldPos.x, _worldPos.y, _worldPos.z],
+            count: 5,
+            spread: 0.08,
+            speedMin: 0.65,
+            speedMax: 1.85,
+            primaryRgb: [1.0, 0.72, 0.18],
+            secondaryRgb: anchor.rgb,
+            upwardBias: 0.35,
+          });
+        }
+      }
+    } else {
+      brokenSparkTimer = 0;
     }
 
     // 4. Partículas e onda de energia
@@ -1992,6 +2275,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     },
     turntable: () => spinning,
     setTheme(theme) {
+      activeTheme = theme;
       outlineColor = theme === 'escuro' ? '#05070b' : '#0f172a';
       const gridMain = theme === 'escuro' ? '#334155' : '#94a3b8';
       const gridSub = theme === 'escuro' ? '#1e293b' : '#cbd5e1';
@@ -2006,6 +2290,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       waveMat.blending = theme === 'escuro' ? THREE.AdditiveBlending : THREE.NormalBlending;
       particleMat.needsUpdate = true;
       waveMat.needsUpdate = true;
+      if (options.estilo === 'ps1') applyStyle('ps1');
       draw();
     },
     focusPoint(targetVec, offsetVec, zoomLevel = 2.6) {
@@ -2091,6 +2376,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         shockwaveActive: shockwave.active,
         style: options.estilo,
       };
+    },
+    capturePng() {
+      renderer.render(scene, camera);
+      return new Promise<Blob | null>((resolve) => {
+        renderer.domElement.toBlob((blob) => resolve(blob), 'image/png');
+      });
     },
   };
 

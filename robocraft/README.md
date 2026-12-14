@@ -9,30 +9,40 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 ## O que já funciona
 
 - **Chassi** com 7 encaixes, duas armações (larga e esguia) e um envelope por encaixe. O robô padrão tem 1,80 m e 5,8 cabeças de altura, mas a altura é livre (veja Proporções).
-- **Braços com 6 famílias de arma**:
+- **Braços, cabeça e dorso com todas as 10 famílias de arma**:
   - **Lâmina**: na mão (cutelo) ou no antebraço (ferrão).
   - **Impacto**: punho gigante, martelo ou broca no lugar da mão.
   - **Tiro**: o antebraço termina em arma, com cano que cresce com o alcance.
   - **Rajada**: metralhadora giratória na frente do antebraço, de 3 a 6 canos.
-  - **Explosivo**: casulo de mísseis no antebraço. Munição vira número de tubos.
-  - **Óptico**: canhão de laser com lente emissiva e aletas de resfriamento.
-- **9 famílias visuais (motivos)**, cada uma com cabeça, tronco, pernas, costas e duas armas próprias:
+  - **Canhão**: artilharia de alto calibre em arco no braço ou dorso.
+  - **Cone**: dispersor / lança-chamas em leque com bocal amplo.
+  - **Explosivo**: casulo de mísseis no antebraço, cabeça (`BSR-CB-MS`) ou mochila (`DRG-AC-MS`).
+  - **Óptico**: canhão de laser com lente emissiva no braço, cabeça (`DMN-CB-OP`) ou dorso (`FLC-AC-OP`).
+  - **Defesa**: escudo físico blindado no braço ou gerador defensivo dorsal (`TRT-AC-DF`).
+  - **Suporte**: emissor de reparo/pulso no braço, cabeça (`ARN-CB-SP`) ou dorso (`NNJ-AC-SP`).
+- **15 famílias visuais (motivos)** com 3 formatos de crânio (`redondo`, `achatado`, `alongado`), cada uma com cabeça, tronco, pernas, costas e armas próprias:
 
-  | Família | Coroa | Rosto | Peito | Costas | Arma de assinatura |
-  |---|---|---|---|---|---|
-  | Vespa | antenas | visor | núcleo | asas de inseto | ferrão |
-  | Couraceiro | crista | visor | núcleo | tanques | cutelo |
-  | Besouro | chifre bifurcado | olhos duplos, mandíbula | placa em V | élitro | metralhadora |
-  | Lucano | pinças | olhos compostos | brasão | élitro | tesoura |
-  | Falcão | crista em V | fenda, bico | placa em V | asas de ave | rifle |
-  | Lobo | orelhas | olhos duplos, focinho | grade | cauda | garra |
-  | Demônio | chifres curvos | fenda, mandíbula | placa em V | asas de morcego | olho laser |
-  | Cavaleiro | pluma | fenda em T | brasão | capa | espada |
-  | Hidra | duas cabeças | monoolho, focinho | grade | cauda | metralhadora |
+  | Família | Crânio | Coroa | Rosto | Peito | Costas | Arma de assinatura |
+  |---|---|---|---|---|---|---|
+  | Vespa | redondo | antenas | visor | núcleo | asas de inseto | ferrão |
+  | Couraceiro | redondo | crista | visor | núcleo | tanques | cutelo |
+  | Besouro | redondo | chifre bifurcado | olhos duplos, mandíbula | placa em V | élitro | metralhadora |
+  | Lucano | achatado | pinças | olhos compostos | brasão | élitro | tesoura |
+  | Falcão | alongado | crista em V | fenda, bico | placa em V | asas de ave | rifle |
+  | Lobo | alongado | orelhas | olhos duplos, focinho | grade | cauda | garra |
+  | Demônio | alongado | chifres curvos | fenda, mandíbula | placa em V | asas de morcego | olho laser |
+  | Cavaleiro | redondo | pluma | fenda em T | brasão | capa | espada |
+  | Hidra | achatado | duas cabeças | monoolho, focinho | grade | cauda | metralhadora |
+  | Tubarão | alongado | barbatana | fenda, focinho | grade | barbatana dorsal | canhão torpedo |
+  | Escorpião | achatado | ferrão frontal | olhos compostos, mandíbula | placa em V | cauda de escorpião | pinça / ferrão |
+  | Aranha | achatado | quelíceras | olhos compostos | núcleo | abdômen aracnídeo | emissor teia |
+  | Tartaruga | redondo | placa casco | visor | brasão | casco blindado | escudo pesado |
+  | Dragão | alongado | chifres de dragão | fenda, focinho | placa em V | asas de dragão | sopro cone |
+  | Ninja | alongado | faixa ninja | fenda | núcleo | bainhas | shuriken / lâmina |
 
   A tabela de traços está em `src/model/motifs.ts`. Mudar um traço é mudar uma linha.
 
-  ![As 9 famílias, da esquerda para a direita na ordem da tabela](docs/familias.png)
+  ![Famílias visuais](docs/familias.png)
 - **Proporções livres**: sete controles (altura, pernas, tronco, braços, cabeça, ombros e grossura) vão do brinquedo de 3 cabeças ao herói de 8. O corpo é montado a partir do chão, então os pés nunca saem do piso e a cabeça sempre fica em cima do tronco.
 
   ![O mesmo besouro com seis proporções, do chibi ao herói](docs/proporcoes.png)
@@ -53,29 +63,24 @@ Especificação: doc "Robôs modulares: análise da ideia e referências", seç�
 
   ![Em cima o estilo desenho, embaixo o PBR, na miniatura em software](docs/pbr.png)
 - **Sem peça solta** (desde a versão 6): todo detalhe afunda na superfície em que encosta, e um teste confere que cada peça, em toda raridade e LOD, e cada robô montado, também nas proporções extremas, é um bloco só. As mãos ficaram 30% maiores, com dedos encaixados na palma.
-- **Exportação GLB** sem Three.js. Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>` e a receita vai em `extras`. Os mapas PBR vão dentro do arquivo em PNG, com `KHR_texture_transform` e verniz por `KHR_materials_clearcoat`. `exportRobotGlb(robo, { texturas: false })` grava só os fatores.
-- **Miniatura PNG isométrica** feita em software, sem navegador, no estilo desenho ou `style: 'pbr'` (lê os mesmos mapas).
-- **RoboCraft Studio**, o editor no navegador, com o mesmo desenho do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e o painel **Personalização** com quatro abas:
-  - **Modelos**: um robô de fábrica por família e a seed.
-  - **Peças**: cada encaixe escolhido por cartão com miniatura, raridade por peça, travar (o Aleatório não troca) e sortear só aquele encaixe. As pernas andam em par.
-  - **Cores**: cor por peça ou cor única, pintura do robô inteiro ou de um encaixe só (placa, acento, junta e brilho), 9 paletas de fábrica, 7 paletas prontas, acabamento fosco, acetinado ou metálico, e cores aleatórias.
-  - **Corpo**: armação, proporções (altura, pernas, tronco, braços, cabeça, ombros e grossura) e raridade do robô inteiro.
-  - Desfazer e refazer, tema claro e escuro, vistas de frente, de lado e isométrica, robô girando, estilo desenho ou PBR, contorno nas quinas, LOD, e Arquivo para baixar GLB, PNG e receita ou abrir uma receita.
-- **Aparência na receita** (`aparencia`): cores, acabamento e proporções viajam com o robô, entram no hash e saem no GLB (um material por cor, escala por encaixe). A peça em si não muda, então o hash da peça e o drop continuam os mesmos.
+- **Exportação GLB 2.0 com esqueleto e animações** sem Three.js (`src/export/glb.ts`) + **validação automática** (`src/export/validate-glb.ts`). Cada encaixe é um nó, cada ponto é um nó vazio `ponto:<id>`, a receita vai em `extras`, o esqueleto rígido exporta `skins[0]` (`JOINTS_0`/`WEIGHTS_0`) e os clipes glTF `Caminhar`, `Respirar` e `Piscar` prontos para Godot e Unity. Padrões de pintura, emblema no peito (decalque + número), peças quebradas e mapas PBR (com `KHR_texture_transform` e `KHR_materials_clearcoat`) são gravados direto no GLB.
+- **Miniaturas WebGL no Studio + PNG offline**: no navegador, miniaturas são capturadas por um renderer WebGL offscreen único (`src/viewer/thumbs.ts`) com fallback CPU; no CLI/Node, `src/export/thumbnail.ts` gera PNG isométrico (toon ou PBR) e `src/core/materials/atlas.ts` assa o atlas procedural 2×2.
+- **Shaders ao vivo (RetroCraft Fase 2)**: 7 modos em tempo real (`PBR Realista`, `Estilizado`, `Mecha anos 90`, `Desenho`, `PS1` com vertex snap + wobble UV afim + Bayer 4×4 + RGB555, `Dreamcast` com neblina atmosférica, e `Holograma`).
+- **Dano em combate e Drop fiel**: peças quebradas destacam a região danificada e soltam faíscas elétricas contínuas nos pontos `sparkPointIds`; o simulador de drop (`src/model/drop.ts`) sorteia com peso dobrado (×2) na peça mais danificada copiando exatamente a `PartRecipe` com `origem`.
+- **RoboCraft Studio**: cena 3D em tela cheia, busca global (`Ctrl+K`), favoritos salvos no navegador, alternância do lado da arma de assinatura (esquerdo/direito), histórico de alterações com salto direto na linha do tempo + desfazer/refazer, física de autocolisão de membros, animações biomecânicas condicionadas às peças e armas, tema claro/escuro e exportação de GLB, PNG 3D, atlas PBR e receita JSON.
+- **Aparência na receita** (`aparencia`): cores, padrões de pintura (`solido`, `listras`, `camuflagem`, `meio_a_meio`), decalque e número no peito, acabamento, PBR, peças quebradas, lado da assinatura e proporções viajam com o robô, entram no hash e saem no GLB.
 
   ![O mesmo besouro com cores de fábrica, paleta neon, ouro metálico, alto e magro, baixo e forte, e um robô misto com cor única](docs/personalizacao.png)
-- **Diagnósticos em pt-BR** em vez de exceções: família sem gerador, montagem inválida, peça fora do envelope, acima do orçamento.
-
-Ainda sem gerador: canhão, cone, defesa, suporte e armas na cabeça ou na mochila. Pedir uma dessas devolve um diagnóstico.
+- **Diagnósticos em pt-BR** em vez de exceções: montagem inválida, peça fora do envelope, acima do orçamento.
 
 ## Como usar
 
 ```bash
 npm install
-npm test          # 53 testes
+npm test          # 113+ testes automatizados
 npm run typecheck
-npm run bake      # gera exemplos em out/ (GLB, receita JSON, PNG, LOD)
-npm run dev       # RoboCraft Studio em http://127.0.0.1:3020
+npm run bake      # gera e valida todos os GLBs, receitas JSON, PNGs e LODs em out/
+npm run dev       # RoboCraft Studio
 ```
 
 `npm run bake -- minha-seed` muda a seed dos exemplos.

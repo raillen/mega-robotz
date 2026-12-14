@@ -149,12 +149,12 @@ test('braço direito é o espelho do esquerdo: fica do lado -X e a arma aponta p
   assert.deepEqual(muzzleR.direction, [-0, -1, 0]);
 });
 
-test('famílias ainda sem gerador e montagens erradas viram diagnóstico em pt-BR, não exceção', () => {
+test('montagens erradas e modelos desconhecidos viram diagnóstico em pt-BR, não exceção', () => {
   const base = recipeFromModel(mustModel('CRC-02-BD'), 's', 'comum');
-  const semGerador: PartRecipe = { ...base, categoria: 'canhao', montagem: 'antebraco' };
-  const r1 = generatePart(semGerador, CHASSIS.larga);
+  const encaixeErrado: PartRecipe = { ...base, encaixe: 'tronco', categoria: 'tiro', montagem: 'mao' };
+  const r1 = generatePart(encaixeErrado, CHASSIS.larga);
   assert.equal(r1.part, undefined);
-  assert.ok(r1.diagnostics.some((d) => d.code === 'familia_sem_gerador'));
+  assert.ok(r1.diagnostics.some((d) => d.code === 'encaixe_nao_aceita_arma'));
 
   const montagemErrada: PartRecipe = { ...base, montagem: 'ombro' };
   const r2 = generatePart(montagemErrada, CHASSIS.larga);

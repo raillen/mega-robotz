@@ -77,7 +77,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponCategory, WeaponCategorySpec>> 
     requiredPoint: 'saida_disparo',
     gridRule: 'Área, destrói cobertura, erra de perto.',
     silhouette: 'Cano grosso com recuo.',
-    implemented: false,
+    implemented: true,
   },
   explosivo: {
     id: 'explosivo',
@@ -110,18 +110,18 @@ export const WEAPON_SPECS: Readonly<Record<WeaponCategory, WeaponCategorySpec>> 
     requiredPoint: 'saida_disparo',
     gridRule: 'Cone de até 3 casas. Dano alto de perto; choque atrasa a próxima ação do alvo.',
     silhouette: 'Bocal largo.',
-    implemented: false,
+    implemented: true,
   },
   defesa: {
     id: 'defesa',
     label: 'Defesa',
     range: [0, 0],
     mounts: ['antebraco', 'ombro'],
-    slots: ['bracoEsquerdo', 'acessorio'],
+    slots: [...ARMS, 'acessorio'],
     requiredPoint: 'centro_escudo',
     gridRule: 'Cada escudo bloqueia uma família: físico para tiro, espelho para óptico, blindagem para explosivo.',
     silhouette: 'Placa grande na frente.',
-    implemented: false,
+    implemented: true,
   },
   suporte: {
     id: 'suporte',
@@ -132,7 +132,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponCategory, WeaponCategorySpec>> 
     requiredPoint: 'ferramenta',
     gridRule: 'Repara peça, revela o mapa, devolve energia.',
     silhouette: 'Antena, braço com ferramenta.',
-    implemented: false,
+    implemented: true,
   },
 };
 

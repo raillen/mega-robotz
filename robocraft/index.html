@@ -32,11 +32,13 @@
           <div class="topbar-stats" aria-label="Resumo da malha 3D">
             <span class="stat-item"><strong id="stat-tris" class="mono">0</strong> tris</span>
             <span class="stat-sep" aria-hidden="true"></span>
-            <span class="stat-item"><strong id="stat-parts" class="mono">6</strong> peças</span>
+            <span class="stat-item"><strong id="stat-parts" class="mono">7</strong> peças</span>
             <span class="stat-sep hide-sm" aria-hidden="true"></span>
             <span class="stat-item hide-sm"><strong id="stat-plan">Humanoide</strong></span>
             <span class="stat-sep hide-md" aria-hidden="true"></span>
             <span class="stat-item hide-md"><strong id="stat-load" class="mono">0/0</strong> carga</span>
+            <span class="stat-sep hide-md" aria-hidden="true"></span>
+            <span class="stat-item hide-md stat-energy" id="stat-energy-wrap"><strong id="stat-energy" class="mono">0%</strong> bat</span>
           </div>
         </div>
 
@@ -77,6 +79,18 @@
             <div class="vbar-group">
               <button id="btn-undo" class="vbtn" type="button" title="Desfazer (Ctrl+Z)" aria-label="Desfazer"></button>
               <button id="btn-redo" class="vbtn" type="button" title="Refazer (Ctrl+Y)" aria-label="Refazer"></button>
+              <div class="popover-anchor">
+                <button
+                  id="btn-history"
+                  class="vbtn"
+                  type="button"
+                  title="Histórico de alterações"
+                  aria-label="Histórico de alterações"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                ></button>
+                <div class="popover down history-popover" id="history-menu" role="menu" hidden></div>
+              </div>
             </div>
             <span class="vbar-sep" aria-hidden="true"></span>
             <button id="btn-zen" class="vbtn text" type="button" title="Ocultar ou mostrar painel lateral" aria-pressed="false"></button>
@@ -194,7 +208,7 @@
     <div id="info-backdrop" class="modal-backdrop" hidden>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="info-title">
         <div class="modal-head">
-          <h2 id="info-title">Ficha técnica do robô</h2>
+          <h2 id="info-title">HUD Técnico — Bateria, Energia & Ficha</h2>
           <button id="info-close" class="vbtn" type="button" aria-label="Fechar"></button>
         </div>
         <div class="modal-body" id="info-body"></div>

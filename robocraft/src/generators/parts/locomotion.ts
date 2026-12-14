@@ -251,7 +251,7 @@ export function buildHover(sketch: PartSketch, options: BodyBuildOptions): void 
     [-0.345, -0.625, 0.82, 0.64, -0.022],
     [-0.605, -0.84, 0.58, 0.34, -0.04],
   ];
-  const jetX = -0.048;
+  const jetX = -0.036;
   tiers.forEach(([top, bottom, ws, we, x], i) => {
     pushFrustum(i === 1 ? r.acento : r.placa, {
       center: [x, (top + bottom) / 2, 0.032],

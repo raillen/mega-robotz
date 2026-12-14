@@ -50,7 +50,23 @@ export type Palette = Readonly<Record<MaterialRegion, string>>;
  * Famílias visuais: cada uma é um MOTIVO (bicho, mito ou arquétipo) que dá identidade ao robô.
  * A tabela de traços de cada família está em src/model/motifs.ts.
  */
-export const VISUAL_FAMILIES = ['vespa', 'couraceiro', 'besouro', 'lucano', 'falcao', 'lobo', 'demonio', 'cavaleiro', 'hidra'] as const;
+export const VISUAL_FAMILIES = [
+  'vespa',
+  'couraceiro',
+  'besouro',
+  'lucano',
+  'falcao',
+  'lobo',
+  'demonio',
+  'cavaleiro',
+  'hidra',
+  'tubarao',
+  'escorpiao',
+  'aranha',
+  'tartaruga',
+  'dragao',
+  'ninja',
+] as const;
 export type VisualFamily = (typeof VISUAL_FAMILIES)[number];
 
 export const CHASSIS_IDS = ['larga', 'esguia'] as const;

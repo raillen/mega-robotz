@@ -1,11 +1,24 @@
 // RoboCraft Studio v3: conecta estado headless, cena 3D, física de autocolisão,
 // barra superior estilo VehicleCraft Studio, busca global (Ctrl+K), bússola N/E/S/W e painel visual.
 
-import { exportRobotGlb } from '../export/glb.ts';
+import {
+  bakeProceduralAtlas,
+  DECAL_IDS,
+  encodeProceduralAtlasPng,
+  PAINT_PATTERNS,
+  type DecalId,
+  type PaintPattern,
+} from '../core/materials/atlas.ts';
+import { exportPartGlb, exportRobotGlb } from '../export/glb.ts';
 import { robotThumbnailRgba } from '../export/thumbnail.ts';
+import { generatePart } from '../generators/part.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
-import type { MaterialRegion, SlotId, Vec3, VisualFamily } from '../model/contract.ts';
+import type { SignatureArmSide } from '../model/appearance.ts';
+import { modelsFor } from '../model/catalog.ts';
+import { CHASSIS } from '../model/chassis.ts';
+import { SLOT_IDS, type MaterialRegion, type SlotId, type Vec3, type VisualFamily } from '../model/contract.ts';
+import { rollCombatDrop, type CombatDropResult } from '../model/drop.ts';
 import {
   ARCHETYPE_PRESETS,
   ARM_MODES,
@@ -24,12 +37,14 @@ import {
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import type { PbrLayerOverride, PbrMapChannel, PbrRegionScope } from '../model/pbr-material.ts';
+import type { VfxChannelConfig, VfxChannelId } from '../model/vfx.ts';
 import { VULNERABILITY_LABELS } from '../model/weight-system.ts';
+import { listFavorites, saveFavorite } from '../studio/favorites.ts';
 import { parseRecipe, serializeRecipe } from '../studio/recipe-io.ts';
 import { createStudio } from '../studio/studio.ts';
 import { createSoundEngine } from './audio.ts';
 import { icon } from './icons.ts';
-import { createPanel, type TabId } from './panel.ts';
+import { createPanel, SLOT_LABELS, type TabId } from './panel.ts';
 import { RENDER_STYLES, renderStyleMeta, type RenderStyle } from './pbr.ts';
 import {
   ANIMATION_OPTIONS,
@@ -106,6 +121,7 @@ for (const span of document.querySelectorAll<HTMLElement>('[data-ico]')) {
 el('btn-help').innerHTML = icon('help', 16);
 el('btn-undo').innerHTML = icon('undo', 16);
 el('btn-redo').innerHTML = icon('redo', 16);
+el('btn-history').innerHTML = icon('history', 16);
 el('btn-rig-top').innerHTML = icon('bone', 16);
 el('help-close').innerHTML = icon('close', 16);
 el('info-close').innerHTML = icon('close', 16);
@@ -128,23 +144,81 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-act]')) {
 // ---------- Métricas no cabeçalho ----------
 function renderMetrics(robot: Robot): void {
   el('stat-tris').textContent = robot.triangleCount.toLocaleString('pt-BR');
-  el('stat-parts').textContent = '6';
+  el('stat-parts').textContent = String(robot.parts.length);
   el('stat-plan').textContent = robot.stats.peso.locomocaoSpec.nome;
   const s = robot.stats;
   const det = s.peso.detalhamento;
   const loadEl = el('stat-load');
   loadEl.textContent = `${Math.round(det.totalKg)}/${det.capacidadeCargaKg} kg`;
   loadEl.style.color = s.sobrecarga ? 'var(--danger)' : '';
+  const energyEl = document.getElementById('stat-energy');
+  if (energyEl) {
+    const e = robot.energy;
+    energyEl.textContent = `${e.reservaPct}% · ${e.consumoTotalW}W`;
+    energyEl.style.color = e.sobrecarga ? 'var(--danger)' : e.reservaPct < 25 ? 'var(--warning, #d97706)' : '';
+  }
   const statsWrap = document.querySelector<HTMLElement>('.topbar-stats');
   if (statsWrap) {
-    statsWrap.title = `Classe: ${s.peso.classePesoSpec.nome} · Locomoção: ${s.peso.locomocaoSpec.nome} · Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax} (clique para abrir ficha técnica)`;
+    const e = robot.energy;
+    statsWrap.title = `Classe: ${s.peso.classePesoSpec.nome} · Locomoção: ${s.peso.locomocaoSpec.nome} · Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Bateria: ${e.capacidadeWh}Wh (${e.consumoTotalW}/${e.potenciaMaxW}W · ${e.autonomiaMinutos} min) — clique para abrir o HUD técnico`;
   }
 }
 
-function renderHistory(): void {
-  el<HTMLButtonElement>('btn-undo').disabled = !studio.canUndo();
-  el<HTMLButtonElement>('btn-redo').disabled = !studio.canRedo();
+const historyButton = el('btn-history');
+const historyMenu = el('history-menu');
+
+function setHistoryMenu(openMenu: boolean): void {
+  historyMenu.hidden = !openMenu;
+  historyButton.setAttribute('aria-expanded', String(openMenu));
+  if (openMenu) renderHistoryMenu();
 }
+
+function renderHistoryMenu(): void {
+  const entries = studio.history();
+  const currentIdx = studio.historyIndex();
+  const head = document.createElement('div');
+  head.className = 'history-head';
+  head.innerHTML = `<span>Histórico</span><span class="mono">${currentIdx + 1}/${entries.length}</span>`;
+  const items = [...entries].reverse().map((entry) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitemradio');
+    btn.setAttribute('aria-checked', String(entry.current));
+    btn.className = `menu-item${entry.current ? ' on' : ''}${entry.index > currentIdx ? ' future' : ''}`;
+    btn.innerHTML = `
+      <span class="history-step-num">#${entry.index}</span>
+      <span class="menu-text"><strong>${entry.label}</strong></span>
+      ${entry.current ? icon('check', 14) : ''}`;
+    btn.addEventListener('click', () => {
+      sound.playUiClick();
+      studio.jumpToHistory(entry.index);
+      setHistoryMenu(false);
+    });
+    return btn;
+  });
+  historyMenu.replaceChildren(head, ...items);
+}
+
+function renderHistory(): void {
+  const undoBtn = el<HTMLButtonElement>('btn-undo');
+  const redoBtn = el<HTMLButtonElement>('btn-redo');
+  undoBtn.disabled = !studio.canUndo();
+  redoBtn.disabled = !studio.canRedo();
+  const uLbl = studio.undoLabel();
+  const rLbl = studio.redoLabel();
+  undoBtn.title = uLbl ? `Desfazer: ${uLbl} (Ctrl+Z)` : 'Desfazer (Ctrl+Z)';
+  redoBtn.title = rLbl ? `Refazer: ${rLbl} (Ctrl+Y)` : 'Refazer (Ctrl+Y)';
+  historyButton.title = `Histórico de alterações (${studio.historyIndex() + 1}/${studio.history().length})`;
+  if (!historyMenu.hidden) renderHistoryMenu();
+}
+
+historyButton.addEventListener('click', () => setHistoryMenu(historyMenu.hidden !== false));
+historyMenu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    setHistoryMenu(false);
+    historyButton.focus();
+  }
+});
 
 function applyTheme(): void {
   document.documentElement.dataset['theme'] = theme;
@@ -335,11 +409,46 @@ function exportGlbNow(): void {
   toast('Modelo 3D (.glb) exportado!');
 }
 
+function buildPartGlbBytes(slot: SlotId): Uint8Array | null {
+  const robot = currentRobot();
+  const placed = robot.parts.find((p) => p.slot === slot);
+  if (!placed) return null;
+  return exportPartGlb(placed.part, placed.palette, robot.appearance.acabamento);
+}
+
+function exportPartGlbNow(slot: SlotId): void {
+  const bytes = buildPartGlbBytes(slot);
+  if (!bytes) {
+    toast('Peça não encontrada para exportação.');
+    return;
+  }
+  sound.playUiClick();
+  download(`${slug()}-${slot}.glb`, bytes as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
+  toast(`Peça "${SLOT_LABELS[slot]}" exportada (.glb)!`);
+}
+
+function buildDropGlbBytes(drop: CombatDropResult): Uint8Array {
+  const chassis = CHASSIS[studio.state().recipe.chassi];
+  const { part } = generatePart(drop.droppedPart, chassis, { lod });
+  if (!part) throw new Error('Falha ao gerar a peça do drop para exportação GLB.');
+  const palette = MOTIFS[drop.droppedPart.familia].paleta;
+  return exportPartGlb(part, palette, studio.robot().appearance.acabamento);
+}
+
+function exportDropGlbNow(drop: CombatDropResult): void {
+  sound.playUiClick();
+  const bytes = buildDropGlbBytes(drop);
+  const modelSlug = drop.droppedPart.modelo.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  download(`${slug()}-drop-${modelSlug}.glb`, bytes as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
+  toast(`Drop "${drop.droppedPart.modelo}" exportado (.glb)!`);
+}
+
 el('btn-random').innerHTML = `${icon('shuffle', 15)}<span>Aleatório</span>`;
 el('btn-file').innerHTML = `${icon('folder', 15)}<span>Arquivo</span>${icon('chevron', 13)}`;
 el('file-menu').innerHTML = `
   <button type="button" class="menu-item" role="menuitem" data-file-act="glb">${icon('download', 15)} <span>Exportar modelo 3D (.glb)</span></button>
   <button type="button" class="menu-item" role="menuitem" data-file-act="png">${icon('image', 15)} <span>Baixar imagem (.png)</span></button>
+  <button type="button" class="menu-item" role="menuitem" data-file-act="atlas">${icon('palette', 15)} <span>Baixar atlas PBR (.png)</span></button>
   <button type="button" class="menu-item" role="menuitem" data-file-act="json">${icon('download', 15)} <span>Salvar receita (.json)</span></button>
   <button type="button" class="menu-item" role="menuitem" data-file-act="open">${icon('upload', 15)} <span>Abrir receita (.json)…</span></button>
   <div class="menu-sep"></div>
@@ -425,10 +534,40 @@ for (const item of fileMenu.querySelectorAll<HTMLButtonElement>('[data-file-act]
     if (act === 'glb') {
       exportGlbNow();
     } else if (act === 'png') {
-      rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512 }), 512).toBlob((blob) => {
-        if (blob) download(`${slug()}.png`, blob, 'image/png');
+      if (viewport) {
+        void viewport.capturePng().then((blob) => {
+          if (blob) {
+            download(`${slug()}.png`, blob, 'image/png');
+            toast('Imagem PNG 3D baixada.');
+          } else {
+            rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512, style: 'pbr' }), 512).toBlob((b) => {
+              if (b) download(`${slug()}.png`, b, 'image/png');
+            });
+            toast('Imagem PNG baixada.');
+          }
+        });
+      } else {
+        rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512, style: 'pbr' }), 512).toBlob((blob) => {
+          if (blob) download(`${slug()}.png`, blob, 'image/png');
+        });
+        toast('Imagem PNG baixada.');
+      }
+    } else if (act === 'atlas') {
+      const r = currentRobot();
+      const torso = r.parts.find((p) => p.slot === 'tronco');
+      const pal = torso?.palette ?? r.framePalette;
+      const atlas = bakeProceduralAtlas({
+        primaryHex: pal.placa,
+        accentHex: pal.acento,
+        jointHex: pal.junta,
+        pattern: r.appearance.padraoPintura,
+        decal: r.appearance.decalque,
+        chestNumber: r.appearance.numeroPeito,
+        tileSize: 128,
       });
-      toast('Imagem PNG baixada.');
+      const bytes = encodeProceduralAtlasPng(atlas);
+      download(`${slug()}-atlas.png`, bytes as Uint8Array<ArrayBuffer>, 'image/png');
+      toast('Atlas PBR 2×2 (.png) baixado.');
     } else if (act === 'json') {
       download(`${slug()}.json`, serializeRecipe(studio.state().recipe), 'application/json');
       toast('Receita JSON salva.');
@@ -576,6 +715,93 @@ function buildSearchIndex(): SearchEntry[] {
       },
     });
   }
+  for (const model of modelsFor('cabeca')) {
+    if (!model.categoria) continue;
+    list.push({
+      title: `Arma Cabeça: ${model.nome}`,
+      sub: `${model.id} · categoria ${model.categoria}`,
+      category: 'Cabeça',
+      keywords: `arma cabeca ${model.nome} ${model.id} ${model.categoria} ${model.familia}`,
+      run: () => {
+        studio.dispatch({ type: 'peca.trocar', slot: 'cabeca', modelo: model.id });
+        viewport?.focusPart('cabeca');
+        panel.setTab('cabeca');
+        toast(`Cabeça equipada: ${model.nome}`);
+      },
+    });
+  }
+  for (const model of modelsFor('acessorio')) {
+    if (!model.categoria) continue;
+    list.push({
+      title: `Arma Dorso: ${model.nome}`,
+      sub: `${model.id} · categoria ${model.categoria}`,
+      category: 'Dorso',
+      keywords: `arma dorso mochila costas ${model.nome} ${model.id} ${model.categoria} ${model.familia}`,
+      run: () => {
+        studio.dispatch({ type: 'peca.trocar', slot: 'acessorio', modelo: model.id });
+        viewport?.focusPart('dorso');
+        panel.setTab('corpo', 'corpo-peca-dorso');
+        toast(`Mochila equipada: ${model.nome}`);
+      },
+    });
+  }
+  for (const model of modelsFor('bracoDireito')) {
+    if (model.categoria === 'canhao' || model.categoria === 'cone' || model.categoria === 'defesa' || model.categoria === 'suporte') {
+      list.push({
+        title: `${model.nome}`,
+        sub: `${model.id} · ${model.categoria} (braço direito)`,
+        category: 'Armas',
+        keywords: `arma braco ${model.nome} ${model.id} ${model.categoria} ${model.familia}`,
+        run: () => {
+          studio.dispatch({ type: 'peca.trocar', slot: 'bracoDireito', modelo: model.id });
+          viewport?.focusPart('bracoDireito');
+          panel.setTab('armas');
+          toast(`Arma equipada: ${model.nome}`);
+        },
+      });
+    }
+  }
+  const patternLabels: Record<PaintPattern, string> = {
+    solido: 'Sólido',
+    listras: 'Listras',
+    camuflagem: 'Camuflagem',
+    meio_a_meio: 'Meio a meio',
+  };
+  for (const pat of PAINT_PATTERNS) {
+    list.push({
+      title: `Pintura: ${patternLabels[pat]}`,
+      sub: 'Aplicar padrão de pintura nas placas',
+      category: 'Pintura',
+      keywords: `pintura padrao atlas ${patternLabels[pat]} ${pat}`,
+      run: () => {
+        studio.dispatch({ type: 'pintura.padrao', padrao: pat });
+        panel.setTab('pintura', 'pintura-padrao');
+      },
+    });
+  }
+  for (const dec of DECAL_IDS) {
+    if (dec === 'nenhum') continue;
+    list.push({
+      title: `Decalque: ${dec}`,
+      sub: 'Aplicar emblema no peito do robô',
+      category: 'Pintura',
+      keywords: `decalque emblema peito numero ${dec}`,
+      run: () => {
+        studio.dispatch({ type: 'emblema.definir', decalque: dec });
+        viewport?.focusPart('tronco');
+        panel.setTab('pintura', 'pintura-padrao');
+      },
+    });
+  }
+  for (const sh of RENDER_STYLES) {
+    list.push({
+      title: `Shader: ${sh.label}`,
+      sub: sh.description,
+      category: 'Visual',
+      keywords: `shader visual retrocraft ${sh.label} ${sh.id} ${sh.description}`,
+      run: () => setShader(sh.id, true),
+    });
+  }
   list.push(
     {
       title: 'Anticolisão de membros',
@@ -585,11 +811,39 @@ function buildSearchIndex(): SearchEntry[] {
       run: () => panel.setTab('animacao', 'anim-fisica'),
     },
     {
+      title: 'Dano em combate & Drop fiel',
+      sub: 'Quebrar peças com faíscas e simular drop ×2',
+      category: 'Combate',
+      keywords: 'dano quebrada faisca combate drop sorteio peca',
+      run: () => panel.setTab('animacao', 'anim-combate'),
+    },
+    {
+      title: 'Favoritos salvos',
+      sub: 'Salvar ou carregar robôs favoritos no navegador',
+      category: 'Modelos',
+      keywords: 'favoritos salvar carregar navegador biblioteca',
+      run: () => panel.setTab('modelos', 'modelos-favoritos'),
+    },
+    {
       title: 'Material PBR & Desgaste',
       sub: 'Rugosidade, metalidade, brilho, ferrugem e mapas',
       category: 'Pintura',
       keywords: 'pbr rugosidade metalidade brilho ferrugem desgaste textura mapa',
       run: () => panel.setTab('pintura', 'pintura-pbr'),
+    },
+    {
+      title: 'Partículas & VFX (Jatos, Armas, Passos)',
+      sub: 'Personalize estilo, intensidade e cor das partículas 3D',
+      category: 'Animação',
+      keywords: 'vfx particulas jatos armas passos plasma fogo eletrico gelo toxina dourado',
+      run: () => panel.setTab('animacao', 'anim-vfx'),
+    },
+    {
+      title: 'Bateria & Energia (HUD Técnico)',
+      sub: 'Capacidade Wh, consumo em Watts, autonomia e subsistemas',
+      category: 'Técnico',
+      keywords: 'bateria energia consumo watts wh autonomia hud tecnico sobrecarga temperatura',
+      run: () => openInfoModal(),
     },
   );
   return list;
@@ -668,6 +922,7 @@ function resetAllToDefault(): void {
   setFileMenu(false);
   setShaderMenu(false);
   setActionMenu(false);
+  setHistoryMenu(false);
   panel.resetUiState();
   studio.dispatch({ type: 'robo.restaurar' });
   if (viewport) {
@@ -744,9 +999,39 @@ function openInfoModal(): void {
   const det = peso.detalhamento;
   const attrs = peso.atributos;
   const fis = peso.fisica;
+  const energy = robot.energy;
   const vulns = peso.locomocaoSpec.vulnerabilidades;
   const vulnStr = vulns.length > 0 ? vulns.map((v) => VULNERABILITY_LABELS[v]).join(', ') : 'Nenhuma';
+  const stateCls = energy.sobrecarga ? ' danger' : energy.reservaPct < 25 ? ' warn' : '';
+  const subRows = energy.subsistemas
+    .map((sub) => {
+      const pct = Math.min(100, Math.round(sub.percentual));
+      return `<div class="energy-sub-row" title="${sub.detalhe}"><span>${sub.nome}</span><div class="energy-sub-bar"><div class="energy-sub-fill" style="width:${pct}%"></div></div><strong class="mono">${sub.consumoW}W</strong></div>`;
+    })
+    .join('');
+
+  const slotExportButtons = SLOT_IDS.map(
+    (slot) =>
+      `<button type="button" class="chip" data-modal-export-slot="${slot}">${SLOT_LABELS[slot]} .glb</button>`,
+  ).join('');
+
   el('info-body').innerHTML = `
+    <div class="energy-hud" data-energy-hud="modal">
+      <div class="energy-hud-head">
+        <strong>Bateria & Consumo de Energia</strong>
+        <span class="energy-badge${stateCls}">${energy.eficienciaLabel} · ${energy.reservaPct}% reserva</span>
+      </div>
+      <div class="battery-bar" role="progressbar" aria-valuenow="${energy.reservaPct}" aria-valuemin="0" aria-valuemax="100">
+        <div class="battery-fill${stateCls}" style="width:${Math.max(4, Math.min(100, energy.reservaPct))}%"></div>
+      </div>
+      <div class="energy-kpi-grid">
+        <div class="energy-kpi"><span>Capacidade</span><strong class="mono">${energy.capacidadeWh} Wh</strong></div>
+        <div class="energy-kpi"><span>Consumo / Máx</span><strong class="mono${energy.sobrecarga ? ' vuln-text' : ''}">${energy.consumoTotalW}/${energy.potenciaMaxW} W</strong></div>
+        <div class="energy-kpi"><span>Autonomia</span><strong class="mono">${energy.autonomiaMinutos} min</strong></div>
+        <div class="energy-kpi"><span>Temp. · Recarga</span><strong class="mono">${energy.temperaturaC}°C · +${energy.taxaRecargaW}W</strong></div>
+      </div>
+      <div class="energy-sub-list">${subRows}</div>
+    </div>
     <table class="info-table">
       <tr><td>Nome</td><td>${robot.recipe.nome}</td></tr>
       <tr><td>Plano corporal</td><td>${BODY_PLAN_LABELS[custom.tronco.plano]}</td></tr>
@@ -759,9 +1044,20 @@ function openInfoModal(): void {
       <tr><td>Agilidade · Velocidade · Evasão</td><td class="mono">${attrs.agilidade} · ${attrs.velocidade} · ${attrs.evasao}</td></tr>
       <tr><td>Força · Blindagem (Tank) · Estab.</td><td class="mono">${attrs.forca} · ${attrs.blindagem} · ${attrs.estabilidade}</td></tr>
       <tr><td>Física (cadência · red. dano · impacto)</td><td class="mono">×${fis.animSpeedMultiplier.toFixed(2)} · -${Math.round(fis.damageReduction * 100)}% · ×${fis.meleeImpactMultiplier.toFixed(2)}</td></tr>
-      <tr><td>Energia</td><td class="mono">${robot.stats.energiaUsada} / ${robot.stats.energiaMax}</td></tr>
+      <tr><td>Energia (núcleo)</td><td class="mono">${robot.stats.energiaUsada} / ${robot.stats.energiaMax}</td></tr>
       <tr><td>Triângulos · Ossos · Anticolisão</td><td class="mono">${robot.triangleCount.toLocaleString('pt-BR')} · ${stats?.boneCount ?? 0} · ${stats?.selfCollisionEnabled ? 'Ativa' : 'Off'}</td></tr>
-    </table>`;
+    </table>
+    <div class="modal-slot-exports">
+      <span class="label">Exportar peça individual (.glb)</span>
+      <div class="chips">${slotExportButtons}</div>
+    </div>`;
+
+  for (const btn of el('info-body').querySelectorAll<HTMLButtonElement>('[data-modal-export-slot]')) {
+    btn.addEventListener('click', () => {
+      const slot = btn.dataset['modalExportSlot'] as SlotId | undefined;
+      if (slot) exportPartGlbNow(slot);
+    });
+  }
   infoBackdrop.hidden = false;
 }
 
@@ -792,6 +1088,7 @@ document.addEventListener('click', (event) => {
   if (!fileMenu.hidden && !fileMenu.contains(target) && !fileButton.contains(target)) setFileMenu(false);
   if (!shaderMenu.hidden && !shaderMenu.contains(target) && !shaderButton.contains(target)) setShaderMenu(false);
   if (!actionMenu.hidden && !actionMenu.contains(target) && !actionButton.contains(target)) setActionMenu(false);
+  if (!historyMenu.hidden && !historyMenu.contains(target) && !historyButton.contains(target)) setHistoryMenu(false);
   if (!searchDropdown.hidden && !searchDropdown.contains(target) && target !== searchInput) searchDropdown.hidden = true;
 });
 
@@ -813,6 +1110,7 @@ document.addEventListener('keydown', (event) => {
     setFileMenu(false);
     setShaderMenu(false);
     setActionMenu(false);
+    setHistoryMenu(false);
     searchDropdown.hidden = true;
     return;
   }
@@ -911,8 +1209,27 @@ const panel = createPanel(el('side-panel'), studio, toast, {
   getShader: () => viewport?.options().estilo ?? 'pbr',
   setShader: (style) => setShader(style, false),
   focusPart: (target, region) => viewport?.focusPart(target, region),
+  exportPartGlb: exportPartGlbNow,
+  exportDropGlb: exportDropGlbNow,
+  openTechHud: openInfoModal,
   onResetAll: resetAllToDefault,
   sound,
+});
+
+// Delegação de som sutil de hover (Web Audio) para botões e cards interativos
+let lastHoveredInteractive: Element | null = null;
+const HOVER_SELECTOR = 'button:not(:disabled), .visual-card, .preset-card, .part-thumb-card, .chip, .menu-item, .search-item, [role="tab"]';
+el('app').addEventListener('pointerover', (event) => {
+  const target = event.target instanceof Element ? event.target.closest(HOVER_SELECTOR) : null;
+  if (target && target !== lastHoveredInteractive) {
+    lastHoveredInteractive = target;
+    sound.playUiHover();
+  } else if (!target) {
+    lastHoveredInteractive = null;
+  }
+});
+el('app').addEventListener('pointerleave', () => {
+  lastHoveredInteractive = null;
 });
 
 function refresh(): void {
@@ -988,12 +1305,49 @@ function refresh(): void {
     renderAudioButton();
     return muted;
   },
+  setPaintPattern: (padrao: PaintPattern) => studio.dispatch({ type: 'pintura.padrao', padrao }),
+  setBadge: (decalque?: DecalId, numeroPeito?: string) =>
+    studio.dispatch({
+      type: 'emblema.definir',
+      ...(decalque !== undefined ? { decalque } : {}),
+      ...(numeroPeito !== undefined ? { numeroPeito } : {}),
+    }),
+  setSignatureArmSide: (lado: SignatureArmSide) => studio.dispatch({ type: 'arma.ladoAssinatura', lado }),
+  toggleBroken: (slot: SlotId, quebrada?: boolean) =>
+    studio.dispatch({ type: 'dano.alternar', slot, ...(quebrada !== undefined ? { quebrada } : {}) }),
+  clearBroken: () => studio.dispatch({ type: 'dano.limpar' }),
+  saveFavorite: () => saveFavorite(studio.state().recipe),
+  listFavorites: () => listFavorites(),
+  history: () => studio.history(),
+  historyIndex: () => studio.historyIndex(),
+  jumpToHistory: (index: number) => studio.jumpToHistory(index),
+  rollDrop: (damageBySlot: Partial<Record<SlotId, number>>, seed = 'debug-drop') =>
+    rollCombatDrop(studio.state().recipe, damageBySlot, seed),
+  setVfx: (canal: VfxChannelId, patch: Partial<VfxChannelConfig>) =>
+    studio.dispatch({ type: 'vfx.definir', canal, patch }),
+  resetVfx: () => studio.dispatch({ type: 'vfx.padrao' }),
+  energyStats: () => currentRobot().energy,
+  openTechHud: () => openInfoModal(),
+  closeTechHud: () => {
+    infoBackdrop.hidden = true;
+  },
+  exportPartGlbSize: (slot: SlotId) => buildPartGlbBytes(slot)?.byteLength ?? 0,
+  exportDropGlbSize: (drop: CombatDropResult) => buildDropGlbBytes(drop).byteLength,
+  triggerHoverSound: () => sound.playUiHover(),
+  triggerSnapSound: (slot?: SlotId) => sound.playPartSnap(slot),
   robotSummary: () => {
     const r = currentRobot();
     return {
       nome: r.recipe.nome,
       plan: r.appearance.personalizacao.tronco.plano,
       triangleCount: r.triangleCount,
+      padraoPintura: r.appearance.padraoPintura,
+      decalque: r.appearance.decalque,
+      numeroPeito: r.appearance.numeroPeito,
+      ladoArmaAssinatura: r.appearance.ladoArmaAssinatura,
+      pecasQuebradas: r.appearance.pecasQuebradas,
+      vfx: r.appearance.vfx,
+      energy: r.energy,
       attachments: r.attachments.map((a) => ({ id: a.id, socketId: a.socketId, position: a.position })),
       namedSockets: r.namedSockets,
       stats: r.stats,

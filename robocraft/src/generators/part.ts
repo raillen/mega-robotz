@@ -39,7 +39,18 @@ import { buildCustomArm } from './subparts/arm-modes.ts';
 import { buildCustomHead } from './subparts/head-custom.ts';
 import { buildCustomLeg } from './subparts/legs-feet.ts';
 import { buildBodyPlanTorso } from './subparts/torso-plans.ts';
-import { buildBlade, buildGatling, buildGun, buildImpact, buildLaser, buildMissilePod } from './weapons/arm-weapons.ts';
+import {
+  buildBlade,
+  buildCannon,
+  buildConeWeapon,
+  buildGatling,
+  buildGun,
+  buildImpact,
+  buildLaser,
+  buildMissilePod,
+  buildShieldWeapon,
+  buildSupportWeapon,
+} from './weapons/arm-weapons.ts';
 
 /** Versão atual do gerador. Mudou a forma? Suba a versão: receitas antigas guardam a versão com que nasceram. */
 export const GENERATOR_VERSION = 7;
@@ -95,11 +106,7 @@ export function checkRecipe(recipe: PartRecipe): Diagnostic[] {
       out.push(diag('erro', 'montagem_invalida', `${spec.label} não aceita a montagem "${recipe.montagem}".`, `Montagens aceitas: ${spec.mounts.join(', ')}.`, `${path}.montagem`));
     }
     if (!spec.implemented) {
-      out.push(diag('erro', 'familia_sem_gerador', `A família ${spec.label} ainda não tem gerador.`, 'Hoje existem lâmina, impacto, tiro, rajada, explosivo e óptico. As outras entram na próxima etapa.', `${path}.categoria`));
-    }
-    const isArm = recipe.encaixe === 'bracoDireito' || recipe.encaixe === 'bracoEsquerdo';
-    if (spec.implemented && !isArm) {
-      out.push(diag('erro', 'arma_fora_do_braco', `${spec.label} em ${recipe.encaixe} ainda não tem gerador.`, 'Por enquanto só os braços levam arma.', `${path}.encaixe`));
+      out.push(diag('erro', 'familia_sem_gerador', `A família ${spec.label} ainda não tem gerador.`, 'Escolha uma categoria de arma suportada.', `${path}.categoria`));
     }
   }
   return out;
@@ -144,6 +151,7 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
       if (custom && hasHeadOverrides(custom.cabeca)) {
         buildCustomHead(sketch, { model, rarity: detail, rng: rng('cabeca') }, custom.cabeca);
         usedCustomGeometry = true;
+        replacedArmWeapon = true;
       } else {
         buildHead(sketch, { model, rarity: detail, rng: rng('cabeca') });
       }
@@ -182,6 +190,7 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
         buildBackpack(sketch, { model, rarity: detail, rng: rng('mochila') });
       } else {
         usedCustomGeometry = true;
+        replacedArmWeapon = true;
       }
       break;
     case 'bracoDireito':
@@ -212,6 +221,10 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
         else if (recipe.categoria === 'optico') buildLaser(sketch, arm, weaponOptions);
         else if (recipe.categoria === 'rajada') buildGatling(sketch, arm, weaponOptions);
         else if (recipe.categoria === 'impacto') buildImpact(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'canhao') buildCannon(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'cone') buildConeWeapon(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'defesa') buildShieldWeapon(sketch, arm, weaponOptions);
+        else if (recipe.categoria === 'suporte') buildSupportWeapon(sketch, arm, weaponOptions);
       }
       break;
     }

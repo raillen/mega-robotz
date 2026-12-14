@@ -575,3 +575,220 @@ export function buildImpact(sketch: PartSketch, arm: ArmFrame, options: WeaponBu
   }
   addPoint(sketch, 'ponto_impacto', [arm.axisX, coneTop - coneL, z], DOWN);
 }
+
+/** Canhão de antebraço: culatra blindada pesada, cilindro de recuo hidráulico, cano grosso e freio de boca. */
+export function buildCannon(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { model, level, rng } = options;
+  const slim = motif(model.familia).esguio;
+  const radius = (slim ? 0.036 : 0.044) * rng.nextRange(0.96, 1.04);
+  const top = arm.forearmTopY - 0.012;
+  const breechH = 0.14;
+  const cz = Math.min(0.212 - radius * 1.15, forearmFront(sketch, arm, top - breechH * 0.5, 0.012) + radius);
+  const barrelLen = Math.min(0.32, 0.18 + model.alcance * 0.02);
+  const barrelTop = top - breechH + 0.024;
+  const bottom = barrelTop - barrelLen;
+
+  // Trilho de ancoragem grosso unindo o canhão ao antebraço.
+  pushBox(sketch.regions.junta, [arm.axisX, top - breechH * 0.5, cz - radius * 0.72], [radius * 1.25, breechH * 0.82, 0.036]);
+  // Culatra pesada chanfrada.
+  pushFrustum(sketch.regions.placa, {
+    center: [arm.axisX, top - breechH * 0.5, cz],
+    length: breechH,
+    bottom: [radius * 2.15, radius * 2.05],
+    top: [radius * 1.95, radius * 1.85],
+  });
+  // Cano principal de grosso calibre entrando dentro da culatra.
+  pushCylinder(sketch.regions.junta, {
+    center: [arm.axisX, barrelTop - barrelLen * 0.5, cz],
+    length: barrelLen,
+    radiusBottom: radius * 0.82,
+    radiusTop: radius * 0.96,
+    sides: sides(sketch, 12),
+  });
+  // Camisa de recuo / amortecedor lateral + freio de boca reforçado.
+  pushCylinder(sketch.regions.placa, {
+    center: [arm.axisX, barrelTop - barrelLen * 0.32, cz],
+    length: barrelLen * 0.42,
+    radiusBottom: radius * 1.08,
+    radiusTop: radius * 1.12,
+    sides: sides(sketch, 10),
+  });
+  pushCylinder(sketch.regions.acento, {
+    center: [arm.axisX, bottom + 0.024, cz],
+    length: 0.048,
+    radiusBottom: radius * 1.14,
+    radiusTop: radius * 1.02,
+    sides: sides(sketch, 10),
+  });
+  if (sketch.lod === 0) {
+    pushHydraulicPiston(sketch, [arm.axisX, top - 0.03, cz + radius * 0.76], [arm.axisX, barrelTop - barrelLen * 0.52, cz + radius * 0.76], 0.011);
+    pushVentGrille(sketch, [Math.min(0.132, arm.axisX + radius * 0.98), top - breechH * 0.5, cz], [0.012, breechH * 0.46, radius * 0.95], 'x', 3);
+  }
+  if (level >= 2) {
+    pushCylinder(sketch.regions.emissivo, {
+      center: [arm.axisX, bottom + 0.004, cz],
+      length: 0.01,
+      radiusBottom: radius * 0.62,
+      radiusTop: radius * 0.62,
+      sides: sides(sketch, 8),
+    });
+  }
+  addPoint(sketch, 'saida_disparo', [arm.axisX, bottom, cz], DOWN);
+  addPoint(sketch, 'culatra', [arm.axisX, top - breechH * 0.5, cz + radius], [0, 0, 1], true);
+}
+
+/** Cone (lança-chamas / dispersor / onda de choque): bocal largo em trombeta, cilindro de carga e aletas térmicas. */
+export function buildConeWeapon(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { model, level, rng } = options;
+  const z = arm.forearmCenterZ;
+  const b = Math.min(1.16, Math.max(0.86, arm.bulk));
+  const bodyTop = arm.wristY + 0.014;
+  const bodyH = 0.115 * rng.nextRange(0.96, 1.04);
+  const bodyW = Math.min(0.092, 0.082 * b);
+
+  // Bloco pressurizado na mão + tanque lateral ancorado.
+  pushFrustum(sketch.regions.placa, {
+    center: [arm.axisX, bodyTop - bodyH * 0.5, z],
+    length: bodyH,
+    bottom: [bodyW, bodyW * 1.08],
+    top: [bodyW * 0.88, bodyW * 0.96],
+  });
+  const tankX = Math.min(0.118, arm.axisX + bodyW * 0.58);
+  pushBox(sketch.regions.junta, [arm.axisX + bodyW * 0.38, bodyTop - bodyH * 0.5, z], [0.028, bodyH * 0.6, 0.028]);
+  pushCylinder(sketch.regions.acento, {
+    center: [tankX, bodyTop - bodyH * 0.48, z],
+    length: bodyH * 0.92,
+    radiusBottom: 0.02,
+    radiusTop: 0.02,
+    sides: sides(sketch, 8),
+  });
+
+  // Bocal cônico largo (silhueta imediata de arma em cone!).
+  const nozzleTop = bodyTop - bodyH + 0.014;
+  const nozzleLen = Math.min(0.17, 0.115 + model.alcance * 0.016);
+  const mouthR = Math.min(0.068, 0.056 * b);
+  pushCylinder(sketch.regions.junta, {
+    center: [arm.axisX, nozzleTop - nozzleLen * 0.5, z],
+    length: nozzleLen,
+    radiusBottom: mouthR,
+    radiusTop: bodyW * 0.44,
+    sides: sides(sketch, 12),
+  });
+  pushCylinder(sketch.regions.acento, {
+    center: [arm.axisX, nozzleTop - nozzleLen + 0.018, z],
+    length: 0.036,
+    radiusBottom: mouthR * 1.08,
+    radiusTop: mouthR * 0.96,
+    sides: sides(sketch, 12),
+  });
+  // Núcleo ignitor emissivo dentro da boca larga.
+  pushCylinder(sketch.regions.emissivo, {
+    center: [arm.axisX, nozzleTop - nozzleLen + 0.008, z],
+    length: 0.018,
+    radiusBottom: mouthR * 0.54,
+    radiusTop: mouthR * 0.36,
+    sides: sides(sketch, 8),
+  });
+  if (sketch.lod === 0) {
+    for (const side of [-1, 1]) {
+      pushBox(sketch.regions.placa, [arm.axisX, nozzleTop - nozzleLen * 0.52, z + side * mouthR * 0.72], [0.014, nozzleLen * 0.64, 0.026]);
+    }
+  }
+  if (level >= 2) {
+    pushBox(sketch.regions.emissivo, [arm.axisX, bodyTop - bodyH * 0.5, Math.min(0.205, z + bodyW * 0.54)], [0.018, bodyH * 0.45, 0.01]);
+  }
+  addPoint(sketch, 'saida_disparo', [arm.axisX, nozzleTop - nozzleLen, z], DOWN);
+  addPoint(sketch, 'tanque', [tankX, bodyTop - bodyH * 0.48, z], [1, 0, 0], true);
+}
+
+/** Defesa: escudo blindado largo acoplado à face externa do antebraço com saliência central e moldura. */
+export function buildShieldWeapon(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { model, level, rng } = options;
+  const topY = arm.forearmTopY + 0.02;
+  const shieldH = Math.min(0.42, 0.32 + model.peso * 0.02) * rng.nextRange(0.96, 1.03);
+  const centerY = topY - shieldH * 0.52;
+  const shieldD = Math.min(0.24, 0.175 + model.peso * 0.012);
+  const face = sideX(sketch, 1, centerY, arm.forearmCenterZ, arm.forearmOuterX, ['placa']);
+  const plateT = 0.026;
+  const plateX = Math.min(0.124 - plateT * 0.5, face + plateT * 0.5 + 0.006);
+  const cz = Math.max(-0.132 + shieldD * 0.5, Math.min(0.212 - shieldD * 0.5, arm.forearmCenterZ + 0.02));
+
+  // Braçadeira estrutural contínua fundindo o escudo ao antebraço.
+  pushBox(sketch.regions.junta, [plateX - plateT * 0.55, centerY, cz], [0.036, shieldH * 0.52, shieldD * 0.44]);
+
+  // Corpo principal do escudo em frustum chanfrado (silhueta blindada larga e imponente!).
+  pushFrustum(sketch.regions.placa, {
+    center: [plateX, centerY, cz],
+    length: shieldH,
+    bottom: [plateT, shieldD * 0.84],
+    top: [plateT, shieldD],
+  });
+  // Borda superior de reforço + chefe central (boss) na cor de destaque (estritamente <= 0.136).
+  pushBox(sketch.regions.acento, [Math.min(0.128, plateX + plateT * 0.32), centerY, cz], [0.014, shieldH * 0.46, shieldD * 0.48]);
+  pushBox(sketch.regions.acento, [plateX + 0.001, centerY + shieldH * 0.42, cz], [plateT * 1.06, 0.028, shieldD * 0.9]);
+  if (level >= 2) {
+    pushBox(sketch.regions.emissivo, [Math.min(0.132, plateX + plateT * 0.46), centerY, cz], [0.008, shieldH * 0.24, shieldD * 0.24]);
+  }
+  addPoint(sketch, 'centro_escudo', [Math.min(0.136, plateX + plateT * 0.54), centerY, cz], [1, 0, 0]);
+  addPoint(sketch, 'suporte_escudo', [plateX - plateT * 0.5, centerY, cz], [-1, 0, 0], true);
+}
+
+/** Suporte: módulo de reparo / radar tático montado no antebraço com antena, braço-pinça e núcleo diagnóstico. */
+export function buildSupportWeapon(sketch: PartSketch, arm: ArmFrame, options: WeaponBuildOptions): void {
+  const { level, rng } = options;
+  const topY = arm.forearmTopY - 0.01;
+  const podH = 0.165 * rng.nextRange(0.96, 1.04);
+  const centerY = topY - podH * 0.5;
+  const podW = 0.068;
+  const podD = 0.066;
+  const front = forearmFront(sketch, arm, centerY, 0.01);
+  const cz = Math.min(0.21 - podD * 0.5, front + podD * 0.5);
+
+  // Base de fixação + carcaça tática de suporte.
+  pushBox(sketch.regions.junta, [arm.axisX, centerY, cz - podD * 0.48], [podW * 0.72, podH * 0.74, 0.028]);
+  pushFrustum(sketch.regions.placa, {
+    center: [arm.axisX, centerY, cz],
+    length: podH,
+    bottom: [podW * 0.88, podD * 0.88],
+    top: [podW, podD],
+  });
+
+  // Antena parabólica compacta lateral + aleta de sensor radar.
+  const dishX = Math.min(0.122, arm.axisX + podW * 0.62);
+  pushBox(sketch.regions.junta, [arm.axisX + podW * 0.44, centerY + 0.032, cz], [0.024, 0.022, 0.022]);
+  pushCylinder(sketch.regions.acento, {
+    center: [dishX, centerY + 0.032, cz],
+    length: 0.018,
+    radiusBottom: 0.034,
+    radiusTop: 0.022,
+    sides: sides(sketch, 10),
+    axis: 'x',
+  });
+  pushBeam(sketch.regions.junta, [dishX - 0.004, centerY + 0.032, cz], [Math.min(0.132, dishX + 0.01), topY + 0.075, cz - 0.012], [0.012, 0.012], [0.005, 0.005]);
+
+  // Braço-ferramenta de reparo / emissor de pulso na extremidade inferior.
+  const toolTop = topY - podH + 0.012;
+  const toolTipY = toolTop - 0.125;
+  pushCylinder(sketch.regions.junta, {
+    center: [arm.axisX, toolTop - 0.038, cz],
+    length: 0.078,
+    radiusBottom: 0.018,
+    radiusTop: 0.024,
+    sides: sides(sketch, 8),
+  });
+  for (const side of [-1, 1]) {
+    pushBeam(
+      sketch.regions.acento,
+      [arm.axisX + side * 0.014, toolTop - 0.062, cz],
+      [arm.axisX + side * 0.024, toolTipY, cz],
+      [0.012, 0.014],
+      [0.006, 0.008],
+    );
+  }
+  pushEllipsoid(sketch.regions.emissivo, { center: [arm.axisX, toolTipY + 0.02, cz], radii: [0.016, 0.018, 0.016] });
+  if (level >= 2) {
+    pushOpticLens(sketch, [arm.axisX, centerY + 0.012, Math.min(0.204, cz + podD * 0.32)], 0.015, 0.022, 'z', 1);
+  }
+  addPoint(sketch, 'ferramenta', [arm.axisX, toolTipY, cz], DOWN);
+  addPoint(sketch, 'sensor_suporte', [dishX, topY + 0.075, cz - 0.012], [0, 1, 0], true);
+}

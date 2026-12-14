@@ -53,6 +53,7 @@ const PATHS = {
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>',
   sword: '<path d="m14.5 17.5 3 3 2.5-2.5-3-3"/><path d="M3 21l6-6"/><path d="M14.5 6.5 21 3l-3.5 6.5-8 8-3-3 8-8Z"/>',
   head: '<rect x="5" y="6" width="14" height="12" rx="4"/><path d="M9 11h2M13 11h2M10 15h4M12 3v3"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

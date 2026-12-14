@@ -75,7 +75,7 @@ export type LocomotionProfile =
   | 'cobra'
   | 'mola';
 
-export type RangedWeaponKind = 'none' | 'bazooka' | 'canhao' | 'rajada' | 'tiro' | 'explosivo' | 'optico';
+export type RangedWeaponKind = 'none' | 'bazooka' | 'canhao' | 'rajada' | 'tiro' | 'explosivo' | 'optico' | 'cone' | 'suporte';
 
 export type MeleeWeaponKind =
   | 'punho'
@@ -111,6 +111,8 @@ export interface RigContext {
   readonly locomotionProfile: LocomotionProfile;
   readonly rangedLeft: RangedWeaponKind;
   readonly rangedRight: RangedWeaponKind;
+  readonly headWeaponKind?: RangedWeaponKind | undefined;
+  readonly backWeaponKind?: RangedWeaponKind | undefined;
   readonly hasDorsalCannon: boolean;
   readonly hasAnyFirearm: boolean;
   readonly meleeLeft: MeleeWeaponKind;
@@ -150,6 +152,10 @@ function classifyRangedArm(mode: ArmMode, classicModel: PartModel | undefined): 
   switch (classicModel.categoria) {
     case 'tiro':
       return 'tiro';
+    case 'cone':
+      return 'cone';
+    case 'suporte':
+      return 'suporte';
     case 'rajada':
       return 'rajada';
     case 'canhao':
@@ -197,6 +203,7 @@ function classifyMeleeArm(
     case 'padrao':
     default: {
       if (classicModel?.categoria === 'lamina') return 'lamina';
+      if (classicModel?.categoria === 'defesa') return 'escudo';
       if (classicModel?.categoria === 'impacto') {
         if (classicModel.variante === 'martelo') return 'martelo';
         if (classicModel.variante === 'broca') return 'broca';
@@ -290,6 +297,8 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   const modelL = findModel(robot.recipe.pecas.bracoEsquerdo.modelo);
   const modelR = findModel(robot.recipe.pecas.bracoDireito.modelo);
   const modelLeg = findModel(robot.recipe.pecas.pernaDireita.modelo);
+  const modelHead = findModel(robot.recipe.pecas.cabeca.modelo);
+  const modelBack = findModel(robot.recipe.pecas.acessorio.modelo);
   const headPart = robot.parts.find((p) => p.slot === 'cabeca');
   const backPart = robot.parts.find((p) => p.slot === 'acessorio');
   const headFam = headPart?.part.recipe.familia ?? 'couraceiro';
@@ -311,15 +320,36 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
 
   const rangedLeft = classifyRangedArm(leftArmMode, modelL);
   const rangedRight = classifyRangedArm(rightArmMode, modelR);
-  const hasDorsalCannon = custom.dorso.tipo === 'canhao_dorsal';
+  const backWeaponKind: RangedWeaponKind =
+    custom.dorso.tipo === 'canhao_dorsal'
+      ? 'canhao'
+      : modelBack?.categoria === 'canhao'
+        ? 'canhao'
+        : modelBack?.categoria === 'explosivo'
+          ? 'explosivo'
+          : modelBack?.categoria === 'optico'
+            ? 'optico'
+            : modelBack?.categoria === 'suporte'
+              ? 'suporte'
+              : 'none';
+  const headWeaponKind: RangedWeaponKind =
+    modelHead?.categoria === 'explosivo'
+      ? 'explosivo'
+      : modelHead?.categoria === 'optico'
+        ? 'optico'
+        : modelHead?.categoria === 'suporte'
+          ? 'suporte'
+          : 'none';
+  const hasDorsalCannon = backWeaponKind !== 'none' || headWeaponKind !== 'none';
   const hasAnyFirearm = rangedLeft !== 'none' || rangedRight !== 'none' || hasDorsalCannon;
 
   const meleeLeft = classifyMeleeArm(leftArmMode, custom.bracoEsquerdo.mao, modelL);
   const meleeRight = classifyMeleeArm(rightArmMode, custom.bracoDireito.mao, modelR);
 
-  // Cauda & tipo de ataque caudal
+  // Cauda & tipo de ataque caudal (inclui a cauda clássica de escorpião da família Escorpião!)
   const hasTailAttach = robot.attachments.some((a) => a.id === 'tail');
-  const hasClassicTail = classicBackKind === 'cauda';
+  const hasClassicScorpionTail = classicBackKind === 'cauda_escorpiao';
+  const hasClassicTail = classicBackKind === 'cauda' || hasClassicScorpionTail;
   const hasTail = hasTailAttach || hasClassicTail;
   let tailAttackKind: TailAttackKind = 'none';
   if (hasTailAttach) {
@@ -345,6 +375,8 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
         tailAttackKind = 'none';
         break;
     }
+  } else if (hasClassicScorpionTail) {
+    tailAttackKind = 'escorpiao';
   } else if (hasClassicTail) {
     tailAttackKind = 'chicote';
   }
@@ -352,7 +384,10 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   // Voo / Propulsão aérea
   const hasWingAttach = robot.attachments.some((a) => a.id === 'wings');
   const hasClassicWings =
-    classicBackKind === 'asas_ave' || classicBackKind === 'asas_morcego' || classicBackKind === 'asas_inseto';
+    classicBackKind === 'asas_ave' ||
+    classicBackKind === 'asas_morcego' ||
+    classicBackKind === 'asas_inseto' ||
+    classicBackKind === 'asas_dragao';
   const hasJetBack = custom.dorso.tipo === 'propulsor' || custom.asas.tipo === 'jato';
   const hasWingArms = leftArmMode === 'asa' || rightArmMode === 'asa';
   let flightMode: FlightMode = 'none';
@@ -391,7 +426,11 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     horn === 'pincas' ||
     horn === 'galhada' ||
     (horn === 'padrao' &&
-      (motifHead.coroa === 'chifre' || motifHead.coroa === 'pincas' || motifHead.coroa === 'chifres_curvos'))
+      (motifHead.coroa === 'chifre' ||
+        motifHead.coroa === 'pincas' ||
+        motifHead.coroa === 'chifres_curvos' ||
+        motifHead.coroa === 'chifres_dragao' ||
+        motifHead.coroa === 'ferrao_coroa'))
   ) {
     headAttackKind = 'investida_chifre';
   }
@@ -407,6 +446,9 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   const hasShield =
     leftArmMode === 'escudo' ||
     rightArmMode === 'escudo' ||
+    meleeLeft === 'escudo' ||
+    meleeRight === 'escudo' ||
+    modelBack?.categoria === 'defesa' ||
     locomotionProfile === 'tanque' ||
     custom.tronco.blindagem === 'pesada';
 
@@ -482,7 +524,7 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
       ? custom.asas.tipo
       : classicBackKind === 'asas_ave'
         ? 'penas'
-        : classicBackKind === 'asas_morcego'
+        : classicBackKind === 'asas_morcego' || classicBackKind === 'asas_dragao'
           ? 'membrana'
           : classicBackKind === 'asas_inseto'
             ? 'inseto'
@@ -502,11 +544,13 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   const effectiveTailType: TailType =
     custom.cauda.tipo !== 'padrao'
       ? custom.cauda.tipo
-      : hasTail
-        ? backFam === 'hidra'
-          ? 'reptil'
-          : 'felina'
-        : 'nenhuma';
+      : hasClassicScorpionTail
+        ? 'escorpiao'
+        : hasTail
+          ? backFam === 'hidra'
+            ? 'reptil'
+            : 'felina'
+          : 'nenhuma';
 
   return {
     bodyPlan,
@@ -517,6 +561,8 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     locomotionProfile,
     rangedLeft,
     rangedRight,
+    headWeaponKind,
+    backWeaponKind,
     hasDorsalCannon,
     hasAnyFirearm,
     meleeLeft,
@@ -699,12 +745,39 @@ function describeFire(ctx: RigContext): { label: string; shortLabel: string; des
   const hasBurst = ctx.rangedLeft === 'rajada' || ctx.rangedRight === 'rajada';
   const hasLaser = ctx.rangedLeft === 'optico' || ctx.rangedRight === 'optico';
   const hasMissile = ctx.rangedLeft === 'explosivo' || ctx.rangedRight === 'explosivo';
+  const hasCone = ctx.rangedLeft === 'cone' || ctx.rangedRight === 'cone';
+  const hasSupport =
+    ctx.rangedLeft === 'suporte' ||
+    ctx.rangedRight === 'suporte' ||
+    ctx.headWeaponKind === 'suporte' ||
+    ctx.backWeaponKind === 'suporte';
 
   if (ctx.hasDorsalCannon && ctx.rangedLeft === 'none' && ctx.rangedRight === 'none') {
+    if (ctx.headWeaponKind === 'suporte' || ctx.backWeaponKind === 'suporte') {
+      return {
+        label: 'Pulso de Suporte',
+        shortLabel: 'Suporte',
+        description: 'Emite campo regenerativo de partículas pelo módulo de suporte equipado',
+      };
+    }
     return {
-      label: 'Canhão Dorsal',
+      label: ctx.headWeaponKind && ctx.headWeaponKind !== 'none' ? 'Disparo de Cabeça/Dorso' : 'Canhão Dorsal',
       shortLabel: 'Canhão',
-      description: 'Patas firmadas no chão enquanto o canhão das costas dispara rajadas',
+      description: 'Patas firmadas no chão enquanto as armas da cabeça e das costas disparam',
+    };
+  }
+  if (hasCone) {
+    return {
+      label: 'Jato em Cone',
+      shortLabel: 'Cone',
+      description: 'Projeta leque contínuo de chamas/plasma em cone de alta dispersão',
+    };
+  }
+  if (hasSupport && !hasBaz && !hasCan && !hasBurst && !hasMissile && !hasLaser) {
+    return {
+      label: 'Pulso de Suporte',
+      shortLabel: 'Suporte',
+      description: 'Ativa onda restauradora e aura de partículas de suporte ao redor do chassi',
     };
   }
   if (hasBaz) {

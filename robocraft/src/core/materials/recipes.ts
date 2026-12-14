@@ -6,6 +6,7 @@
 import type { Finish } from '../../model/appearance.ts';
 import type { MaterialRegion } from '../../model/contract.ts';
 import type { PbrTexturePresetId } from '../../model/pbr-material.ts';
+import { samplePaintPattern, type PaintPattern } from './atlas.ts';
 import { fbm, gauss, hash2, smoothstep, valueNoise } from './noise.ts';
 
 /** Quantos metros do robô um ladrilho de textura cobre. */
@@ -504,8 +505,14 @@ export function bakeRegionMaps(
   size = MATERIAL_MAP_SIZE,
   preset: PbrTexturePresetId = 'padrao',
   weathering: PbrWeathering = ZERO_WEATHERING,
+  paintPattern: PaintPattern = 'solido',
+  accentHex?: string,
 ): MaterialMaps {
   const base = parseHex(hex);
+  const secondary: Rgb = accentHex
+    ? parseHex(accentHex)
+    : [base[0] * 0.42, base[1] * 0.44, base[2] * 0.48];
+  const usePattern = region === 'placa' && paintPattern !== 'solido';
   const count = size * size;
   const baseColor = new Uint8ClampedArray(count * 4);
   const normal = new Uint8ClampedArray(count * 4);
@@ -523,22 +530,23 @@ export function bakeRegionMaps(
     const v = (y + 0.5) / size;
     for (let x = 0; x < size; x += 1) {
       const u = (x + 0.5) / size;
+      const sampleBase: Rgb = usePattern ? samplePaintPattern(paintPattern, u, v, base, secondary, seed) : base;
       if (region === 'emissivo') {
         emitter(s, u, v, base);
       } else if (preset === 'fibra_carbono') {
-        carbonFiber(s, u, v, base, finish);
+        carbonFiber(s, u, v, sampleBase, finish);
       } else if (preset === 'aco_escovado') {
-        brushedMetal(s, u, v, base, finish, seed);
+        brushedMetal(s, u, v, sampleBase, finish, seed);
       } else if (preset === 'hex_tatico') {
-        hexTactical(s, u, v, base, finish, seed);
+        hexTactical(s, u, v, sampleBase, finish, seed);
       } else if (preset === 'metal_martelado') {
-        hammeredMetal(s, u, v, base, finish, seed);
+        hammeredMetal(s, u, v, sampleBase, finish, seed);
       } else if (preset === 'camuflagem') {
-        digitalCamo(s, u, v, base, finish, seed);
+        digitalCamo(s, u, v, sampleBase, finish, seed);
       } else if (preset === 'ceramica') {
-        smoothCeramic(s, u, v, base, finish, seed);
+        smoothCeramic(s, u, v, sampleBase, finish, seed);
       } else if (region === 'placa') {
-        paintedArmor(s, u, v, base, finish, seed);
+        paintedArmor(s, u, v, sampleBase, finish, seed);
       } else if (region === 'acento') {
         texturedPolymer(s, u, v, base, finish, seed);
       } else {

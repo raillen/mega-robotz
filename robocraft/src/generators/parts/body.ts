@@ -70,6 +70,9 @@ export function buildHead(sketch: PartSketch, options: BodyBuildOptions): void {
     return;
   }
   buildSkull(sketch, options, m, { cx: 0, scale: 1, eyeId: 'olho', napeId: 'nuca', outerSide: 0 });
+  if (options.model.categoria !== 'nenhuma') {
+    attachHeadWeapon(sketch, options, m);
+  }
 }
 
 function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTraits, spec: SkullSpec): void {
@@ -87,12 +90,16 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
   }
 
   // Cabeça esculpida estilo Medabots (orgânico-mecha com personalidade!):
-  // Contorno curvo em loft contínuo: queixo afilado expressivo -> bochechas esculpidas -> têmporas largas -> cúpula aerodinâmica recuada.
-  const skullW = Math.min(0.278 * scale, (m.esguio ? 0.232 : 0.264) * bulk * rng.nextRange(0.96, 1.04) * scale, twin ? 2 * (0.146 - Math.abs(cx)) : 1);
-  const skullD = (m.esguio ? 0.242 : 0.266) * (twin ? 0.85 : 1);
+  // Variação do formato de crânio por motivo: redondo (clássico), achatado (predador largo/baixo), alongado (alto/esguio).
+  const skullWMult = m.cranio === 'achatado' ? 1.07 : m.cranio === 'alongado' ? 0.92 : 1.0;
+  const skullDMult = m.cranio === 'achatado' ? 1.06 : m.cranio === 'alongado' ? 1.08 : 1.0;
+  const skullHMult = m.cranio === 'achatado' ? 0.89 : m.cranio === 'alongado' ? 1.09 : 1.0;
+  const skullW = Math.min(0.278 * scale, (m.esguio ? 0.232 : 0.264) * bulk * skullWMult * rng.nextRange(0.96, 1.04) * scale, twin ? 2 * (0.146 - Math.abs(cx)) : 1);
+  const skullD = Math.min(0.29, (m.esguio ? 0.242 : 0.266) * skullDMult * (twin ? 0.85 : 1));
   const skullBottom = 0.052;
-  const skullTop = twin ? 0.222 : m.esguio ? 0.264 : 0.262;
-  const domeBase = skullBottom + (skullTop - skullBottom) * 0.5;
+  const baseTop = twin ? 0.222 : m.esguio ? 0.264 : 0.262;
+  const skullTop = Math.min(0.288, skullBottom + (baseTop - skullBottom) * skullHMult);
+  const domeBase = skullBottom + (skullTop - skullBottom) * (m.cranio === 'achatado' ? 0.44 : 0.5);
   const hSpan = skullTop - skullBottom;
 
   if (sketch.lod < 2) {
@@ -182,9 +189,11 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
         segments: 8,
         exponent: 0.72,
       });
-      // Entrada de ar lateral recuada na bochecha do capacete
-      const ventX = Math.max(-0.148, Math.min(0.148, cxCheek + side * 0.008));
-      pushVentGrille(sketch, [ventX, cheekY + 0.002, 0.02], [0.012, 0.032, 0.04], 'x', 3);
+      // Entrada de ar lateral recuada na bochecha do capacete (omitida quando há casulos laterais de mísseis).
+      if (model.categoria !== 'explosivo') {
+        const ventX = Math.max(-0.148, Math.min(0.148, cxCheek + side * 0.008));
+        pushVentGrille(sketch, [ventX, cheekY + 0.002, 0.02], [0.012, 0.032, 0.04], 'x', 3);
+      }
     }
 
     // Aba de capacete (viseira frontal em V esculpido) projetando-se com atitude sobre o visor + crista central do capacete
@@ -238,7 +247,7 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
   buildMask(sketch, m, cx, skullW, skullBottom, visorY, faceAt);
   buildCrown(sketch, m, cx, skullW, skullD, skullTop, visorY, frontZ, scale, faceAt);
 
-  if (!twin && m.coroa !== 'chifres_curvos') {
+  if (!twin && m.coroa !== 'chifres_curvos' && model.categoria !== 'explosivo') {
     // Orelhas mecânicas em disco com aro duplo: assinatura dos capacetes Medabots.
     const earR = m.esguio ? 0.036 : 0.045;
     for (const side of [-1, 1]) {
@@ -741,6 +750,163 @@ function buildCrown(
       pushBeam(accent, p1, p2, [0.026, 0.04], [0.01, 0.022]);
       return;
     }
+    case 'barbatana': {
+      // Barbatana dorsal de tubarão varrida para trás, bem afundada no topo do crânio.
+      const base = root(0, -0.01);
+      const mid = at(0, top + 0.078, -0.058);
+      const tip = at(0, top + 0.142, -0.118);
+      pushBeam(accent, [base[0], base[1] - 0.004, base[2] + 0.04], mid, [0.026, 0.11], [0.016, 0.068]);
+      pushBeam(accent, mid, tip, [0.016, 0.068], [0.005, 0.016]);
+      if (sketch.lod === 0) {
+        pushBox(sketch.regions.junta, [cx, base[1] + 0.018, -0.01], [0.036, 0.022, 0.11]);
+      }
+      return;
+    }
+    case 'ferrao_coroa': {
+      // Coroa de escorpião: arco frontal blindado + duas antenas-pinças curvadas sobre o visor.
+      const base = root(0, 0.01);
+      pushFrustum(accent, { center: [cx, base[1] + 0.024, 0.01], length: 0.046, bottom: [skullW * 0.58, 0.072], top: [skullW * 0.34, 0.052] });
+      for (const side of [-1, 1]) {
+        const p0 = root(side * skullW * 0.24, 0.012);
+        const p1 = at(side * skullW * 0.44, top + 0.064, 0.058);
+        const p2 = at(side * skullW * 0.2, top + 0.12, 0.095);
+        pushBeam(accent, p0, p1, [0.024, 0.024], [0.018, 0.018]);
+        pushBeam(accent, p1, p2, [0.018, 0.018], [0.006, 0.008]);
+      }
+      return;
+    }
+    case 'olhos_aranha': {
+      // Conjunto aracnídeo com 4 sensores ópticos emissivos acima do visor + coroa segmentada.
+      const base = root(0, 0.02);
+      pushFrustum(sketch.regions.junta, { center: [cx, base[1] + 0.022, 0.02], length: 0.044, bottom: [skullW * 0.68, 0.088], top: [skullW * 0.52, 0.066] });
+      const offsets = [-0.055, -0.02, 0.02, 0.055];
+      for (const [idx, ox] of offsets.entries()) {
+        const ey = visorY + 0.058 + (idx === 1 || idx === 2 ? 0.016 : 0.002);
+        const ez = Math.min(0.188, faceAt(cx + ox, ey) + 0.012);
+        if (sketch.lod < 2) {
+          pushEllipsoid(sketch.regions.junta, { center: [cx + ox, ey, ez - 0.006], radii: [0.015, 0.015, 0.014] });
+          pushEllipsoid(sketch.regions.emissivo, { center: [cx + ox, ey, ez + 0.004], radii: [0.011, 0.011, 0.01] });
+        } else {
+          pushBox(sketch.regions.emissivo, [cx + ox, ey, ez - 0.002], [0.02, 0.02, 0.02]);
+        }
+      }
+      return;
+    }
+    case 'casco_elmo': {
+      // Elmo-fortaleza de tartaruga: placa hexagonal de blindagem no topo + duas antenas curtas de radar.
+      const domeY = topY(sketch, cx, -0.01, top, ['placa']) - 0.012;
+      pushCylinder(accent, { center: [cx, domeY + 0.024, -0.012], length: 0.048, radiusBottom: skullW * 0.44, radiusTop: skullW * 0.34, sides: 6 });
+      for (const side of [-1, 1]) {
+        const p0 = root(side * skullW * 0.28, -0.04);
+        pushBeam(sketch.regions.junta, p0, at(side * skullW * 0.34, top + 0.086, -0.06), [0.018, 0.018], [0.01, 0.01]);
+      }
+      return;
+    }
+    case 'chifres_dragao': {
+      // Grandes chifres dracônicos varridos para trás + crista serrilhada central.
+      const base = root(0, -0.01);
+      pushFrustum(accent, { center: [cx, base[1] + 0.03, -0.02], length: 0.058, bottom: [0.028, 0.12], top: [0.01, 0.072] });
+      for (const side of [-1, 1]) {
+        const p0 = root(side * skullW * 0.25, -0.008);
+        const p1 = at(side * (skullW * 0.46 + 0.02), top + 0.068, -0.065);
+        const p2 = at(side * (skullW * 0.48 + 0.028), top + 0.145, -0.148);
+        pushBeam(accent, p0, p1, [0.036, 0.036], [0.024, 0.024]);
+        pushBeam(accent, p1, p2, [0.024, 0.024], [0.005, 0.005]);
+      }
+      return;
+    }
+    case 'faixa_ninja': {
+      // Protetor frontal ninja com placa metálica + emblema central + duas pontas de faixa enraizadas no elmo.
+      const bandY = visorY + 0.034;
+      const bandZ = Math.min(0.194, faceAt(cx, bandY) + 0.01);
+      pushBox(accent, [cx, bandY, bandZ], [skullW * 0.86, 0.028, 0.022]);
+      pushBox(sketch.regions.junta, [cx, bandY, Math.min(0.204, bandZ + 0.01)], [skullW * 0.42, 0.02, 0.012]);
+      const backBase: Vec3 = [cx, bandY - 0.006, Math.max(-0.11, -skullD * 0.28)];
+      for (const side of [-1, 1]) {
+        pushBeam(accent, backBase, at(side * 0.078, bandY - 0.062, -0.168), [0.026, 0.018], [0.012, 0.008]);
+      }
+      return;
+    }
+  }
+}
+
+/** Armas montadas diretamente na cabeça (explosivo leve, óptico de testa ou suporte radar). */
+function attachHeadWeapon(sketch: PartSketch, options: BodyBuildOptions, m: MotifTraits): void {
+  const { model, rarity } = options;
+  const level = rarityLevel(rarity);
+  const top = Math.min(0.29, topY(sketch, 0, 0, 0.26, ['placa']));
+
+  if (model.categoria === 'explosivo') {
+    const tubes = Math.max(2, Math.min(6, model.municao || 4));
+    const perSide = Math.ceil(tubes / 2);
+    const podY = Math.min(0.28, top - 0.02);
+    const podZ = 0.008;
+    // Barra transversal única ligando os dois micro-casulos laterais ao elmo (zero flutuante, orçamento enxuto).
+    pushBox(sketch.regions.junta, [0, podY, podZ], [0.24, 0.044, 0.072]);
+    let idx = 0;
+    for (const side of [-1, 1]) {
+      const podX = side * 0.118;
+      pushBox(sketch.regions.placa, [podX, podY, podZ + 0.01], [0.062, 0.074, 0.098]);
+      for (let t = 0; t < perSide; t += 1) {
+        if (idx >= tubes) break;
+        idx += 1;
+        const ty = podY + (perSide === 1 ? 0 : (t - (perSide - 1) / 2) * 0.03);
+        pushCylinder(sketch.regions.acento, {
+          center: [podX, ty, podZ + 0.058],
+          length: 0.024,
+          radiusBottom: 0.011,
+          radiusTop: 0.011,
+          sides: 4,
+          axis: 'z',
+        });
+        addPoint(sketch, `tubo_missil_${idx}`, [podX, ty, podZ + 0.072], [0, 0, 1]);
+      }
+    }
+    return;
+  }
+
+  if (model.categoria === 'optico') {
+    const emitterY = Math.min(0.32, top + 0.022);
+    pushBox(sketch.regions.junta, [0, emitterY - 0.016, 0.03], [0.066, 0.052, 0.12]);
+    pushCylinder(sketch.regions.placa, {
+      center: [0, emitterY, 0.062],
+      length: 0.125,
+      radiusBottom: 0.028,
+      radiusTop: 0.032,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    pushCylinder(sketch.regions.acento, {
+      center: [0, emitterY, 0.12],
+      length: 0.024,
+      radiusBottom: 0.036,
+      radiusTop: 0.034,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    pushCylinder(sketch.regions.emissivo, {
+      center: [0, emitterY, 0.136],
+      length: 0.018,
+      radiusBottom: 0.022,
+      radiusTop: 0.024,
+      sides: sides(sketch, 8),
+      axis: 'z',
+    });
+    addPoint(sketch, 'emissor', [0, emitterY, 0.152], [0, 0, 1]);
+    return;
+  }
+
+  if (model.categoria === 'suporte') {
+    const dishY = Math.min(0.35, top + 0.062);
+    pushCylinder(sketch.regions.junta, { center: [0, top + 0.016, -0.02], length: 0.072, radiusBottom: 0.024, radiusTop: 0.018, sides: sides(sketch, 8) });
+    pushCylinder(sketch.regions.acento, { center: [0, dishY, -0.01], length: 0.024, radiusBottom: 0.054, radiusTop: 0.068, sides: sides(sketch, 12) });
+    pushCylinder(sketch.regions.emissivo, { center: [0, dishY + 0.022, -0.01], length: 0.024, radiusBottom: 0.014, radiusTop: 0.01, sides: sides(sketch, 8) });
+    if (level >= 1 || m.esguio) {
+      for (const side of [-1, 1]) {
+        pushBeam(sketch.regions.junta, [side * 0.024, dishY, -0.01], [side * 0.088, Math.min(0.425, dishY + 0.055), -0.02], [0.01, 0.01], [0.005, 0.005]);
+      }
+    }
+    addPoint(sketch, 'ferramenta', [0, dishY + 0.04, -0.01], [0, 1, 0]);
   }
 }
 
@@ -879,7 +1045,7 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     length: 0.024,
     radiusBottom: 0.058,
     radiusTop: 0.052,
-    sides: sides(sketch, 16),
+    sides: sides(sketch, 12),
     axis: 'z',
   });
   pushCylinder(sketch.regions.junta, {
@@ -887,7 +1053,7 @@ export function buildTorso(sketch: PartSketch, options: BodyBuildOptions): void 
     length: 0.012,
     radiusBottom: 0.036,
     radiusTop: 0.034,
-    sides: sides(sketch, 12),
+    sides: sides(sketch, 8),
     axis: 'z',
   });
   if (sketch.lod === 0) {
@@ -1371,12 +1537,220 @@ export function buildBackpack(sketch: PartSketch, options: BodyBuildOptions): vo
         pushEllipsoid(joint, { center: [side * Math.min(0.11, edge * 0.78), 0.096, -0.136], radii: [0.026, 0.026, 0.018] });
       }
       break;
+
+    case 'barbatana_dorsal': {
+      // Barbatana dorsal hidrodinâmica de tubarão + dois estabilizadores laterais (estritamente y <= 0.175).
+      pushBeam(accent, [0, 0.04, -0.11], [0, 0.145, -0.34], [0.034, 0.125], [0.012, 0.038]);
+      pushBeam(sketch.regions.placa, [0, -0.08, -0.11], [0, -0.02, -0.29], [0.038, 0.14], [0.014, 0.07]);
+      for (const side of [-1, 1]) {
+        pushBeam(accent, [side * edge * 0.72, -0.02, -0.1], [side * 0.245, -0.12, -0.25], [0.032, 0.082], [0.012, 0.032]);
+      }
+      break;
+    }
+
+    case 'cauda_escorpiao': {
+      // Cauda segmentada de escorpião arqueando para trás e para cima (y <= 0.172, z >= -0.468) com bulbo e ferrão.
+      const pts: Vec3[] = [
+        [0, -0.11, -0.11],
+        [0, -0.26, -0.25],
+        [0, -0.14, -0.41],
+        [0, 0.07, -0.43],
+        [0, 0.138, -0.27],
+      ];
+      const widths = [0.074, 0.064, 0.056, 0.048, 0.036];
+      for (let i = 0; i + 1 < pts.length; i += 1) {
+        const a = pts[i]!;
+        const b = pts[i + 1]!;
+        const wa = widths[i]!;
+        const wb = widths[i + 1]!;
+        pushBeam(i % 2 === 0 ? sketch.regions.placa : accent, a, b, [wa, wa * 0.88], [wb, wb * 0.88]);
+        pushEllipsoid(joint, { center: a, radii: [wa * 0.56, wa * 0.52, wa * 0.56] });
+      }
+      // Bulbo de veneno + ferrão pontiagudo apontado para frente (+Z, sempre z <= -0.12).
+      const bulb = pts[pts.length - 1]!;
+      pushEllipsoid(accent, { center: bulb, radii: [0.038, 0.032, 0.046] });
+      pushBeam(sketch.regions.emissivo, [0, bulb[1], bulb[2] + 0.02], [0, bulb[1] - 0.028, bulb[2] + 0.125], [0.02, 0.02], [0.004, 0.004]);
+      addPoint(sketch, 'cauda', bulb, [0, 0, 1], true);
+      break;
+    }
+
+    case 'teia_patas': {
+      // 4 patas aracnídeas dorsais dobradas em garra (2 superiores + 2 inferiores) saindo da mochila (y <= 0.172).
+      for (const side of [-1, 1]) {
+        for (const [idx, y0] of [0.055, -0.06].entries()) {
+          const r0: Vec3 = [side * (edge * 0.72), y0, -0.095];
+          const elbow: Vec3 = [side * (0.215 + idx * 0.018), y0 + (idx === 0 ? 0.085 : -0.08), -0.24];
+          const tip: Vec3 = [side * 0.27, y0 + (idx === 0 ? -0.04 : -0.28), -0.34];
+          if (hi) pushEllipsoid(joint, { center: r0, radii: [0.024, 0.024, 0.024] });
+          pushBeam(joint, r0, elbow, [0.028, 0.028], [0.02, 0.02]);
+          if (hi) pushEllipsoid(accent, { center: elbow, radii: [0.022, 0.022, 0.022] });
+          pushBeam(accent, elbow, tip, [0.02, 0.02], [0.005, 0.005]);
+        }
+      }
+      break;
+    }
+
+    case 'casco_tartaruga': {
+      // Grande carapaça hexagonal blindada nas costas com placas em relevo.
+      pushEllipsoid(accent, { center: [0, -0.04, -0.175], radii: [0.225, 0.215, 0.115], exponent: 0.65 });
+      pushCylinder(sketch.regions.placa, { center: [0, -0.04, -0.245], length: 0.05, radiusBottom: 0.145, radiusTop: 0.105, sides: 6, axis: 'z' });
+      if (hi) {
+        for (const dy of [-0.11, 0.05]) {
+          pushBox(joint, [0, dy, -0.235], [0.22, 0.024, 0.036]);
+        }
+      }
+      break;
+    }
+
+    case 'asas_dragao': {
+      // Asas dracônicas angulares dentro de |x| <= 0.288 + cauda blindada curta na base.
+      for (const side of [-1, 1]) {
+        const r0: Vec3 = [side * (edge * 0.54), 0.052, -0.09];
+        const crest: Vec3 = [side * 0.172, 0.155, -0.17];
+        const tip: Vec3 = [side * 0.252, 0.072, -0.25];
+        const low: Vec3 = [side * 0.205, -0.23, -0.22];
+        pushBeam(joint, r0, crest, [0.032, 0.024], [0.022, 0.018]);
+        pushBeam(joint, crest, tip, [0.022, 0.018], [0.01, 0.01]);
+        pushBeam(accent, r0, low, [0.082, 0.018], [0.042, 0.014]);
+        pushBeam(accent, crest, low, [0.084, 0.018], [0.044, 0.014]);
+        pushBeam(accent, tip, [side * 0.23, -0.14, -0.245], [0.046, 0.016], [0.022, 0.012]);
+      }
+      pushBeam(sketch.regions.placa, [0, -0.12, -0.11], [0, -0.34, -0.44], [0.072, 0.062], [0.024, 0.022]);
+      pushBeam(accent, [0, -0.34, -0.42], [0, -0.31, -0.472], [0.034, 0.028], [0.006, 0.006]);
+      addPoint(sketch, 'cauda', [0, -0.34, -0.44], [0, 0, -1], true);
+      break;
+    }
+
+    case 'cachecol_ninja': {
+      // Duas bainhas cruzadas nas costas + cachecol aerodinâmico flutuando atrás.
+      for (const side of [-1, 1]) {
+        pushBeam(joint, [side * 0.13, 0.155, -0.13], [-side * 0.12, -0.24, -0.14], [0.026, 0.022], [0.02, 0.018]);
+        pushBeam(accent, [side * 0.045, 0.085, -0.13], [side * 0.145, -0.44, -0.36], [0.072, 0.016], [0.042, 0.012]);
+      }
+      break;
+    }
+  }
+
+  if (model.categoria !== 'nenhuma') {
+    attachBackpackWeapon(sketch, options, packW);
   }
 
   if (level >= 2) {
-    const backHit = probeSurface(sketch, [0, 0.06, -0.5], [0, 0, 1], ['placa', 'acento', 'junta']);
-    const bz = backHit ? Math.max(-0.145, backHit[2] - 0.002) : -0.132;
-    pushBox(sketch.regions.emissivo, [0, 0.06, bz], [packW * 0.4, 0.016, 0.012]);
+    // Cravada diretamente na face traseira do casco principal da mochila (z = -0.135..-0.01) para nunca flutuar em caudas/asas.
+    pushBox(sketch.regions.emissivo, [0, 0.06, -0.134], [packW * 0.4, 0.016, 0.014]);
   }
   addPoint(sketch, 'mochila', [0, 0, -0.14], [0, 0, -1], true);
+}
+
+/** Armas montadas na mochila/ombro (canhão, casulo de mísseis, óptico, escudo dorsal ou drone suporte), sempre dentro de z <= 0. */
+function attachBackpackWeapon(sketch: PartSketch, options: BodyBuildOptions, packW: number): void {
+  const { model } = options;
+  const sideXPos = Math.min(0.21, packW * 0.5 + 0.065);
+
+  if (model.categoria === 'canhao') {
+    // Canhão pesado de ombro montado no topo direito da mochila (z = -0.36..-0.01, y = 0.08..0.175).
+    pushBox(sketch.regions.junta, [sideXPos * 0.58, 0.085, -0.12], [sideXPos * 0.85, 0.065, 0.095]);
+    pushBox(sketch.regions.placa, [sideXPos, 0.115, -0.22], [0.088, 0.088, 0.22]);
+    pushCylinder(sketch.regions.junta, {
+      center: [sideXPos, 0.12, -0.14],
+      length: 0.25,
+      radiusBottom: 0.032,
+      radiusTop: 0.036,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    pushCylinder(sketch.regions.acento, {
+      center: [sideXPos, 0.12, -0.025],
+      length: 0.036,
+      radiusBottom: 0.042,
+      radiusTop: 0.038,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    addPoint(sketch, 'saida_disparo', [sideXPos, 0.12, -0.006], [0, 0, 1]);
+    return;
+  }
+
+  if (model.categoria === 'explosivo') {
+    const tubes = Math.max(2, Math.min(8, model.municao || 6));
+    const perSide = Math.ceil(tubes / 2);
+    let idx = 0;
+    for (const side of [-1, 1]) {
+      const px = side * sideXPos;
+      pushBox(sketch.regions.junta, [side * (sideXPos * 0.56), 0.075, -0.11], [sideXPos * 0.82, 0.06, 0.085]);
+      pushBox(sketch.regions.placa, [px, 0.105, -0.135], [0.11, 0.118, 0.16]);
+      for (let t = 0; t < perSide; t += 1) {
+        if (idx >= tubes) break;
+        idx += 1;
+        const row = Math.floor(t / 2);
+        const col = t % 2;
+        const tx = px + (perSide === 1 ? 0 : (col - 0.5) * 0.042);
+        const ty = 0.085 + row * 0.042;
+        pushCylinder(sketch.regions.acento, {
+          center: [tx, ty, -0.042],
+          length: 0.044,
+          radiusBottom: 0.015,
+          radiusTop: 0.015,
+          sides: sides(sketch, 8),
+          axis: 'z',
+        });
+        addPoint(sketch, `tubo_missil_${idx}`, [tx, ty, -0.015], [0, 0, 1]);
+      }
+    }
+    return;
+  }
+
+  if (model.categoria === 'optico') {
+    pushBox(sketch.regions.junta, [sideXPos * 0.56, 0.08, -0.11], [sideXPos * 0.8, 0.056, 0.085]);
+    pushCylinder(sketch.regions.placa, {
+      center: [sideXPos, 0.118, -0.15],
+      length: 0.24,
+      radiusBottom: 0.032,
+      radiusTop: 0.036,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    pushCylinder(sketch.regions.acento, {
+      center: [sideXPos, 0.118, -0.04],
+      length: 0.032,
+      radiusBottom: 0.042,
+      radiusTop: 0.04,
+      sides: sides(sketch, 10),
+      axis: 'z',
+    });
+    pushCylinder(sketch.regions.emissivo, {
+      center: [sideXPos, 0.118, -0.02],
+      length: 0.024,
+      radiusBottom: 0.024,
+      radiusTop: 0.026,
+      sides: sides(sketch, 8),
+      axis: 'z',
+    });
+    addPoint(sketch, 'emissor', [sideXPos, 0.118, -0.008], [0, 0, 1]);
+    return;
+  }
+
+  if (model.categoria === 'defesa') {
+    for (const side of [-1, 1]) {
+      const sx = side * Math.min(0.245, packW * 0.5 + 0.095);
+      pushBox(sketch.regions.junta, [side * (packW * 0.5 + 0.02), 0.02, -0.1], [0.09, 0.075, 0.06]);
+      pushFrustum(sketch.regions.placa, {
+        center: [sx, 0.0, -0.11],
+        length: 0.29,
+        bottom: [0.048, 0.14],
+        top: [0.056, 0.165],
+      });
+      pushBox(sketch.regions.acento, [sx, 0.0, -0.18], [0.036, 0.16, 0.028]);
+    }
+    addPoint(sketch, 'centro_escudo', [0, 0.0, -0.22], [0, 0, -1]);
+    return;
+  }
+
+  if (model.categoria === 'suporte') {
+    pushBox(sketch.regions.junta, [sideXPos * 0.54, 0.08, -0.11], [sideXPos * 0.78, 0.055, 0.08]);
+    pushCylinder(sketch.regions.placa, { center: [sideXPos, 0.09, -0.14], length: 0.14, radiusBottom: 0.042, radiusTop: 0.046, sides: sides(sketch, 10) });
+    pushCylinder(sketch.regions.acento, { center: [sideXPos, 0.152, -0.14], length: 0.026, radiusBottom: 0.068, radiusTop: 0.052, sides: sides(sketch, 12) });
+    pushEllipsoid(sketch.regions.emissivo, { center: [sideXPos, 0.165, -0.14], radii: [0.024, 0.012, 0.024] });
+    addPoint(sketch, 'ferramenta', [sideXPos, 0.175, -0.14], [0, 1, 0]);
+  }
 }

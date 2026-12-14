@@ -165,6 +165,28 @@ export interface BurstOptions {
   readonly upwardBias?: number;
 }
 
+export interface ConeBurstOptions {
+  readonly origin: Vec3;
+  readonly direction: Vec3;
+  readonly count: number;
+  readonly halfAngleRad: number;
+  readonly speedMin: number;
+  readonly speedMax: number;
+  readonly primaryRgb: readonly [number, number, number];
+  readonly secondaryRgb: readonly [number, number, number];
+  readonly sizeScale?: number;
+}
+
+export interface AuraBurstOptions {
+  readonly origin: Vec3;
+  readonly radius: number;
+  readonly count: number;
+  readonly riseSpeed: number;
+  readonly expandSpeed: number;
+  readonly primaryRgb: readonly [number, number, number];
+  readonly secondaryRgb: readonly [number, number, number];
+}
+
 export class ParticlePool {
   readonly capacity: number;
   readonly positions: Float32Array;
@@ -250,6 +272,110 @@ export class ParticlePool {
       this.ages[idx] = 0;
       this.lifetimes[idx] = 0.45 + this.next() * 0.52;
       const sz = 0.65 + this.next() * 0.85;
+      this.baseSizes[idx] = sz;
+      this.sizes[idx] = sz;
+      this.alphas[idx] = 1;
+    }
+    this.activeCount = Math.min(this.capacity, this.activeCount + opts.count);
+  }
+
+  /** Emissão direcional em cone (armas de chama/plasma em cone e jatos direcionados). */
+  burstCone(opts: ConeBurstOptions): void {
+    const dLen = Math.hypot(opts.direction[0], opts.direction[1], opts.direction[2]) || 1;
+    const fx = opts.direction[0] / dLen;
+    const fy = opts.direction[1] / dLen;
+    const fz = opts.direction[2] / dLen;
+
+    // Base ortonormal (right, up) perpendicular a direction
+    const refX = Math.abs(fy) < 0.9 ? 0 : 1;
+    const refY = Math.abs(fy) < 0.9 ? 1 : 0;
+    const refZ = 0;
+    let rx = fy * refZ - fz * refY;
+    let ry = fz * refX - fx * refZ;
+    let rz = fx * refY - fy * refX;
+    const rLen = Math.hypot(rx, ry, rz) || 1;
+    rx /= rLen;
+    ry /= rLen;
+    rz /= rLen;
+    const ux = ry * fz - rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy - ry * fx;
+
+    const sizeMult = opts.sizeScale ?? 1.15;
+    for (let i = 0; i < opts.count; i += 1) {
+      const idx = this.cursor;
+      this.cursor = (this.cursor + 1) % this.capacity;
+
+      const phi = this.next() * Math.PI * 2;
+      const angle = Math.sqrt(this.next()) * opts.halfAngleRad;
+      const sinA = Math.sin(angle);
+      const cosA = Math.cos(angle);
+      const vxDir = fx * cosA + (rx * Math.cos(phi) + ux * Math.sin(phi)) * sinA;
+      const vyDir = fy * cosA + (ry * Math.cos(phi) + uy * Math.sin(phi)) * sinA;
+      const vzDir = fz * cosA + (rz * Math.cos(phi) + uz * Math.sin(phi)) * sinA;
+      const speed = opts.speedMin + this.next() * (opts.speedMax - opts.speedMin);
+
+      const i3 = idx * 3;
+      const jitter = this.next() * 0.04;
+      this.positions[i3] = opts.origin[0] + vxDir * jitter;
+      this.positions[i3 + 1] = Math.max(0.02, opts.origin[1] + vyDir * jitter);
+      this.positions[i3 + 2] = opts.origin[2] + vzDir * jitter;
+
+      this.velocities[i3] = vxDir * speed;
+      this.velocities[i3 + 1] = vyDir * speed;
+      this.velocities[i3 + 2] = vzDir * speed;
+
+      const pick = this.next();
+      const rgb = pick > 0.78 ? ([1, 0.98, 0.9] as const) : pick > 0.34 ? opts.primaryRgb : opts.secondaryRgb;
+      this.baseColors[i3] = rgb[0];
+      this.baseColors[i3 + 1] = rgb[1];
+      this.baseColors[i3 + 2] = rgb[2];
+      this.colors[i3] = rgb[0];
+      this.colors[i3 + 1] = rgb[1];
+      this.colors[i3 + 2] = rgb[2];
+
+      this.ages[idx] = 0;
+      this.lifetimes[idx] = 0.34 + this.next() * 0.38;
+      const sz = (0.75 + this.next() * 0.95) * sizeMult;
+      this.baseSizes[idx] = sz;
+      this.sizes[idx] = sz;
+      this.alphas[idx] = 1;
+    }
+    this.activeCount = Math.min(this.capacity, this.activeCount + opts.count);
+  }
+
+  /** Emissão em anel ascendente (armas de suporte/cura e ondas de impacto de passos). */
+  burstAura(opts: AuraBurstOptions): void {
+    for (let i = 0; i < opts.count; i += 1) {
+      const idx = this.cursor;
+      this.cursor = (this.cursor + 1) % this.capacity;
+
+      const theta = (i / Math.max(1, opts.count)) * Math.PI * 2 + this.next() * 0.25;
+      const rad = opts.radius * (0.75 + this.next() * 0.45);
+      const cx = Math.cos(theta);
+      const cz = Math.sin(theta);
+
+      const i3 = idx * 3;
+      this.positions[i3] = opts.origin[0] + cx * rad;
+      this.positions[i3 + 1] = Math.max(0.02, opts.origin[1] + this.next() * 0.08);
+      this.positions[i3 + 2] = opts.origin[2] + cz * rad;
+
+      this.velocities[i3] = cx * opts.expandSpeed * (0.75 + this.next() * 0.5);
+      this.velocities[i3 + 1] = opts.riseSpeed * (0.7 + this.next() * 0.6);
+      this.velocities[i3 + 2] = cz * opts.expandSpeed * (0.75 + this.next() * 0.5);
+
+      const pick = this.next();
+      const rgb = pick > 0.72 ? ([0.95, 1, 0.98] as const) : pick > 0.3 ? opts.primaryRgb : opts.secondaryRgb;
+      this.baseColors[i3] = rgb[0];
+      this.baseColors[i3 + 1] = rgb[1];
+      this.baseColors[i3 + 2] = rgb[2];
+      this.colors[i3] = rgb[0];
+      this.colors[i3 + 1] = rgb[1];
+      this.colors[i3 + 2] = rgb[2];
+
+      this.ages[idx] = 0;
+      this.lifetimes[idx] = 0.52 + this.next() * 0.48;
+      const sz = 0.7 + this.next() * 0.75;
       this.baseSizes[idx] = sz;
       this.sizes[idx] = sz;
       this.alphas[idx] = 1;

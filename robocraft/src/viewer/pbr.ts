@@ -11,13 +11,14 @@
 
 import * as THREE from 'three';
 
+import type { PaintPattern } from '../core/materials/atlas.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS, ZERO_WEATHERING, type MaterialMaps, type PbrWeathering } from '../core/materials/recipes.ts';
 import { fbm } from '../core/materials/noise.ts';
 import type { Finish } from '../model/appearance.ts';
 import type { MaterialRegion } from '../model/contract.ts';
 import type { EffectivePbr, PbrMapChannel, PbrTexturePresetId } from '../model/pbr-material.ts';
 
-export type RenderStyle = 'pbr' | 'estilizado' | 'desenho' | 'ps1' | 'holograma';
+export type RenderStyle = 'pbr' | 'estilizado' | 'mecha90' | 'desenho' | 'ps1' | 'dreamcast' | 'holograma' | 'raiox';
 
 export interface RenderStyleMeta {
   readonly id: RenderStyle;
@@ -30,9 +31,18 @@ export interface RenderStyleMeta {
 export const RENDER_STYLES: readonly RenderStyleMeta[] = [
   { id: 'pbr', label: 'PBR Estúdio', shortLabel: 'PBR', description: 'Verniz automotivo, panel lining e metal anisotrópico', defaultOutline: false },
   { id: 'estilizado', label: 'Estilizado HQ', shortLabel: 'HQ', description: 'Acabamento de figure colecionável com luz de borda', defaultOutline: false },
+  { id: 'mecha90', label: 'Mecha 90s', shortLabel: '90s', description: 'Estética OVA / model kit anos 90 com brilho metálico duro', defaultOutline: true },
   { id: 'desenho', label: 'Anime / Cel', shortLabel: 'Cel', description: 'Sombreamento em faixas de anime com contorno de tinta', defaultOutline: true },
-  { id: 'ps1', label: 'Retrô PS1', shortLabel: 'PS1', description: 'Vertex snapping, dithering Bayer 4×4 e 15-bit RGB555', defaultOutline: false },
+  { id: 'ps1', label: 'Retrô PS1', shortLabel: 'PS1', description: 'Vertex snapping, distorção afim de UV, Bayer 4×4 e 15-bit RGB555', defaultOutline: false },
+  { id: 'dreamcast', label: 'Dreamcast', shortLabel: 'DC', description: 'Visual arcade 128-bit vibrante com especular nítido e Gouraud limpo', defaultOutline: false },
   { id: 'holograma', label: 'Holograma', shortLabel: 'Holo', description: 'Projeção holográfica GLSL com scanlines e borda Fresnel', defaultOutline: false },
+  {
+    id: 'raiox',
+    label: 'Raio-X / Wireframe',
+    shortLabel: 'X-Ray',
+    description: 'Modo X-Ray transparente com wireframe para inspecionar componentes internos',
+    defaultOutline: false,
+  },
 ];
 
 export function renderStyleMeta(style: RenderStyle): RenderStyleMeta {
@@ -339,39 +349,66 @@ function injectRimShader(material: THREE.Material, key: string, rimStrength: num
   };
 }
 
-/** Injeta o shader autêntico de PlayStation 1 (RetroCraft): vertex snapping em clip-space + Bayer 4x4 + 15-bit RGB555. */
+/** Injeta o shader autêntico de PlayStation 1 (RetroCraft Fase 2): vertex snapping + distorção afim de UV + Bayer 4x4 + 15-bit RGB555. */
 function injectPs1Shader(material: THREE.Material, snapGrid = 148.0): void {
-  material.customProgramCacheKey = () => `robocraft-ps1-${snapGrid}`;
+  material.customProgramCacheKey = () => `robocraft-ps1-affine-${snapGrid}`;
   material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <project_vertex>',
-      `
-      #include <project_vertex>
-      if (gl_Position.w != 0.0) {
-        vec2 ps1Snap = vec2(${snapGrid.toFixed(1)}, ${(snapGrid * 0.75).toFixed(1)});
-        vec2 ndc = gl_Position.xy / gl_Position.w;
-        ndc = floor(ndc * ps1Snap + 0.5) / ps1Snap;
-        gl_Position.xy = ndc * gl_Position.w;
-      }
-      `,
-    );
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <dithering_fragment>',
-      `
-      #include <dithering_fragment>
-      {
-        ivec2 px = ivec2(mod(floor(gl_FragCoord.xy), 4.0));
-        int idx = px.y * 4 + px.x;
-        float bayer = 0.0;
-        if (idx == 0) bayer = 0.0; else if (idx == 1) bayer = 8.0; else if (idx == 2) bayer = 2.0; else if (idx == 3) bayer = 10.0;
-        else if (idx == 4) bayer = 12.0; else if (idx == 5) bayer = 4.0; else if (idx == 6) bayer = 14.0; else if (idx == 7) bayer = 6.0;
-        else if (idx == 8) bayer = 3.0; else if (idx == 9) bayer = 11.0; else if (idx == 10) bayer = 1.0; else if (idx == 11) bayer = 9.0;
-        else if (idx == 12) bayer = 15.0; else if (idx == 13) bayer = 7.0; else if (idx == 14) bayer = 13.0; else bayer = 5.0;
-        float dither = (bayer / 16.0 - 0.5) / 31.0;
-        gl_FragColor.rgb = floor(clamp(gl_FragColor.rgb + dither, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
-      }
-      `,
-    );
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `
+        #include <common>
+        varying float vPs1Depth;
+        `,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `
+        #include <project_vertex>
+        vPs1Depth = max(0.25, abs(mvPosition.z));
+        if (gl_Position.w != 0.0) {
+          vec2 ps1Snap = vec2(${snapGrid.toFixed(1)}, ${(snapGrid * 0.75).toFixed(1)});
+          vec2 ndc = gl_Position.xy / gl_Position.w;
+          ndc = floor(ndc * ps1Snap + 0.5) / ps1Snap;
+          gl_Position.xy = ndc * gl_Position.w;
+        }
+        `,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `
+        #include <common>
+        varying float vPs1Depth;
+        `,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `
+        #ifdef USE_MAP
+          vec2 ps1AffineUv = vMapUv + vec2(sin(vPs1Depth * 3.2), cos(vPs1Depth * 2.7)) * 0.0045;
+          vec4 sampledDiffuseColor = texture2D( map, ps1AffineUv );
+          diffuseColor *= sampledDiffuseColor;
+        #endif
+        `,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `
+        #include <dithering_fragment>
+        {
+          ivec2 px = ivec2(mod(floor(gl_FragCoord.xy), 4.0));
+          int idx = px.y * 4 + px.x;
+          float bayer = 0.0;
+          if (idx == 0) bayer = 0.0; else if (idx == 1) bayer = 8.0; else if (idx == 2) bayer = 2.0; else if (idx == 3) bayer = 10.0;
+          else if (idx == 4) bayer = 12.0; else if (idx == 5) bayer = 4.0; else if (idx == 6) bayer = 14.0; else if (idx == 7) bayer = 6.0;
+          else if (idx == 8) bayer = 3.0; else if (idx == 9) bayer = 11.0; else if (idx == 10) bayer = 1.0; else if (idx == 11) bayer = 9.0;
+          else if (idx == 12) bayer = 15.0; else if (idx == 13) bayer = 7.0; else if (idx == 14) bayer = 13.0; else bayer = 5.0;
+          float dither = (bayer / 16.0 - 0.5) / 31.0;
+          gl_FragColor.rgb = floor(clamp(gl_FragColor.rgb + dither, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
+        }
+        `,
+      );
   };
 }
 
@@ -430,6 +467,126 @@ function createHologramMaterial(hex: string, region: MaterialRegion, timeUniform
     `,
     transparent: true,
     depthWrite: true,
+    side: THREE.FrontSide,
+  });
+}
+
+/**
+ * Shader GLSL de inspeção Raio-X (X-Ray) com suporte total a SkinnedMesh:
+ * - Blindagem externa (placa/acento): casco Fresnel translúcido sem escrita no depth-buffer para revelar o interior.
+ * - Componentes internos (junta, emissivo e armação Tinpet): contraste diagnóstico âmbar/ciano nítido através do casco.
+ */
+export function createXrayMaterial(
+  hex: string,
+  region: MaterialRegion,
+  timeUniform: { value: number },
+  internalFrame = false,
+): THREE.ShaderMaterial {
+  const base = new THREE.Color(hex);
+  const isOuterShell = !internalFrame && (region === 'placa' || region === 'acento');
+
+  let coreColor: THREE.Color;
+  let rimColor: THREE.Color;
+  let baseAlpha: number;
+  let rimAlpha: number;
+  let fresnelPower: number;
+  let scanStrength: number;
+
+  if (internalFrame) {
+    // Endoesqueleto Tinpet interno em âmbar diagnóstico de alta legibilidade
+    coreColor = new THREE.Color('#d97706');
+    rimColor = new THREE.Color('#fef08a');
+    baseAlpha = 0.78;
+    rimAlpha = 0.22;
+    fresnelPower = 1.65;
+    scanStrength = 0.08;
+  } else if (region === 'emissivo') {
+    // Núcleos de energia, sensores ópticos e bocais internos
+    coreColor = base.clone().lerp(new THREE.Color('#22d3ee'), 0.45);
+    rimColor = new THREE.Color('#e0f2fe');
+    baseAlpha = 0.88;
+    rimAlpha = 0.12;
+    fresnelPower = 1.4;
+    scanStrength = 0.06;
+  } else if (region === 'junta') {
+    // Juntas mecânicas, pistões hidráulicos e atuadores internos
+    coreColor = new THREE.Color('#0284c7').lerp(new THREE.Color('#38bdf8'), 0.35);
+    rimColor = new THREE.Color('#bae6fd');
+    baseAlpha = 0.56;
+    rimAlpha = 0.32;
+    fresnelPower = 1.8;
+    scanStrength = 0.1;
+  } else if (region === 'acento') {
+    // Placas secundárias de blindagem: quase totalmente transparentes no centro, borda azul-ciano nítida
+    coreColor = new THREE.Color('#0369a1').lerp(base, 0.18);
+    rimColor = new THREE.Color('#38bdf8');
+    baseAlpha = 0.12;
+    rimAlpha = 0.44;
+    fresnelPower = 2.15;
+    scanStrength = 0.14;
+  } else {
+    // Casco principal (placa): vidro radiográfico ultra-transparente revelando o chassi e juntas internas
+    coreColor = new THREE.Color('#0284c7').lerp(base, 0.12);
+    rimColor = new THREE.Color('#38bdf8');
+    baseAlpha = 0.075;
+    rimAlpha = 0.38;
+    fresnelPower = 2.25;
+    scanStrength = 0.16;
+  }
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform,
+      uCoreColor: { value: coreColor },
+      uRimColor: { value: rimColor },
+      uBaseAlpha: { value: baseAlpha },
+      uRimAlpha: { value: rimAlpha },
+      uFresnelPower: { value: fresnelPower },
+      uScanStrength: { value: scanStrength },
+    },
+    vertexShader: `
+      #include <common>
+      #include <skinning_pars_vertex>
+      varying vec3 vWorldPos;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        #include <beginnormal_vertex>
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
+        vWorldPos = worldPos.xyz;
+        vec4 mvPos = viewMatrix * worldPos;
+        vViewNormal = normalize(normalMatrix * objectNormal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uCoreColor;
+      uniform vec3 uRimColor;
+      uniform float uBaseAlpha;
+      uniform float uRimAlpha;
+      uniform float uFresnelPower;
+      uniform float uScanStrength;
+      varying vec3 vWorldPos;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        float ndv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), uFresnelPower);
+        float sweep = smoothstep(0.86, 1.0, 0.5 + 0.5 * sin(vWorldPos.y * 10.5 - uTime * 2.2));
+        float fineLines = 0.92 + 0.08 * sin(vWorldPos.y * 85.0);
+        vec3 col = mix(uCoreColor, uRimColor, clamp(fresnel * 1.15 + sweep * uScanStrength, 0.0, 1.0)) * fineLines;
+        float alpha = clamp(uBaseAlpha + fresnel * uRimAlpha + sweep * uScanStrength * 0.45, 0.04, 0.96);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: !isOuterShell,
     side: THREE.FrontSide,
   });
 }
@@ -497,13 +654,16 @@ export class PbrMaterials {
     finish: Finish,
     preset: PbrTexturePresetId = 'padrao',
     weathering: PbrWeathering = ZERO_WEATHERING,
+    paintPattern: PaintPattern = 'solido',
+    accentHex?: string,
   ): MaterialMaps {
     const wKey = `${Math.round(weathering.desgaste * 100)}-${Math.round(weathering.ferrugem * 100)}-${Math.round(weathering.amassado * 100)}`;
-    const key = `${region}|${hex}|${finish}|${preset}|${wKey}`;
+    const patKey = region === 'placa' && paintPattern !== 'solido' ? `${paintPattern}:${accentHex ?? ''}` : 'solido';
+    const key = `${region}|${hex}|${finish}|${preset}|${wKey}|${patKey}`;
     let maps = this.mapsCache.get(key);
     if (!maps) {
       if (this.mapsCache.size > 96) this.mapsCache.clear();
-      maps = bakeRegionMaps(region, finish, hex, 1, 256, preset, weathering);
+      maps = bakeRegionMaps(region, finish, hex, 1, 256, preset, weathering, paintPattern, accentHex);
       this.mapsCache.set(key, maps);
     }
     return maps;
@@ -563,9 +723,12 @@ export class PbrMaterials {
     finish: Finish,
     style: RenderStyle = 'pbr',
     effective?: EffectivePbr,
+    paintPattern: PaintPattern = 'solido',
+    accentHex?: string,
   ): THREE.Material {
     const pbrKey = effective?.cacheKey ?? 'default';
-    const key = `${style}|${region}|${hex}|${finish}|${pbrKey}`;
+    const patKey = region === 'placa' && paintPattern !== 'solido' ? `${paintPattern}:${accentHex ?? ''}` : 'solido';
+    const key = `${style}|${region}|${hex}|${finish}|${pbrKey}|${patKey}`;
     this.usedKeys.add(key);
     const hit = this.matCache.get(key);
     if (hit) return hit;
@@ -584,8 +747,10 @@ export class PbrMaterials {
 
     if (style === 'holograma') {
       material = createHologramMaterial(hex, region, this.timeUniform);
+    } else if (style === 'raiox') {
+      material = createXrayMaterial(hex, region, this.timeUniform, false);
     } else if (style === 'ps1') {
-      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
       const map = customAlbedo
         ? this.customImageTexture(customAlbedo, true, scale, true)
         : dataTexture(maps.baseColor, maps.size, true, 1, true, scale);
@@ -595,11 +760,46 @@ export class PbrMaterials {
         material = new THREE.MeshLambertMaterial({ map });
       }
       injectPs1Shader(material, 148.0);
+    } else if (style === 'mecha90') {
+      const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
+      const map = customAlbedo
+        ? this.customImageTexture(customAlbedo, true, scale)
+        : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
+      if (region === 'emissivo') {
+        material = new THREE.MeshBasicMaterial({ color: boostSaturation(hex, 0.22, 0.08) });
+      } else {
+        const phong = new THREE.MeshPhongMaterial({
+          color: boostSaturation('#ffffff', 0, 0.02),
+          map,
+          specular: new THREE.Color(region === 'junta' ? '#c8d7ea' : '#f1f5f9'),
+          shininess: region === 'junta' ? 92 : finish === 'metalico' ? 78 : 42,
+          flatShading: false,
+        });
+        injectRimShader(phong, `robocraft-mecha90-${region}`, region === 'junta' ? 0.42 : 0.36, 2.2, true);
+        material = phong;
+      }
+    } else if (style === 'dreamcast') {
+      const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
+      const map = customAlbedo
+        ? this.customImageTexture(customAlbedo, true, scale)
+        : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
+      if (region === 'emissivo') {
+        material = new THREE.MeshBasicMaterial({ color: boostSaturation(hex, 0.24, 0.1) });
+      } else {
+        const dc = new THREE.MeshPhongMaterial({
+          color: boostSaturation('#ffffff', 0.06, 0.04),
+          map,
+          specular: new THREE.Color(region === 'junta' ? '#dbeafe' : '#fff7ed'),
+          shininess: region === 'junta' ? 74 : 52,
+        });
+        injectRimShader(dc, `robocraft-dreamcast-${region}`, 0.32, 2.5, false);
+        material = dc;
+      }
     } else if (style === 'desenho') {
       if (region === 'emissivo') {
         material = new THREE.MeshBasicMaterial({ color: boostSaturation(hex, 0.14, 0.04) });
       } else {
-        const maps = this.mapsFor(region, hex, finish, preset, weathering);
+        const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
         const map = customAlbedo
           ? this.customImageTexture(customAlbedo, true, scale)
           : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
@@ -612,7 +812,7 @@ export class PbrMaterials {
         material = toon;
       }
     } else if (style === 'estilizado') {
-      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
       const map = customAlbedo
         ? this.customImageTexture(customAlbedo, true, scale)
         : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
@@ -651,7 +851,7 @@ export class PbrMaterials {
       }
     } else {
       // PBR Estúdio (VehicleCraft): mapas assados + controles avançados de rugosidade/metal/brilho + desgaste/ferrugem/amassado!
-      const maps = this.mapsFor(region, hex, finish, preset, weathering);
+      const maps = this.mapsFor(region, hex, finish, preset, weathering, paintPattern, accentHex);
       const map = customAlbedo
         ? this.customImageTexture(customAlbedo, true, scale)
         : dataTexture(maps.baseColor, maps.size, true, this.anisotropy, false, scale);
@@ -751,6 +951,59 @@ export class PbrMaterials {
     material.userData.cached = true;
     this.matCache.set(key, material);
     return material;
+  }
+
+  /** Material X-Ray de alto contraste para o endoesqueleto interno (Tinpet) em modo Raio-X. */
+  getInternalXray(hex: string): THREE.Material {
+    const key = `raiox|internal|${hex}`;
+    this.usedKeys.add(key);
+    const hit = this.matCache.get(key);
+    if (hit) return hit;
+    const mat = createXrayMaterial(hex, 'junta', this.timeUniform, true);
+    mat.userData.cached = true;
+    this.matCache.set(key, mat);
+    return mat;
+  }
+
+  /** Overlay wireframe transparente para o modo Raio-X (suporta Mesh e SkinnedMesh sem alocação extra de geometria). */
+  getXrayWireframe(region: MaterialRegion, internalFrame = false): THREE.MeshBasicMaterial {
+    const key = `raiox|wire|${internalFrame ? 'internal' : region}`;
+    this.usedKeys.add(key);
+    const hit = this.matCache.get(key);
+    if (hit) return hit as THREE.MeshBasicMaterial;
+
+    const color = internalFrame
+      ? '#fbbf24'
+      : region === 'emissivo'
+        ? '#67e8f9'
+        : region === 'junta'
+          ? '#38bdf8'
+          : region === 'acento'
+            ? '#0ea5e9'
+            : '#0284c7';
+    const opacity = internalFrame
+      ? 0.56
+      : region === 'emissivo'
+        ? 0.52
+        : region === 'junta'
+          ? 0.34
+          : region === 'acento'
+            ? 0.34
+            : 0.24;
+
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      wireframe: true,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    mat.userData.cached = true;
+    this.matCache.set(key, mat);
+    return mat;
   }
 
   update(elapsedSeconds: number): void {

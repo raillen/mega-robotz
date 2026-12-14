@@ -831,22 +831,73 @@ export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
       pushCylinder(r.acento, { center: [0.08, 0.24, -0.06], length: 0.032, radiusBottom: 0.095, radiusTop: 0.068, sides: sides(sketch, 16), axis: 'z' });
       pushOpticLens(sketch, [0.08, 0.24, -0.032], 0.018, 0.036, 'z', 1);
       return;
-    case 'canhao_dorsal':
-      // Canhão duplo dorsal (estilo Zoids Liger / Armored Core) com camisas ventiladas e freio de boca!
-      pushBox(r.placa, [0, 0.02, -0.065], [0.2, 0.14, 0.1]);
+    case 'canhao_dorsal': {
+      // Canhão duplo dorsal elevado (estilo Zoids Command Wolf / Liger): torres mais altas com junta de elevação
+      // e canos inclinados ~16° para cima, passando totalmente acima da cabeça/orelhas sem mirar na nuca!
+      pushBox(r.placa, [0, 0.03, -0.06], [0.22, 0.14, 0.11]);
+      const pivotY = 0.3;
+      const pivotZ = -0.055;
       for (const side of [-1, 1]) {
-        const x = side * 0.082;
-        pushBeam(r.junta, [x, 0.04, -0.06], [x, 0.18, -0.04], [0.04, 0.04], [0.036, 0.036]);
-        pushBox(r.acento, [x, 0.2, -0.02], [0.072, 0.078, 0.18]);
-        pushCylinder(r.junta, { center: [x, 0.2, 0.22], length: 0.34, radiusBottom: 0.026, radiusTop: 0.022, sides: sides(sketch, 12), axis: 'z' });
+        const x = side * 0.096;
+        // Pilar estrutural elevado + tambor de articulação + pistão hidráulico traseiro de elevação
+        pushBeam(r.junta, [x, 0.05, -0.065], [x, pivotY, pivotZ], [0.044, 0.046], [0.038, 0.04]);
         if (sketch.lod === 0) {
-          pushBand(r.placa, [x, 0.2, 0.16], 0.034, 0.052, 'z');
-          pushBand(r.acento, [x, 0.2, 0.36], 0.032, 0.036, 'z');
-          pushHydraulicPiston(sketch, [x, 0.14, -0.06], [x, 0.17, 0.06], 0.009);
+          pushJointDrum(sketch, [x, pivotY, pivotZ], 0.034, 0.046, 'x');
+          pushHydraulicPiston(sketch, [x, 0.09, -0.105], [x, pivotY - 0.025, pivotZ - 0.02], 0.01);
         }
-        pushCylinder(r.emissivo, { center: [x, 0.2, 0.39], length: 0.018, radiusBottom: 0.018, radiusTop: 0.018, sides: sides(sketch, 10), axis: 'z' });
+      }
+
+      // Snapshot dos vértices antes de montar as cápsulas/canos elevados para inclinar todo o conjunto no pivô
+      const regionStarts = Object.values(r).map((builder) => ({
+        builder,
+        start: builder.positions.length,
+      }));
+
+      for (const side of [-1, 1]) {
+        const x = side * 0.096;
+        pushBox(r.acento, [x, pivotY + 0.015, -0.015], [0.072, 0.078, 0.18]);
+        pushCylinder(r.junta, {
+          center: [x, pivotY + 0.015, 0.225],
+          length: 0.34,
+          radiusBottom: 0.026,
+          radiusTop: 0.022,
+          sides: sides(sketch, 12),
+          axis: 'z',
+        });
+        if (sketch.lod === 0) {
+          pushBand(r.placa, [x, pivotY + 0.015, 0.165], 0.034, 0.052, 'z');
+          pushBand(r.acento, [x, pivotY + 0.015, 0.365], 0.032, 0.036, 'z');
+          pushHydraulicPiston(sketch, [x, pivotY - 0.03, -0.03], [x, pivotY - 0.005, 0.09], 0.009);
+        }
+        pushCylinder(r.emissivo, {
+          center: [x, pivotY + 0.015, 0.395],
+          length: 0.018,
+          radiusBottom: 0.018,
+          radiusTop: 0.018,
+          sides: sides(sketch, 10),
+          axis: 'z',
+        });
+      }
+
+      // Inclina os canos ~16° para cima (rotação negativa em X eleva +Z em direção a +Y)
+      const pitchRad = -0.28;
+      const cosP = Math.cos(pitchRad);
+      const sinP = Math.sin(pitchRad);
+      for (const { builder, start } of regionStarts) {
+        for (let i = start; i < builder.positions.length; i += 3) {
+          const dy = builder.positions[i + 1]! - pivotY;
+          const dz = builder.positions[i + 2]! - pivotZ;
+          builder.positions[i + 1] = pivotY + dy * cosP - dz * sinP;
+          builder.positions[i + 2] = pivotZ + dy * sinP + dz * cosP;
+
+          const ny = builder.normals[i + 1]!;
+          const nz = builder.normals[i + 2]!;
+          builder.normals[i + 1] = ny * cosP - nz * sinP;
+          builder.normals[i + 2] = ny * sinP + nz * cosP;
+        }
       }
       return;
+    }
     case 'capa':
       pushBox(r.junta, [0, 0.08, -0.045], [0.3, 0.045, 0.055]);
       pushBeam(r.acento, [0, 0.08, -0.058], [0, -0.74, -0.2], [0.32, 0.018], [0.5, 0.016]);

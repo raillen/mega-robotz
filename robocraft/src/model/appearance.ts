@@ -7,10 +7,18 @@
 //   - "unica": o robô inteiro usa a paleta da família da cabeça.
 // Nos dois modos dá para trocar cada cor à mão: para o robô inteiro ou só para um encaixe.
 
+import {
+  DECAL_IDS,
+  PAINT_PATTERNS,
+  sanitizeChestNumber,
+  type DecalId,
+  type PaintPattern,
+} from '../core/materials/atlas.ts';
 import { MOTIFS } from './motifs.ts';
 import { MATERIAL_REGIONS, SLOT_IDS, type MaterialRegion, type Palette, type SlotId, type Vec3, type VisualFamily } from './contract.ts';
 import { DEFAULT_CUSTOMIZATION, resolveCustomization, type RobotCustomization, type RobotCustomizationInput } from './customization.ts';
 import { DEFAULT_PBR_CONFIG, resolvePbrConfig, type PbrConfig, type PbrConfigInput } from './pbr-material.ts';
+import { DEFAULT_VFX_CONFIG, resolveVfxConfig, type VfxConfig, type VfxConfigInput } from './vfx.ts';
 
 export const PALETTE_MODES = ['por_peca', 'unica'] as const;
 export type PaletteMode = (typeof PALETTE_MODES)[number];
@@ -18,6 +26,9 @@ export type PaletteMode = (typeof PALETTE_MODES)[number];
 /** Acabamento da tinta. Muda brilho e metalicidade no GLB e no visualizador; a miniatura só muda o brilho. */
 export const FINISHES = ['fosco', 'acetinado', 'metalico'] as const;
 export type Finish = (typeof FINISHES)[number];
+
+export const SIGNATURE_ARM_SIDES = ['direito', 'esquerdo'] as const;
+export type SignatureArmSide = (typeof SIGNATURE_ARM_SIDES)[number];
 
 export const PROPORTION_KEYS = ['altura', 'pernas', 'tronco', 'bracos', 'cabeca', 'ombros', 'membros'] as const;
 export type ProportionKey = (typeof PROPORTION_KEYS)[number];
@@ -50,18 +61,31 @@ export interface Appearance {
   /** Cores trocadas à mão só para um encaixe. Vencem as do robô inteiro. */
   readonly coresPorEncaixe: Readonly<Partial<Record<SlotId, Readonly<Partial<Palette>>>>>;
   readonly acabamento: Finish;
+  /** Padrão de pintura da armadura (sólido, listras, camuflagem, meio a meio). */
+  readonly padraoPintura: PaintPattern;
+  /** Decalque exibido no peito do robô. */
+  readonly decalque: DecalId;
+  /** Número de unidade (0–2 caracteres, ex.: "01", "77") exibido no peito. */
+  readonly numeroPeito: string;
+  /** Braço dominante para a arma de assinatura da família. */
+  readonly ladoArmaAssinatura: SignatureArmSide;
+  /** Encaixes em estado quebrado (sem detalhes de acento e soltando faíscas contínuas). */
+  readonly pecasQuebradas: readonly SlotId[];
   readonly proporcoes: Proportions;
   /** Personalização profunda: plano corporal, largura/ombros independentes, cabeça, cauda pélvica, armas-braço e pés animais. */
   readonly personalizacao: RobotCustomization;
   /** Controles avançados PBR: rugosidade, metalicidade, brilho/verniz, texturas procedurais e imagens customizadas por peça ou robô inteiro. */
   readonly pbr: PbrConfig;
+  /** Efeitos visuais de partículas customizáveis para jatos, armas e passos no visualizador 3D. */
+  readonly vfx: VfxConfig;
 }
 
 /** Aparência como vem numa receita: tudo opcional, e uma receita antiga com só parte das proporções continua valendo. */
-export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes' | 'personalizacao' | 'pbr'>> & {
+export type AppearanceInput = Partial<Omit<Appearance, 'proporcoes' | 'personalizacao' | 'pbr' | 'vfx'>> & {
   readonly proporcoes?: Readonly<Partial<Proportions>>;
   readonly personalizacao?: RobotCustomizationInput;
   readonly pbr?: PbrConfigInput;
+  readonly vfx?: VfxConfigInput;
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -69,9 +93,15 @@ export const DEFAULT_APPEARANCE: Appearance = {
   cores: {},
   coresPorEncaixe: {},
   acabamento: 'acetinado',
+  padraoPintura: 'solido',
+  decalque: 'nenhum',
+  numeroPeito: '',
+  ladoArmaAssinatura: 'direito',
+  pecasQuebradas: [],
   proporcoes: DEFAULT_PROPORTIONS,
   personalizacao: DEFAULT_CUSTOMIZATION,
   pbr: DEFAULT_PBR_CONFIG,
+  vfx: DEFAULT_VFX_CONFIG,
 };
 
 /** Paletas prontas para o painel de cores. Além destas, cada família tem a sua de fábrica. */
@@ -112,6 +142,23 @@ export function resolveAppearance(input?: AppearanceInput | null): Appearance {
   if (!input) return DEFAULT_APPEARANCE;
   const modoCores = (PALETTE_MODES as readonly string[]).includes(input.modoCores ?? '') ? (input.modoCores as PaletteMode) : DEFAULT_APPEARANCE.modoCores;
   const acabamento = (FINISHES as readonly string[]).includes(input.acabamento ?? '') ? (input.acabamento as Finish) : DEFAULT_APPEARANCE.acabamento;
+  const padraoPintura = (PAINT_PATTERNS as readonly string[]).includes(input.padraoPintura ?? '')
+    ? (input.padraoPintura as PaintPattern)
+    : DEFAULT_APPEARANCE.padraoPintura;
+  const decalque = (DECAL_IDS as readonly string[]).includes(input.decalque ?? '')
+    ? (input.decalque as DecalId)
+    : DEFAULT_APPEARANCE.decalque;
+  const numeroPeito = sanitizeChestNumber(input.numeroPeito ?? '');
+  const ladoArmaAssinatura = (SIGNATURE_ARM_SIDES as readonly string[]).includes(input.ladoArmaAssinatura ?? '')
+    ? (input.ladoArmaAssinatura as SignatureArmSide)
+    : DEFAULT_APPEARANCE.ladoArmaAssinatura;
+  const rawBroken = Array.isArray(input.pecasQuebradas) ? input.pecasQuebradas : [];
+  const brokenSet = new Set<SlotId>();
+  for (const s of rawBroken) {
+    if ((SLOT_IDS as readonly string[]).includes(s)) brokenSet.add(s as SlotId);
+  }
+  const pecasQuebradas = SLOT_IDS.filter((s) => brokenSet.has(s));
+
   const proporcoes = {} as Record<ProportionKey, number>;
   for (const key of PROPORTION_KEYS) {
     const raw = input.proporcoes?.[key];
@@ -124,7 +171,22 @@ export function resolveAppearance(input?: AppearanceInput | null): Appearance {
   }
   const personalizacao = resolveCustomization(input.personalizacao);
   const pbr = resolvePbrConfig(input.pbr);
-  return { modoCores, acabamento, proporcoes, cores: cleanPalette(input.cores), coresPorEncaixe, personalizacao, pbr };
+  const vfx = resolveVfxConfig(input.vfx);
+  return {
+    modoCores,
+    acabamento,
+    padraoPintura,
+    decalque,
+    numeroPeito,
+    ladoArmaAssinatura,
+    pecasQuebradas,
+    proporcoes,
+    cores: cleanPalette(input.cores),
+    coresPorEncaixe,
+    personalizacao,
+    pbr,
+    vfx,
+  };
 }
 
 /** Paleta final de uma peça: fábrica (da família da peça ou da cabeça) + cores do robô + cores do encaixe. */

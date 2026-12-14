@@ -33,8 +33,10 @@ export interface SoundEngine {
   readonly setVolume: (volume: number) => void;
   readonly getState: () => SoundState;
   readonly playUiClick: () => void;
+  readonly playUiHover: () => void;
   readonly playTabSwitch: () => void;
   readonly playPartSwap: () => void;
+  readonly playPartSnap: (slot?: string) => void;
   readonly playPresetPick: () => void;
   readonly playRandomize: () => void;
   readonly playSliderTick: () => void;
@@ -135,6 +137,7 @@ export function createSoundEngine(): SoundEngine {
   let volume = 0.52;
   let disposed = false;
   let lastSliderTickAt = 0;
+  let lastHoverAt = 0;
   let lastStepAt = 0;
   let eventCount = 0;
   const recentEvents: string[] = [];
@@ -350,7 +353,18 @@ export function createSoundEngine(): SoundEngine {
       logEvent('ui:click');
       const r = readyOut();
       if (!r) return;
-      tone(r.ac, r.out, { type: 'triangle', f0: 880, f1: 1320, start: r.now, dur: 0.036, gain: 0.14 });
+      tone(r.ac, r.out, { type: 'triangle', f0: 920, f1: 1380, start: r.now, dur: 0.036, gain: 0.14 });
+      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.016, gain: 0.04, filterType: 'highpass', freq0: 2800 });
+    },
+
+    playUiHover() {
+      const nowMs = Date.now();
+      if (nowMs - lastHoverAt < 58) return;
+      lastHoverAt = nowMs;
+      logEvent('ui:hover');
+      const r = readyOut();
+      if (!r) return;
+      tone(r.ac, r.out, { type: 'sine', f0: 1460, f1: 1720, start: r.now, dur: 0.02, gain: 0.038, attack: 0.002 });
     },
 
     playTabSwitch() {
@@ -362,13 +376,28 @@ export function createSoundEngine(): SoundEngine {
     },
 
     playPartSwap() {
-      logEvent('ui:swap');
+      engine.playPartSnap();
+    },
+
+    playPartSnap(slot) {
+      logEvent(slot ? `ui:snap:${slot}` : 'ui:snap');
       const r = readyOut();
       if (!r) return;
-      // Encaixe magnético mecha (batida grave curta + trava metálica aguda)
-      tone(r.ac, r.out, { type: 'sine', f0: 175, f1: 74, start: r.now, dur: 0.085, gain: 0.24 });
-      tone(r.ac, r.out, { type: 'triangle', f0: 1620, f1: 2180, start: r.now + 0.02, dur: 0.048, gain: 0.11 });
-      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.045, gain: 0.09, filterType: 'bandpass', freq0: 1900, q: 2.2 });
+      const pitchShift =
+        slot === 'cabeca'
+          ? 1.16
+          : slot === 'tronco'
+            ? 0.86
+            : slot === 'pernaDireita' || slot === 'pernaEsquerda'
+              ? 0.92
+              : slot === 'acessorio'
+                ? 1.08
+                : 1.0;
+      // Encaixe magnético mecha em 3 camadas: impacto sub-grave + trava metálica + pulso de servo
+      tone(r.ac, r.out, { type: 'sine', f0: 185 * pitchShift, f1: 68 * pitchShift, start: r.now, dur: 0.09, gain: 0.26 });
+      tone(r.ac, r.out, { type: 'triangle', f0: 1680 * pitchShift, f1: 2320 * pitchShift, start: r.now + 0.018, dur: 0.048, gain: 0.12 });
+      tone(r.ac, r.out, { type: 'sine', f0: 620 * pitchShift, f1: 940 * pitchShift, start: r.now + 0.032, dur: 0.055, gain: 0.08 });
+      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.048, gain: 0.1, filterType: 'bandpass', freq0: 2100 * pitchShift, q: 2.4 });
     },
 
     playPresetPick() {
@@ -489,6 +518,15 @@ export function createSoundEngine(): SoundEngine {
       } else if (kind === 'rajada') {
         tone(r.ac, r.out, { type: 'square', f0: 270, f1: 82, start: r.now, dur: 0.068, gain: 0.16 });
         noiseBurst(r.ac, r.out, { start: r.now, dur: 0.062, gain: 0.2, filterType: 'bandpass', freq0: 1550, q: 1.5 });
+      } else if (kind === 'cone') {
+        // Lança-chamas / jato em cone de plasma
+        noiseBurst(r.ac, r.out, { start: r.now, dur: 0.34, gain: 0.28, filterType: 'bandpass', freq0: 720, freq1: 1850, q: 0.9, attack: 0.02 });
+        tone(r.ac, r.out, { type: 'sawtooth', f0: 160, f1: 95, start: r.now, dur: 0.28, gain: 0.11 });
+      } else if (kind === 'suporte') {
+        // Pulso harmônico restaurador de suporte
+        tone(r.ac, r.out, { type: 'sine', f0: 523, f1: 784, start: r.now, dur: 0.22, gain: 0.13 });
+        tone(r.ac, r.out, { type: 'triangle', f0: 784, f1: 1046, start: r.now + 0.045, dur: 0.24, gain: 0.1 });
+        tone(r.ac, r.out, { type: 'sine', f0: 1046, f1: 1568, start: r.now + 0.09, dur: 0.26, gain: 0.08 });
       } else if (kind === 'canhao' || kind === 'dorsal') {
         tone(r.ac, r.out, { type: 'sine', f0: 195, f1: 42, start: r.now, dur: 0.25, gain: 0.36 });
         noiseBurst(r.ac, r.out, { start: r.now, dur: 0.22, gain: 0.26, filterType: 'lowpass', freq0: 1400, freq1: 180 });

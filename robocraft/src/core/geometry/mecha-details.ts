@@ -688,9 +688,9 @@ export function pushSculptedBlade(sketch: PartSketch, options: SculptedBladeOpti
   for (let k = 0; k < 6; k += 1) {
     const kn = (k + 1) % 6;
     if (orient === 'down') {
-      pushFacetTri(bladeBuilder, baseCenter, r0[kn]!, r0[k]!);
-    } else {
       pushFacetTri(bladeBuilder, baseCenter, r0[k]!, r0[kn]!);
+    } else {
+      pushFacetTri(bladeBuilder, baseCenter, r0[kn]!, r0[k]!);
     }
   }
 
@@ -704,14 +704,14 @@ export function pushSculptedBlade(sketch: PartSketch, options: SculptedBladeOpti
       const kn = (k + 1) % 6;
       if (isTip) {
         if (orient === 'down') {
-          pushFacetTri(bladeBuilder, cur[k]!, cur[kn]!, tipPt);
-        } else {
           pushFacetTri(bladeBuilder, cur[kn]!, cur[k]!, tipPt);
+        } else {
+          pushFacetTri(bladeBuilder, cur[k]!, cur[kn]!, tipPt);
         }
       } else if (orient === 'down') {
-        pushFacetQuad(bladeBuilder, cur[k]!, cur[kn]!, nxt[kn]!, nxt[k]!);
-      } else {
         pushFacetQuad(bladeBuilder, cur[kn]!, cur[k]!, nxt[k]!, nxt[kn]!);
+      } else {
+        pushFacetQuad(bladeBuilder, cur[k]!, cur[kn]!, nxt[kn]!, nxt[k]!);
       }
     }
   }
@@ -737,18 +737,18 @@ export function pushSculptedBlade(sketch: PartSketch, options: SculptedBladeOpti
       const isTip = i === edgeRings.length - 2;
       if (isTip) {
         if (orient === 'down') {
-          pushFacetTri(edgeBuilder, a[0]!, a[1]!, b[0]!);
-          pushFacetTri(edgeBuilder, a[2]!, a[0]!, b[0]!);
-        } else {
           pushFacetTri(edgeBuilder, a[1]!, a[0]!, b[0]!);
           pushFacetTri(edgeBuilder, a[0]!, a[2]!, b[0]!);
+        } else {
+          pushFacetTri(edgeBuilder, a[0]!, a[1]!, b[0]!);
+          pushFacetTri(edgeBuilder, a[2]!, a[0]!, b[0]!);
         }
       } else if (orient === 'down') {
-        pushFacetQuad(edgeBuilder, a[0]!, a[1]!, b[1]!, b[0]!);
-        pushFacetQuad(edgeBuilder, a[2]!, a[0]!, b[0]!, b[2]!);
-      } else {
         pushFacetQuad(edgeBuilder, a[1]!, a[0]!, b[0]!, b[1]!);
         pushFacetQuad(edgeBuilder, a[0]!, a[2]!, b[2]!, b[0]!);
+      } else {
+        pushFacetQuad(edgeBuilder, a[0]!, a[1]!, b[1]!, b[0]!);
+        pushFacetQuad(edgeBuilder, a[2]!, a[0]!, b[0]!, b[2]!);
       }
     }
   }

@@ -1224,9 +1224,9 @@ function adaptArmPoseForMode(
   if (mode === 'pata' && animId === 'disparar') {
     return {
       ...pose,
-      shoulder: { x: -0.16 - firePulse * 0.06, y: 0, z: sideSign * 0.06 },
-      elbow: 0.1,
-      wrist: ZERO_EULER,
+      shoulder: { x: -0.1 - firePulse * 0.05, y: 0, z: sideSign * 0.04 },
+      elbow: -0.1,
+      wrist: { x: 0.14, y: 0, z: 0 },
     };
   }
   return pose;
@@ -1281,7 +1281,7 @@ function applyWeightPhysicsToPose(pose: RigPose, animId: AnimationId, ctx: RigCo
     spineX *= 0.85 + torque * 0.15;
   }
 
-  const kneeSign = ctx.locomotionProfile === 'ave' ? -1 : 1;
+  const kneeSign = ctx.locomotionProfile === 'ave' || ctx.locomotion === 'ave_reversa' ? -1 : 1;
   const applyKnee =
     kneeBoost > 0 &&
     ctx.locomotionProfile !== 'tanque' &&
@@ -1412,15 +1412,17 @@ function applySpeciesBaseStance(
   }
 
   if (lp === 'quadrupede' && (animId === 'disparar' || animId === 'defesa' || animId === 'ataque_cauda' || animId === 'investida')) {
-    // Mantém as 4 patas plantadas com firmeza sem agachamento bípede artificial
+    // Mantém as 4 patas plantadas 100% planas no solo com flexão natural de cotovelo (< 0) sem agachamento bípede artificial
+    const chestPitch = pose.pelvis.x + pose.spine.x + pose.chest.x;
+    const flatWristX = clamp(-(chestPitch - 0.08 - 0.1), -0.42, 0.42);
     return {
       ...pose,
-      rootOffset: [pose.rootOffset[0], Math.max(-0.05, pose.rootOffset[1] * 0.55), pose.rootOffset[2]],
+      rootOffset: [pose.rootOffset[0], Math.max(-0.04, pose.rootOffset[1] * 0.45), pose.rootOffset[2]],
       armL: ctx.leftArmMode === 'pata'
-        ? { shoulder: { x: -0.14, y: 0.06, z: 0.1 }, elbow: 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS }
+        ? { shoulder: { x: -0.08, y: 0.03, z: 0.05 }, elbow: -0.1, wrist: { x: flatWristX, y: 0, z: 0 }, fingers: CLAW_FINGERS }
         : pose.armL,
       armR: ctx.rightArmMode === 'pata'
-        ? { shoulder: { x: -0.14, y: -0.06, z: -0.1 }, elbow: 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS }
+        ? { shoulder: { x: -0.08, y: -0.03, z: -0.05 }, elbow: -0.1, wrist: { x: flatWristX, y: 0, z: 0 }, fingers: CLAW_FINGERS }
         : pose.armR,
     };
   }
@@ -1747,28 +1749,29 @@ function applyElementConditioning(
   let tail = pose.tail;
 
   if (ctx.wingType && ctx.wingType !== 'nenhuma' && ctx.wingType !== 'padrao' && animId !== 'voo') {
+    // Convenção Three.js: wingL (+X) varre para TRÁS (-Z) com y > 0; wingR (-X) varre para TRÁS (-Z) com y < 0!
+    // Em voo_alado (parado/caminhar/correr), a pose base já anima o batimento completo das asas — evita duplicar offset!
+    const alreadyWingDriven =
+      ctx.locomotionProfile === 'voo_alado' && (animId === 'parado' || animId === 'caminhar' || animId === 'correr');
     if (ctx.wingType === 'inseto' || ctx.wingType === 'elitro') {
-      // Asas de inseto/élitro vibram em alta frequência durante corrida, salto e combate!
-      const buzzAmp = animId === 'parado' ? 0.08 : animId === 'correr' || animId === 'pular' ? 0.3 : 0.17;
+      const buzzAmp = animId === 'parado' ? 0.08 : animId === 'correr' || animId === 'pular' ? 0.28 : 0.16;
       const buzz = Math.sin(time * 26) * buzzAmp;
-      wingL = { x: wingL.x + 0.06, y: wingL.y - 0.14 - buzz, z: wingL.z + 0.18 + buzz * 0.85 };
-      wingR = { x: wingR.x + 0.06, y: wingR.y + 0.14 + buzz, z: wingR.z - 0.18 - buzz * 0.85 };
+      wingL = { x: wingL.x + 0.06, y: Math.max(0.05, wingL.y + 0.14 + buzz * 0.55), z: wingL.z + 0.16 + buzz * 0.8 };
+      wingR = { x: wingR.x + 0.06, y: Math.min(-0.05, wingR.y - 0.14 - buzz * 0.55), z: wingR.z - 0.16 - buzz * 0.8 };
     } else if (ctx.wingType === 'jato') {
       // Asas a jato rígidas e enflechadas para trás com pós-combustor em corrida/salto
-      wingL = { x: 0.04, y: -0.52, z: 0.08 };
-      wingR = { x: 0.04, y: 0.52, z: -0.08 };
+      wingL = { x: 0.04, y: 0.42, z: 0.08 };
+      wingR = { x: 0.04, y: -0.42, z: -0.08 };
       if (animId === 'correr') thrusterPulse = Math.max(thrusterPulse, 0.58);
       if (animId === 'pular') thrusterPulse = Math.max(thrusterPulse, 0.82);
-    } else if (ctx.wingType === 'membrana') {
-      // Asas membranosas de dragão/morcego: abertura dramática ampla
-      const beat = Math.sin(time * (animId === 'correr' ? 6.5 : 2.2)) * (animId === 'parado' ? 0.08 : 0.24);
-      wingL = { x: wingL.x + 0.08, y: wingL.y - 0.12 - beat * 0.5, z: wingL.z + 0.14 + beat };
-      wingR = { x: wingR.x + 0.08, y: wingR.y + 0.12 + beat * 0.5, z: wingR.z - 0.14 - beat };
-    } else if (ctx.wingType === 'penas') {
-      // Asas de penas: batimento elegante de equilíbrio em movimento e leve abertura no repouso
-      const sway = Math.sin(time * (animId === 'correr' ? 7.2 : 2.6)) * (animId === 'parado' ? 0.05 : 0.19);
-      wingL = { x: wingL.x + 0.05, y: wingL.y - 0.1 - sway * 0.45, z: wingL.z + 0.1 + sway * 0.8 };
-      wingR = { x: wingR.x + 0.05, y: wingR.y + 0.1 + sway * 0.45, z: wingR.z - 0.1 - sway * 0.8 };
+    } else if (ctx.wingType === 'membrana' && !alreadyWingDriven) {
+      const beat = Math.sin(time * (animId === 'correr' ? 6.5 : 2.2)) * (animId === 'parado' ? 0.08 : 0.22);
+      wingL = { x: wingL.x + 0.08, y: Math.max(0.04, wingL.y + 0.14 + beat * 0.45), z: wingL.z + 0.14 + beat };
+      wingR = { x: wingR.x + 0.08, y: Math.min(-0.04, wingR.y - 0.14 - beat * 0.45), z: wingR.z - 0.14 - beat };
+    } else if (ctx.wingType === 'penas' && !alreadyWingDriven) {
+      const sway = Math.sin(time * (animId === 'correr' ? 7.2 : 2.6)) * (animId === 'parado' ? 0.05 : 0.16);
+      wingL = { x: wingL.x + 0.05, y: Math.max(0.04, wingL.y + 0.1 + sway * 0.35), z: wingL.z + 0.1 + sway * 0.72 };
+      wingR = { x: wingR.x + 0.05, y: Math.min(-0.04, wingR.y - 0.1 - sway * 0.35), z: wingR.z - 0.1 - sway * 0.72 };
     }
   }
 
@@ -1906,8 +1909,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -0.14, y: 0.06, z: 0.05 }, knee: -0.26, ankle: 0.12, toes: 0.06, wavePhase: time * 2, waveAmp: 0.06 },
       legR: { hip: { x: -0.14, y: -0.06, z: -0.05 }, knee: -0.26, ankle: 0.12, toes: 0.06, wavePhase: time * 2 + Math.PI, waveAmp: 0.06 },
       tail: tailWave(time, 2.4, 0.08, 0.18, 0.04),
-      wingL: { x: 0.06, y: -0.12 + breath * 0.05, z: 0.06 },
-      wingR: { x: 0.06, y: 0.12 - breath * 0.05, z: -0.06 },
+      wingL: { x: 0.06, y: 0.14 + breath * 0.05, z: 0.06 },
+      wingR: { x: 0.06, y: -0.14 - breath * 0.05, z: -0.06 },
       clothAirflow: [Math.sin(time * 1.1) * 0.4, 0, -0.55],
     });
   }
@@ -1932,8 +1935,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
         { x: 0.28, y: Math.sin(time * 1.35 - 1.8) * 0.32, z: 0 },
         { x: 0.36, y: Math.sin(time * 1.35 - 2.4) * 0.34, z: 0 },
       ],
-      wingL: { x: 0, y: -0.08, z: 0.04 },
-      wingR: { x: 0, y: 0.08, z: -0.04 },
+      wingL: { x: 0, y: 0.12, z: 0.04 },
+      wingR: { x: 0, y: -0.12, z: -0.04 },
       clothAirflow: [sway * 0.45, 0, -0.5],
     });
   }
@@ -2023,8 +2026,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.16, y: 0, z: 0.06 }, knee: 0.22, ankle: 0.18, toes: 0.12, wavePhase: time * 2, waveAmp: 0.08 },
       legR: { hip: { x: 0.24, y: 0, z: -0.06 }, knee: 0.3, ankle: 0.2, toes: 0.12, wavePhase: time * 2 + Math.PI, waveAmp: 0.08 },
       tail: tailWave(time, 2.0, 0.2, -0.06),
-      wingL: { x: 0.08, y: -0.18 + breath * 0.09, z: 0.12 + breath * 0.05 },
-      wingR: { x: 0.08, y: 0.18 - breath * 0.09, z: -0.12 - breath * 0.05 },
+      wingL: { x: 0.08, y: 0.22 + breath * 0.08, z: 0.12 + breath * 0.05 },
+      wingR: { x: 0.08, y: -0.22 - breath * 0.08, z: -0.12 - breath * 0.05 },
       clothAirflow: [bank * 2, -0.8, -1.6],
       thrusterPulse: p === 'foguete' ? 0.55 : 0.3,
       airHeight: 0.24,
@@ -2055,8 +2058,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.1, waveAmp: 0.26 },
       legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.1, waveAmp: 0.26 },
       tail: tailWave(time, 2.1, 0.2),
-      wingL: { x: 0, y: -0.12 + breath * 0.05, z: 0.08 },
-      wingR: { x: 0, y: 0.12 - breath * 0.05, z: -0.08 },
+      wingL: { x: 0, y: 0.14 + breath * 0.05, z: 0.08 },
+      wingR: { x: 0, y: -0.14 - breath * 0.05, z: -0.08 },
       clothAirflow: [sway * 0.5, 0, -0.6],
       snake,
     });
@@ -2086,8 +2089,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.4, waveAmp: 0.38 },
       legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.4 + 0.88, waveAmp: 0.38 },
       tail: tailWave(time, 2.0, 0.22),
-      wingL: { x: 0, y: -0.1, z: 0.06 },
-      wingR: { x: 0, y: 0.1, z: -0.06 },
+      wingL: { x: 0, y: 0.14, z: 0.06 },
+      wingR: { x: 0, y: -0.14, z: -0.06 },
       clothAirflow: [sway * 0.55, 0, -0.65],
       airHeight: 0.06,
       octopus,
@@ -2109,8 +2112,8 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.18 + Math.sin(time * 2.6) * 0.14, y: 0, z: 0.06 }, knee: 0.22 + Math.cos(time * 2.6) * 0.1, ankle: 0.28, toes: 0.15, wavePhase: time * 2.6, waveAmp: 0.36 },
       legR: { hip: { x: 0.18 - Math.sin(time * 2.6) * 0.14, y: 0, z: -0.06 }, knee: 0.22 - Math.cos(time * 2.6) * 0.1, ankle: 0.28, toes: 0.15, wavePhase: time * 2.6 + Math.PI, waveAmp: 0.36 },
       tail: tailWave(time, 2.4, 0.28, 0.05, 0.06),
-      wingL: { x: 0.08, y: -0.14 + bob * 0.08, z: 0.12 },
-      wingR: { x: 0.08, y: 0.14 - bob * 0.08, z: -0.12 },
+      wingL: { x: 0.08, y: 0.18 + bob * 0.08, z: 0.12 },
+      wingR: { x: 0.08, y: -0.18 - bob * 0.08, z: -0.12 },
       clothAirflow: [sway * 0.5, 0.2, -1.2],
       thrusterPulse: 0.26,
       airHeight: 0.16,
@@ -2118,30 +2121,70 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'voo_alado') {
-    // VOADOR ALADO: pairando suspenso no ar com batimento cadenciado das asas dorsais!
+    // VOADOR ALADO: pairando suspenso no ar com batimento cadenciado das asas dorsais ABERTAS ATRÁS DAS COSTAS!
     const w = time * 4.2;
     const flap = Math.sin(w);
     const hover = Math.sin(w - 0.65);
+    const birdLegs = ctx.locomotion === 'ave_reversa';
     return makePose({
       rootOffset: [Math.sin(time * 1.1) * 0.025, 0.26 + hover * 0.055, 0],
       pelvis: { x: 0.08 + hover * 0.03, y: Math.sin(time * 0.9) * 0.05, z: 0 },
       spine: { x: 0.04, y: 0, z: 0 },
       chest: { x: 0.05 - flap * 0.04, y: 0, z: 0 },
       head: { x: -0.12, y: Math.sin(time * 0.85) * 0.15, z: 0 },
-      armL: { shoulder: { x: 0.1, y: 0.08, z: 0.22 + flap * 0.05 }, elbow: -0.34, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-      armR: { shoulder: { x: 0.1, y: -0.08, z: -0.22 - flap * 0.05 }, elbow: -0.34, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-      legL: { hip: { x: 0.18 + hover * 0.06, y: 0, z: 0.06 }, knee: 0.32, ankle: 0.26, toes: 0.18, wavePhase: w, waveAmp: 0.12 },
-      legR: { hip: { x: 0.12 - hover * 0.06, y: 0, z: -0.06 }, knee: 0.22, ankle: 0.24, toes: 0.18, wavePhase: w + Math.PI, waveAmp: 0.12 },
+      armL: { shoulder: { x: 0.06, y: 0.06, z: 0.2 + flap * 0.04 }, elbow: -0.34, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
+      armR: { shoulder: { x: 0.06, y: -0.06, z: -0.2 - flap * 0.04 }, elbow: -0.34, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
+      legL: {
+        hip: { x: (birdLegs ? -0.14 : 0.18) + hover * 0.06, y: 0, z: 0.06 },
+        knee: birdLegs ? -0.36 : 0.32,
+        ankle: birdLegs ? 0.24 : 0.26,
+        toes: birdLegs ? -0.18 : 0.18,
+        wavePhase: w,
+        waveAmp: 0.12,
+      },
+      legR: {
+        hip: { x: (birdLegs ? -0.08 : 0.12) - hover * 0.06, y: 0, z: -0.06 },
+        knee: birdLegs ? -0.26 : 0.22,
+        ankle: birdLegs ? 0.2 : 0.24,
+        toes: birdLegs ? -0.18 : 0.18,
+        wavePhase: w + Math.PI,
+        waveAmp: 0.12,
+      },
       tail: tailWave(time, 3.2, 0.18, -0.08, 0.06),
-      wingL: { x: 0.1 + flap * 0.08, y: -0.26 - flap * 0.46, z: 0.14 + flap * 0.36 },
-      wingR: { x: 0.1 + flap * 0.08, y: 0.26 + flap * 0.46, z: -0.14 - flap * 0.36 },
+      wingL: { x: 0.1 + flap * 0.07, y: 0.28 + flap * 0.22, z: 0.16 + flap * 0.36 },
+      wingR: { x: 0.1 + flap * 0.07, y: -0.28 - flap * 0.22, z: -0.16 - flap * 0.36 },
       clothAirflow: [0, -1.6 - Math.max(0, flap) * 1.4, -1.4],
       thrusterPulse: 0.22,
       airHeight: 0.38,
     });
   }
 
-  // Humanoide, quadrúpede, centauro, rodas, mola (respiração + atenção; escorpião mantém arco alto limpo sem invadir a cabeça!)
+  if (p === 'quadrupede') {
+    // QUADRÚPEDE EM REPOUSO: postura felina/lobo alerta com as 4 patas 100% planas e firmes no solo e respiração no peito!
+    const scan = Math.sin(time * 0.9) * 0.18 + Math.sin(time * 2.1) * 0.05;
+    const spineX = breath * 0.022;
+    const chestX = breath * 0.025;
+    const armShX = 0.02 + breath * 0.015;
+    const armElbX = -0.06;
+    const flatWristX = -(spineX + chestX + armShX + armElbX);
+    return makePose({
+      rootOffset: [0, breath * 0.008, 0],
+      pelvis: { x: 0, y: Math.sin(time * 0.85) * 0.025, z: 0 },
+      spine: { x: spineX, y: 0, z: 0 },
+      chest: { x: chestX, y: Math.sin(time * 0.9) * 0.03, z: 0 },
+      head: { x: -0.04 - breath * 0.025, y: scan, z: Math.sin(time * 0.75) * 0.04 },
+      armL: { shoulder: { x: armShX, y: 0, z: 0.02 }, elbow: armElbX, wrist: { x: flatWristX, y: 0, z: 0 }, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: armShX, y: 0, z: -0.02 }, elbow: armElbX, wrist: { x: flatWristX, y: 0, z: 0 }, fingers: CLAW_FINGERS },
+      legL: { hip: { x: -0.02, y: 0, z: 0.025 }, knee: 0.05, ankle: -0.03, toes: 0, wavePhase: time * 1.8, waveAmp: 0.06 },
+      legR: { hip: { x: 0.02, y: 0, z: -0.025 }, knee: 0.05, ankle: -0.07, toes: 0, wavePhase: time * 1.8 + Math.PI, waveAmp: 0.06 },
+      tail: tailWave(time, 1.8, 0.24, 0.04, 0.05),
+      wingL: { x: 0.04, y: 0.18 + breath * 0.05, z: 0.08 + breath * 0.03 },
+      wingR: { x: 0.04, y: -0.18 - breath * 0.05, z: -0.08 - breath * 0.03 },
+      clothAirflow: [Math.sin(time * 0.9) * 0.4, 0, -0.5],
+    });
+  }
+
+  // Humanoide, centauro, rodas, mola (respiração + atenção; escorpião mantém arco alto limpo sem invadir a cabeça!)
   const scan = Math.sin(time * 0.85) * 0.16 + Math.sin(time * 1.9) * 0.05;
   const fIdle = 0.18 + Math.sin(time * 1.7) * 0.08;
   const scorpTail: readonly [EulerPose, EulerPose, EulerPose, EulerPose, EulerPose] =
@@ -2163,21 +2206,21 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
     head: { x: -breath * 0.03 + Math.sin(time * 1.3) * 0.03, y: scan, z: Math.sin(time * 0.7) * 0.03 },
     armL: {
       shoulder: { x: 0.06 + breath * 0.04, y: 0, z: 0.09 + breath * 0.02 },
-      elbow: p === 'quadrupede' ? -0.06 : -0.22 - breath * 0.04,
+      elbow: -0.22 - breath * 0.04,
       wrist: { x: 0, y: 0, z: 0.04 },
       fingers: { thumb: 0.22, index: fIdle, middle: fIdle + 0.05, ring: fIdle + 0.09, pinky: fIdle + 0.12, spread: 0.04 },
     },
     armR: {
       shoulder: { x: 0.06 + breath * 0.04, y: 0, z: -0.09 - breath * 0.02 },
-      elbow: p === 'quadrupede' ? -0.06 : -0.22 - breath * 0.04,
+      elbow: -0.22 - breath * 0.04,
       wrist: { x: 0, y: 0, z: -0.04 },
       fingers: { thumb: 0.22, index: fIdle + 0.03, middle: fIdle + 0.06, ring: fIdle + 0.1, pinky: fIdle + 0.14, spread: 0.04 },
     },
     legL: { hip: { x: -0.02, y: 0, z: 0.02 }, knee: 0.04, ankle: -0.02, toes: 0.02, wavePhase: time * 1.8, waveAmp: 0.08 },
     legR: { hip: { x: 0.02, y: 0, z: -0.02 }, knee: 0.04, ankle: -0.02, toes: 0.02, wavePhase: time * 1.8 + Math.PI, waveAmp: 0.08 },
     tail: scorpTail,
-    wingL: { x: 0, y: -0.08 + breath * 0.06, z: 0.04 + breath * 0.03 },
-    wingR: { x: 0, y: 0.08 - breath * 0.06, z: -0.04 - breath * 0.03 },
+    wingL: { x: 0, y: 0.16 + breath * 0.05, z: 0.04 + breath * 0.03 },
+    wingR: { x: 0, y: -0.16 - breath * 0.05, z: -0.04 - breath * 0.03 },
     clothAirflow: [Math.sin(time * 0.9) * 0.4, 0, -0.55],
   });
 }
@@ -2209,8 +2252,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.36 - 0.06, y: 0.06, z: 0.05 }, knee: -(0.1 + liftL * 0.44), ankle: liftL * 0.32 - Math.max(0, -sL) * 0.16, toes: -liftL * 0.45 + Math.max(0, -sL) * 0.24, wavePhase: w, waveAmp: 0.2 },
       legR: { hip: { x: -sR * 0.36 - 0.06, y: -0.06, z: -0.05 }, knee: -(0.1 + liftR * 0.44), ankle: liftR * 0.32 - Math.max(0, -sR) * 0.16, toes: -liftR * 0.45 + Math.max(0, -sR) * 0.24, wavePhase: w + Math.PI, waveAmp: 0.2 },
       tail: tailWave(time, 6.2, 0.14, 0.22 + headBob * 0.08, 0.08),
-      wingL: { x: 0.1, y: -0.22 + Math.sin(w * 2) * 0.16, z: 0.12 + Math.sin(w * 2) * 0.1 },
-      wingR: { x: 0.1, y: 0.22 - Math.sin(w * 2) * 0.16, z: -0.12 - Math.sin(w * 2) * 0.1 },
+      wingL: { x: 0.1, y: 0.24 + Math.sin(w * 2) * 0.12, z: 0.12 + Math.sin(w * 2) * 0.1 },
+      wingR: { x: 0.1, y: -0.24 - Math.sin(w * 2) * 0.12, z: -0.12 - Math.sin(w * 2) * 0.1 },
       clothAirflow: [sL * 0.8, 0.1, -2.5],
       airHeight: Math.max(0, bob * 0.7),
       stepPulseL: stepContactPulse(w),
@@ -2288,39 +2331,42 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       spine: { x: -pitchTilt * 0.5, y: -lateralFlex * 0.85, z: weightShiftX * 0.9 },
       chest: { x: 0.025, y: -lateralFlex * 0.45, z: 0 },
       head: { x: headPitch, y: lateralFlex * 0.45, z: -weightShiftX * 0.5 },
-      // Patas dianteiras (cotovelo dobra + para trás, punho dobra + recolhendo a pata sob o braço no balanço!)
-      armL: {
-        shoulder: { x: -lf.sweep * 0.44, y: 0, z: 0.04 },
-        elbow: 0.08 + lf.lift * 0.62,
-        wrist: { x: lf.lift * 0.54 - lf.drive * 0.2, y: 0, z: 0 },
-        fingers: CLAW_FINGERS,
-      },
-      armR: {
-        shoulder: { x: -rf.sweep * 0.44, y: 0, z: -0.04 },
-        elbow: 0.08 + rf.lift * 0.62,
-        wrist: { x: rf.lift * 0.54 - rf.drive * 0.2, y: 0, z: 0 },
-        fingers: CLAW_FINGERS,
-      },
+      // Patas dianteiras (flexão anatômica real de lobo/canino: cotovelo dobra NEGATIVO para frente/cima no balanço;
+      // no apoio, punho compensa 100% da inclinação do tronco+ombro+cotovelo mantendo a pata 100% plana no solo!)
+      armL: (() => {
+        const chestPitch = pitchTilt * 0.5 + 0.025;
+        const shX = -lf.sweep * 0.36;
+        const elbX = -0.06 - lf.lift * 0.52;
+        const wriX = lf.inStance ? clamp(-(chestPitch + shX + elbX), -0.45, 0.45) : lf.lift * 0.52;
+        return { shoulder: { x: shX, y: 0, z: 0.025 }, elbow: elbX, wrist: { x: wriX, y: 0, z: 0 }, fingers: CLAW_FINGERS };
+      })(),
+      armR: (() => {
+        const chestPitch = pitchTilt * 0.5 + 0.025;
+        const shX = -rf.sweep * 0.36;
+        const elbX = -0.06 - rf.lift * 0.52;
+        const wriX = rf.inStance ? clamp(-(chestPitch + shX + elbX), -0.45, 0.45) : rf.lift * 0.52;
+        return { shoulder: { x: shX, y: 0, z: -0.025 }, elbow: elbX, wrist: { x: wriX, y: 0, z: 0 }, fingers: CLAW_FINGERS };
+      })(),
       // Patas traseiras (joelho flexiona + no balanço, jarrete flexiona - limpando o solo e estende no impulso!)
       legL: {
-        hip: { x: -lh.sweep * 0.46, y: 0, z: 0.035 },
-        knee: 0.1 + lh.lift * 0.64,
-        ankle: -lh.lift * 0.44 + lh.drive * 0.28,
-        toes: lh.lift * 0.24 - lh.drive * 0.46,
+        hip: { x: -lh.sweep * 0.4, y: 0, z: 0.03 },
+        knee: 0.08 + lh.lift * 0.52,
+        ankle: -lh.lift * 0.42 + lh.drive * 0.24,
+        toes: lh.lift * 0.2 - lh.drive * 0.4,
         wavePhase: w,
         waveAmp: 0.2,
       },
       legR: {
-        hip: { x: -rh.sweep * 0.46, y: 0, z: -0.035 },
-        knee: 0.1 + rh.lift * 0.64,
-        ankle: -rh.lift * 0.44 + rh.drive * 0.28,
-        toes: rh.lift * 0.24 - rh.drive * 0.46,
+        hip: { x: -rh.sweep * 0.4, y: 0, z: -0.03 },
+        knee: 0.08 + rh.lift * 0.52,
+        ankle: -rh.lift * 0.42 + rh.drive * 0.24,
+        toes: rh.lift * 0.2 - rh.drive * 0.4,
         wavePhase: w + Math.PI,
         waveAmp: 0.2,
       },
       tail: tailWave(time, 5.0, 0.26, 0.05, 0.06),
-      wingL: { x: 0.06, y: -0.14 + Math.sin(w * 2) * 0.07, z: 0.08 },
-      wingR: { x: 0.06, y: 0.14 - Math.sin(w * 2) * 0.07, z: -0.08 },
+      wingL: { x: 0.06, y: 0.2 + Math.sin(w * 2) * 0.07, z: 0.08 },
+      wingR: { x: 0.06, y: -0.2 - Math.sin(w * 2) * 0.07, z: -0.08 },
       clothAirflow: [weightShiftX * 14, 0, -2.6],
       stepPulseL: Math.max(stepContactPulse(w), stepContactPulse(w - Math.PI * 0.5) * 0.7),
       stepPulseR: Math.max(stepContactPulse(w - Math.PI), stepContactPulse(w - Math.PI * 1.5) * 0.7),
@@ -2408,8 +2454,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.56, y: 0, z: 0.03 }, knee: 0.14 + liftL * 0.78, ankle: -liftL * 0.45, toes: -Math.max(0, -sL) * 0.35 + liftL * 0.22, wavePhase: w, waveAmp: 0.7 },
       legR: { hip: { x: -sR * 0.56, y: 0, z: -0.03 }, knee: 0.14 + liftR * 0.78, ankle: -liftR * 0.45, toes: -Math.max(0, -sR) * 0.35 + liftR * 0.22, wavePhase: w + Math.PI, waveAmp: 0.7 },
       tail: tailWave(time, 5.8, 0.3, -0.06, 0.08),
-      wingL: { x: 0.06, y: -0.16, z: 0.08 },
-      wingR: { x: 0.06, y: 0.16, z: -0.08 },
+      wingL: { x: 0.06, y: 0.18, z: 0.08 },
+      wingR: { x: 0.06, y: -0.18, z: -0.08 },
       clothAirflow: [sL * 0.7, 0.1, -3.6],
       stepPulseL: stepContactPulse(w),
       stepPulseR: stepContactPulse(w + Math.PI),
@@ -2451,8 +2497,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -0.22 + carve * 0.18, y: 0, z: 0.08 }, knee: 0.32, ankle: -0.12, toes: 0, wavePhase: 0, waveAmp: 0 },
       legR: { hip: { x: -0.22 - carve * 0.18, y: 0, z: -0.08 }, knee: 0.32, ankle: -0.12, toes: 0, wavePhase: 0, waveAmp: 0 },
       tail: tailWave(time, 3.0, 0.26),
-      wingL: { x: 0.1, y: -0.2, z: 0.1 },
-      wingR: { x: 0.1, y: 0.2, z: -0.1 },
+      wingL: { x: 0.1, y: 0.22, z: 0.1 },
+      wingR: { x: 0.1, y: -0.22, z: -0.1 },
       clothAirflow: [carve * 1.4, 0.1, -4.4],
     });
   }
@@ -2472,8 +2518,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.24, y: 0, z: 0.06 }, knee: 0.2, ankle: 0.22, toes: 0.16, wavePhase: time * 3.6, waveAmp: 0.55 },
       legR: { hip: { x: 0.32, y: 0, z: -0.06 }, knee: 0.28, ankle: 0.24, toes: 0.16, wavePhase: time * 3.6 + Math.PI, waveAmp: 0.55 },
       tail: tailWave(time, 3.4, 0.24, -0.14),
-      wingL: { x: 0.14, y: -0.28 + Math.sin(time * 3.1) * 0.12, z: 0.16 },
-      wingR: { x: 0.14, y: 0.28 - Math.sin(time * 3.1) * 0.12, z: -0.16 },
+      wingL: { x: 0.14, y: 0.28 + Math.sin(time * 3.1) * 0.1, z: 0.16 },
+      wingR: { x: 0.14, y: -0.28 - Math.sin(time * 3.1) * 0.1, z: -0.16 },
       clothAirflow: [sway * 1.6, 0.2, -5.8],
       thrusterPulse: p === 'foguete' ? 0.78 : 0.52,
       airHeight: 0.42,
@@ -2545,8 +2591,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.78 },
       legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.78 },
       tail: tailWave(time, 5.8, 0.34),
-      wingL: { x: 0.06, y: -0.18, z: 0.1 },
-      wingR: { x: 0.06, y: 0.18, z: -0.1 },
+      wingL: { x: 0.06, y: 0.2, z: 0.1 },
+      wingR: { x: 0.06, y: -0.2, z: -0.1 },
       clothAirflow: [s * 1.4, 0, -3.4],
       stepPulseL: stepContactPulse(w),
       snake,
@@ -2569,8 +2615,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.42, y: 0, z: 0.04 }, knee: (1 - bounce) * 0.65 + 0.1, ankle: -0.15, toes: 0.15, wavePhase: w, waveAmp: 0.2 },
       legR: { hip: { x: sL * 0.42, y: 0, z: -0.04 }, knee: (1 - bounce) * 0.65 + 0.1, ankle: -0.15, toes: 0.15, wavePhase: w + Math.PI, waveAmp: 0.2 },
       tail: tailWave(time, 5.6, 0.25),
-      wingL: { x: 0.08, y: -0.18 - bounce * 0.12, z: 0.1 },
-      wingR: { x: 0.08, y: 0.18 + bounce * 0.12, z: -0.1 },
+      wingL: { x: 0.08, y: 0.2 + bounce * 0.12, z: 0.1 },
+      wingR: { x: 0.08, y: -0.2 - bounce * 0.12, z: -0.1 },
       clothAirflow: [sL * 0.7, -bounce * 1.2, -3.0],
       airHeight: bounce * 0.25,
       stepPulseL: stepContactPulse(w + Math.PI * 0.5),
@@ -2594,8 +2640,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.24 + kick * 0.34, y: 0, z: 0.06 }, knee: 0.22 + Math.max(0, -kick) * 0.38, ankle: 0.38, toes: 0.25, wavePhase: w, waveAmp: 0.72 },
       legR: { hip: { x: 0.24 - kick * 0.34, y: 0, z: -0.06 }, knee: 0.22 + Math.max(0, kick) * 0.38, ankle: 0.38, toes: 0.25, wavePhase: w + Math.PI, waveAmp: 0.72 },
       tail: tailWave(time, 5.2, 0.38, -0.12, 0.08),
-      wingL: { x: 0.16, y: -0.28 + glide * 0.12, z: 0.12 },
-      wingR: { x: 0.16, y: 0.28 - glide * 0.12, z: -0.12 },
+      wingL: { x: 0.16, y: 0.28 + glide * 0.1, z: 0.12 },
+      wingR: { x: 0.16, y: -0.28 - glide * 0.1, z: -0.12 },
       clothAirflow: [glide * 0.9, 0.3, -4.6],
       thrusterPulse: 0.55,
       airHeight: 0.34,
@@ -2603,23 +2649,38 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'voo_alado') {
-    // VOO PLANADO: navega no ar inclinado à frente com batimentos amplos e elegantes das asas dorsais!
+    // VOO PLANADO: navega no ar inclinado à frente com batimentos amplos e elegantes das asas dorsais PARA TRÁS!
     const w = time * 4.8;
     const flap = Math.sin(w);
     const bank = Math.sin(w * 0.5);
+    const birdLegs = ctx.locomotion === 'ave_reversa';
     return makePose({
       rootOffset: [bank * 0.06, 0.36 + Math.sin(w - 0.7) * 0.065, 0],
-      pelvis: { x: 0.42, y: bank * 0.1, z: -bank * 0.14 },
+      pelvis: { x: 0.38, y: bank * 0.1, z: -bank * 0.14 },
       spine: { x: 0.1, y: -bank * 0.05, z: bank * 0.06 },
       chest: { x: 0.08 - flap * 0.05, y: 0, z: 0 },
-      head: { x: -0.46, y: bank * 0.08, z: -bank * 0.04 },
-      armL: { shoulder: { x: 0.26, y: 0.1, z: 0.28 + flap * 0.08 }, elbow: -0.3, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-      armR: { shoulder: { x: 0.26, y: -0.1, z: -0.28 - flap * 0.08 }, elbow: -0.3, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-      legL: { hip: { x: 0.26 + Math.sin(w) * 0.06, y: 0, z: 0.05 }, knee: 0.34, ankle: 0.35, toes: 0.22, wavePhase: w, waveAmp: 0.15 },
-      legR: { hip: { x: 0.18 - Math.sin(w) * 0.06, y: 0, z: -0.05 }, knee: 0.24, ankle: 0.32, toes: 0.22, wavePhase: w + Math.PI, waveAmp: 0.15 },
+      head: { x: -0.44, y: bank * 0.08, z: -bank * 0.04 },
+      armL: { shoulder: { x: 0.18, y: 0.08, z: 0.24 + flap * 0.06 }, elbow: -0.32, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
+      armR: { shoulder: { x: 0.18, y: -0.08, z: -0.24 - flap * 0.06 }, elbow: -0.32, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
+      legL: {
+        hip: { x: (birdLegs ? -0.12 : 0.26) + Math.sin(w) * 0.06, y: 0, z: 0.05 },
+        knee: birdLegs ? -0.38 : 0.34,
+        ankle: birdLegs ? 0.28 : 0.35,
+        toes: birdLegs ? -0.22 : 0.22,
+        wavePhase: w,
+        waveAmp: 0.15,
+      },
+      legR: {
+        hip: { x: (birdLegs ? -0.06 : 0.18) - Math.sin(w) * 0.06, y: 0, z: -0.05 },
+        knee: birdLegs ? -0.28 : 0.24,
+        ankle: birdLegs ? 0.24 : 0.32,
+        toes: birdLegs ? -0.22 : 0.22,
+        wavePhase: w + Math.PI,
+        waveAmp: 0.15,
+      },
       tail: tailWave(time, 4.8, 0.22, -0.16, 0.08),
-      wingL: { x: 0.16 + flap * 0.1, y: -0.3 - flap * 0.56, z: 0.18 + flap * 0.44 },
-      wingR: { x: 0.16 + flap * 0.1, y: 0.3 + flap * 0.56, z: -0.18 - flap * 0.44 },
+      wingL: { x: 0.16 + flap * 0.08, y: 0.34 + flap * 0.24, z: 0.18 + flap * 0.42 },
+      wingR: { x: 0.16 + flap * 0.08, y: -0.34 - flap * 0.24, z: -0.18 - flap * 0.42 },
       clothAirflow: [bank * 1.1, -1.2, -5.2],
       thrusterPulse: 0.36,
       airHeight: 0.52,
@@ -2656,8 +2717,8 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
     legL: { hip: { x: -sL * 0.44, y: 0, z: 0.02 }, knee: 0.08 + liftL * 0.56, ankle: -liftL * 0.34 + Math.max(0, -sL) * 0.18, toes: -Math.max(0, -sL) * 0.42 + liftL * 0.2, wavePhase: w, waveAmp: 0.34 },
     legR: { hip: { x: -sR * 0.44, y: 0, z: -0.02 }, knee: 0.08 + liftR * 0.56, ankle: -liftR * 0.34 + Math.max(0, -sR) * 0.18, toes: -Math.max(0, -sR) * 0.42 + liftR * 0.2, wavePhase: w + Math.PI, waveAmp: 0.34 },
     tail: tailWave(time, 4.4, 0.3, 0.04, 0.04),
-    wingL: { x: 0.04, y: -0.14 + Math.sin(w * 2) * 0.08, z: 0.06 },
-    wingR: { x: 0.04, y: 0.14 - Math.sin(w * 2) * 0.08, z: -0.06 },
+    wingL: { x: 0.04, y: 0.18 + Math.sin(w * 2) * 0.08, z: 0.06 },
+    wingR: { x: 0.04, y: -0.18 - Math.sin(w * 2) * 0.08, z: -0.06 },
     clothAirflow: [sL * 0.6, 0, -2.4],
     airHeight: Math.max(0, bob * 0.8),
     stepPulseL: stepContactPulse(w),
@@ -2692,8 +2753,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.56 - 0.1, y: 0.04, z: 0.06 }, knee: -(0.12 + liftL * 0.62), ankle: liftL * 0.38 - Math.max(0, -sL) * 0.22, toes: -liftL * 0.5 + Math.max(0, -sL) * 0.3, wavePhase: w, waveAmp: 0.3 },
       legR: { hip: { x: -sR * 0.56 - 0.1, y: -0.04, z: -0.06 }, knee: -(0.12 + liftR * 0.62), ankle: liftR * 0.38 - Math.max(0, -sR) * 0.22, toes: -liftR * 0.5 + Math.max(0, -sR) * 0.3, wavePhase: w + Math.PI, waveAmp: 0.3 },
       tail: tailWave(time, 11.2, 0.18, -0.06, 0.12),
-      wingL: { x: 0.18, y: -0.45 + flap * 0.42, z: 0.25 + flap * 0.35 },
-      wingR: { x: 0.18, y: 0.45 - flap * 0.42, z: -0.25 - flap * 0.35 },
+      wingL: { x: 0.18, y: 0.45 + flap * 0.28, z: 0.25 + flap * 0.35 },
+      wingR: { x: 0.18, y: -0.45 - flap * 0.28, z: -0.25 - flap * 0.35 },
       clothAirflow: [sL * 1.2, 0.35, -7.2],
       airHeight: clamp(bob * 1.3, 0, 1),
       stepPulseL: stepContactPulse(w),
@@ -2758,6 +2819,19 @@ function evalRun(time: number, ctx: RigContext): RigPose {
     const headX = -(pelvisX + spineX + chestX) * 0.85 - 0.05;
     const leadYaw = (rf.sweep - lf.sweep) * 0.05;
 
+    // Cinemática canina/felina real nas patas dianteiras (elbow < 0 recolhe sob o peito; carpo nivela 100% plano no apoio!)
+    const chestWorldPitch = pelvisX + spineX + chestX;
+    const armLShX = -lf.sweep * 0.72 - 0.04;
+    const armLElb = -0.08 - lf.lift * 0.78;
+    const armLWristX = lf.inStance
+      ? clamp(-(chestWorldPitch + armLShX + armLElb), -0.52, 0.52)
+      : lf.lift * 0.65;
+    const armRShX = -rf.sweep * 0.72 - 0.04;
+    const armRElb = -0.08 - rf.lift * 0.78;
+    const armRWristX = rf.inStance
+      ? clamp(-(chestWorldPitch + armRShX + armRElb), -0.52, 0.52)
+      : rf.lift * 0.65;
+
     return makePose({
       rootOffset: [leadYaw * 0.25, flightY, -collected * 0.04],
       pelvis: { x: pelvisX, y: leadYaw, z: 0 },
@@ -2765,36 +2839,36 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       chest: { x: chestX, y: -leadYaw * 0.4, z: 0 },
       head: { x: headX, y: 0, z: 0 },
       armL: {
-        shoulder: { x: -lf.sweep * 0.88 - 0.06, y: 0, z: 0.06 },
-        elbow: 0.1 + lf.lift * 0.92,
-        wrist: { x: lf.lift * 0.72 - lf.drive * 0.25, y: 0, z: 0 },
+        shoulder: { x: armLShX, y: 0, z: 0.05 },
+        elbow: armLElb,
+        wrist: { x: armLWristX, y: 0, z: 0 },
         fingers: CLAW_FINGERS,
       },
       armR: {
-        shoulder: { x: -rf.sweep * 0.88 - 0.06, y: 0, z: -0.06 },
-        elbow: 0.1 + rf.lift * 0.92,
-        wrist: { x: rf.lift * 0.72 - rf.drive * 0.25, y: 0, z: 0 },
+        shoulder: { x: armRShX, y: 0, z: -0.05 },
+        elbow: armRElb,
+        wrist: { x: armRWristX, y: 0, z: 0 },
         fingers: CLAW_FINGERS,
       },
       legL: {
-        hip: { x: -lh.sweep * 0.92 + 0.04, y: 0, z: 0.05 },
-        knee: 0.12 + lh.lift * 0.96,
-        ankle: -lh.lift * 0.56 + lh.drive * 0.42,
-        toes: lh.lift * 0.28 - lh.drive * 0.58,
+        hip: { x: -lh.sweep * 0.88 + 0.04, y: 0, z: 0.05 },
+        knee: 0.12 + lh.lift * 0.92,
+        ankle: -lh.lift * 0.54 + lh.drive * 0.38,
+        toes: lh.lift * 0.28 - lh.drive * 0.52,
         wavePhase: w,
         waveAmp: 0.3,
       },
       legR: {
-        hip: { x: -rh.sweep * 0.92 + 0.04, y: 0, z: -0.05 },
-        knee: 0.12 + rh.lift * 0.96,
-        ankle: -rh.lift * 0.56 + rh.drive * 0.42,
-        toes: rh.lift * 0.28 - rh.drive * 0.58,
+        hip: { x: -rh.sweep * 0.88 + 0.04, y: 0, z: -0.05 },
+        knee: 0.12 + rh.lift * 0.92,
+        ankle: -rh.lift * 0.54 + rh.drive * 0.38,
+        toes: rh.lift * 0.28 - rh.drive * 0.52,
         wavePhase: w - 0.95,
         waveAmp: 0.3,
       },
       tail: tailWave(time, 9.8, 0.16, -0.14 + collected * 0.16, 0.12),
-      wingL: { x: 0.2, y: -0.45 - collected * 0.28, z: 0.22 - collected * 0.2 },
-      wingR: { x: 0.2, y: 0.45 + collected * 0.28, z: -0.22 + collected * 0.2 },
+      wingL: { x: 0.2, y: 0.45 + collected * 0.22, z: 0.22 - collected * 0.2 },
+      wingR: { x: 0.2, y: -0.45 - collected * 0.22, z: -0.22 + collected * 0.2 },
       clothAirflow: [0, 0.45, -9.8],
       airHeight: clamp((flightY + 0.03) * 1.65, 0, 1),
       stepPulseL: Math.max(stepContactPulse(w), stepContactPulse(w - 4.1) * 0.8),
@@ -2881,8 +2955,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.84, y: 0, z: 0.04 }, knee: 0.18 + Math.max(0, Math.cos(w)) * 1.0, ankle: -0.35, toes: 0.15, wavePhase: w, waveAmp: 1.05 },
       legR: { hip: { x: -sR * 0.84, y: 0, z: -0.04 }, knee: 0.18 + Math.max(0, Math.cos(w - 0.4)) * 1.0, ankle: -0.35, toes: 0.15, wavePhase: w + Math.PI, waveAmp: 1.05 },
       tail: tailWave(time, 9.8, 0.28, -0.16, 0.1),
-      wingL: { x: 0.18, y: -0.38, z: 0.18 },
-      wingR: { x: 0.18, y: 0.38, z: -0.18 },
+      wingL: { x: 0.18, y: 0.38, z: 0.18 },
+      wingR: { x: 0.18, y: -0.38, z: -0.18 },
       clothAirflow: [0, 0.45, -9.6],
       airHeight: clamp(bound * 1.4, 0, 1),
       stepPulseL: stepContactPulse(w),
@@ -2922,8 +2996,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -0.34, y: 0, z: 0.1 }, knee: 0.56, ankle: -0.24, toes: 0, wavePhase: 0, waveAmp: 0 },
       legR: { hip: { x: -0.34, y: 0, z: -0.1 }, knee: 0.56, ankle: -0.24, toes: 0, wavePhase: 0, waveAmp: 0 },
       tail: tailWave(time, 6, 0.2, -0.18),
-      wingL: { x: 0.2, y: -0.45, z: 0.18 },
-      wingR: { x: 0.2, y: 0.45, z: -0.18 },
+      wingL: { x: 0.2, y: 0.45, z: 0.18 },
+      wingR: { x: 0.2, y: -0.45, z: -0.18 },
       clothAirflow: [carve * 2.2, 0.35, -9.8],
     });
   }
@@ -2942,8 +3016,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.36, y: 0, z: 0.06 }, knee: 0.16, ankle: 0.35, toes: 0.25, wavePhase: time * 4, waveAmp: 0.1 },
       legR: { hip: { x: 0.42, y: 0, z: -0.06 }, knee: 0.22, ankle: 0.35, toes: 0.25, wavePhase: time * 4 + Math.PI, waveAmp: 0.1 },
       tail: tailWave(time, 8, 0.16, -0.22),
-      wingL: { x: 0.26, y: -0.58, z: 0.22 },
-      wingR: { x: 0.26, y: 0.58, z: -0.22 },
+      wingL: { x: 0.26, y: 0.58, z: 0.22 },
+      wingR: { x: 0.26, y: -0.58, z: -0.22 },
       clothAirflow: [bank * 2.5, 0.5, -12.0],
       thrusterPulse: 1.0,
       airHeight: 0.62,
@@ -2976,8 +3050,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w * 1.4, waveAmp: 1.0 },
       legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w * 1.4 + 0.88, waveAmp: 1.0 },
       tail: tailWave(time, 9.5, 0.25, -0.2),
-      wingL: { x: 0.18, y: -0.45, z: 0.14 },
-      wingR: { x: 0.18, y: 0.45, z: -0.14 },
+      wingL: { x: 0.18, y: 0.45, z: 0.14 },
+      wingR: { x: 0.18, y: -0.45, z: -0.14 },
       clothAirflow: [bank * 2.0, 0.4, -10.5 - surge * 3.0],
       thrusterPulse: 0.35 + surge * 0.65,
       airHeight: 0.46,
@@ -3012,8 +3086,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.96 },
       legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.96 },
       tail: tailWave(time, 10.6, 0.44),
-      wingL: { x: 0.16, y: -0.36, z: 0.14 },
-      wingR: { x: 0.16, y: 0.36, z: -0.14 },
+      wingL: { x: 0.16, y: 0.36, z: 0.14 },
+      wingR: { x: 0.16, y: -0.36, z: -0.14 },
       clothAirflow: [s * 2.4, 0.2, -8.4],
       stepPulseL: stepContactPulse(w),
       snake,
@@ -3035,8 +3109,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -sL * 0.72, y: 0, z: 0.05 }, knee: (1 - bounce) * 0.95 + 0.12, ankle: -0.2, toes: 0.25, wavePhase: w, waveAmp: 0.4 },
       legR: { hip: { x: sL * 0.72, y: 0, z: -0.05 }, knee: (1 - bounce) * 0.95 + 0.12, ankle: -0.2, toes: 0.25, wavePhase: w + Math.PI, waveAmp: 0.4 },
       tail: tailWave(time, 8.2, 0.26, -0.1),
-      wingL: { x: 0.16, y: -0.35 - bounce * 0.2, z: 0.2 },
-      wingR: { x: 0.16, y: 0.35 + bounce * 0.2, z: -0.2 },
+      wingL: { x: 0.16, y: 0.35 + bounce * 0.2, z: 0.2 },
+      wingR: { x: 0.16, y: -0.35 - bounce * 0.2, z: -0.2 },
       clothAirflow: [sL * 1.2, -bounce * 2.0, -7.8],
       airHeight: clamp(bounce * 0.5, 0, 1),
       stepPulseL: stepContactPulse(w + Math.PI * 0.5),
@@ -3060,8 +3134,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: 0.16 + kick * 0.24, y: 0, z: 0.04 }, knee: 0.12 + Math.max(0, -kick) * 0.28, ankle: 0.48, toes: 0.32, wavePhase: w, waveAmp: 0.96 },
       legR: { hip: { x: 0.16 - kick * 0.24, y: 0, z: -0.04 }, knee: 0.12 + Math.max(0, kick) * 0.28, ankle: 0.48, toes: 0.32, wavePhase: w + Math.PI, waveAmp: 0.96 },
       tail: tailWave(time, 9.4, 0.46, -0.18, 0.1),
-      wingL: { x: 0.26, y: -0.52, z: 0.08 },
-      wingR: { x: 0.26, y: 0.52, z: -0.08 },
+      wingL: { x: 0.26, y: 0.52, z: 0.08 },
+      wingR: { x: 0.26, y: -0.52, z: -0.08 },
       clothAirflow: [roll * 1.4, 0.4, -9.2],
       thrusterPulse: 0.92,
       airHeight: 0.48,
@@ -3069,10 +3143,11 @@ function evalRun(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'voo_alado') {
-    // MERGULHO AÉREO: arrancada aerodinâmica de alta velocidade com asas anguladas e batimento vigoroso!
+    // MERGULHO AÉREO: arrancada aerodinâmica de alta velocidade com asas anguladas para trás e batimento vigoroso!
     const w = time * 8.2;
     const flap = Math.sin(w);
     const bank = Math.sin(w * 0.4);
+    const birdLegs = ctx.locomotion === 'ave_reversa';
     return makePose({
       rootOffset: [bank * 0.08, 0.44 + Math.sin(w - 0.5) * 0.05, 0.05],
       pelvis: { x: 0.78, y: bank * 0.12, z: -bank * 0.22 },
@@ -3081,11 +3156,11 @@ function evalRun(time: number, ctx: RigContext): RigPose {
       head: { x: -0.78, y: bank * 0.08, z: -bank * 0.06 },
       armL: { shoulder: { x: 0.54, y: 0.08, z: 0.22 }, elbow: -0.2, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
       armR: { shoulder: { x: 0.54, y: -0.08, z: -0.22 }, elbow: -0.2, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-      legL: { hip: { x: 0.24, y: 0, z: 0.04 }, knee: 0.26, ankle: 0.42, toes: 0.28, wavePhase: w, waveAmp: 0.18 },
-      legR: { hip: { x: 0.18, y: 0, z: -0.04 }, knee: 0.2, ankle: 0.4, toes: 0.28, wavePhase: w + Math.PI, waveAmp: 0.18 },
+      legL: { hip: { x: 0.24, y: 0, z: 0.04 }, knee: birdLegs ? -0.28 : 0.26, ankle: 0.42, toes: 0.28, wavePhase: w, waveAmp: 0.18 },
+      legR: { hip: { x: 0.18, y: 0, z: -0.04 }, knee: birdLegs ? -0.22 : 0.2, ankle: 0.4, toes: 0.28, wavePhase: w + Math.PI, waveAmp: 0.18 },
       tail: tailWave(time, 8.2, 0.24, -0.22, 0.08),
-      wingL: { x: 0.28 + flap * 0.12, y: -0.48 - flap * 0.42, z: 0.22 + flap * 0.34 },
-      wingR: { x: 0.28 + flap * 0.12, y: 0.48 + flap * 0.42, z: -0.22 - flap * 0.34 },
+      wingL: { x: 0.22 + flap * 0.1, y: 0.36 + flap * 0.24, z: 0.22 + flap * 0.34 },
+      wingR: { x: 0.22 + flap * 0.1, y: -0.36 - flap * 0.24, z: -0.22 - flap * 0.34 },
       clothAirflow: [bank * 1.6, -0.8, -9.8],
       thrusterPulse: 0.68,
       airHeight: 0.66,
@@ -3122,8 +3197,8 @@ function evalRun(time: number, ctx: RigContext): RigPose {
     legL: { hip: { x: -sL * 0.78, y: 0, z: 0.03 }, knee: 0.14 + liftL * 0.96, ankle: -liftL * 0.45 + Math.max(0, -sL) * 0.35, toes: -Math.max(0, -sL) * 0.62 + liftL * 0.3, wavePhase: w, waveAmp: 0.56 },
     legR: { hip: { x: -sR * 0.78, y: 0, z: -0.03 }, knee: 0.14 + liftR * 0.96, ankle: -liftR * 0.45 + Math.max(0, -sR) * 0.35, toes: -Math.max(0, -sR) * 0.62 + liftR * 0.3, wavePhase: w + Math.PI, waveAmp: 0.56 },
     tail: tailWave(time, 8.2, 0.28, -0.1, 0.1),
-    wingL: { x: 0.18, y: -0.42 + Math.sin(w * 2) * 0.12, z: 0.14 },
-    wingR: { x: 0.18, y: 0.42 - Math.sin(w * 2) * 0.12, z: -0.14 },
+    wingL: { x: 0.18, y: 0.42 + Math.sin(w * 2) * 0.12, z: 0.14 },
+    wingR: { x: 0.18, y: -0.42 - Math.sin(w * 2) * 0.12, z: -0.14 },
     clothAirflow: [sL * 1.1, 0.35, -7.8],
     airHeight: clamp(bob * 1.4 + 0.06, 0, 1),
     stepPulseL: stepContactPulse(w),
@@ -3135,6 +3210,7 @@ function evalRun(time: number, ctx: RigContext): RigPose {
 function evalJump(time: number, ctx: RigContext): RigPose {
   const lp = ctx.locomotionProfile;
   const bird = lp === 'ave';
+  const birdLegs = bird || ctx.locomotion === 'ave_reversa';
   const quad = lp === 'quadrupede';
   const isTank = lp === 'tanque';
   const isSpring = lp === 'mola';
@@ -3190,12 +3266,12 @@ function evalJump(time: number, ctx: RigContext): RigPose {
   const armShoulderL = bird
     ? { x: 0.12, y: -0.1, z: 0.45 + wingFlap * 0.85 }
     : quad
-      ? { x: -tuck * 0.85 + crouch * 0.35, y: 0, z: 0.1 }
+      ? { x: -tuck * 0.68 + crouch * 0.22, y: 0, z: 0.06 }
       : { x: crouch * 0.55 - tuck * 1.15, y: 0, z: 0.18 + tuck * 0.48 };
   const armShoulderR = bird
     ? { x: 0.12, y: 0.1, z: -0.45 - wingFlap * 0.85 }
     : quad
-      ? { x: -tuck * 0.85 + crouch * 0.35, y: 0, z: -0.1 }
+      ? { x: -tuck * 0.68 + crouch * 0.22, y: 0, z: -0.06 }
       : { x: crouch * 0.55 - tuck * 1.15, y: 0, z: -0.18 - tuck * 0.48 };
 
   return makePose({
@@ -3206,27 +3282,27 @@ function evalJump(time: number, ctx: RigContext): RigPose {
     head: { x: -crouch * 0.25 + tuck * 0.14, y: 0, z: 0 },
     armL: {
       shoulder: armShoulderL,
-      elbow: bird ? -0.22 + wingFlap * 0.25 : -0.35 - crouch * 0.55 - tuck * 0.35,
-      wrist: { x: -tuck * 0.2, y: 0, z: 0.1 },
-      fingers: { thumb: curlF, index: curlF, middle: curlF, ring: curlF, pinky: curlF, spread: spreadF },
+      elbow: bird ? -0.22 + wingFlap * 0.25 : quad ? -0.12 - crouch * 0.42 - tuck * 0.62 : -0.35 - crouch * 0.55 - tuck * 0.35,
+      wrist: quad ? { x: tuck * 0.58 + crouch * 0.14, y: 0, z: 0 } : { x: -tuck * 0.2, y: 0, z: 0.1 },
+      fingers: quad ? CLAW_FINGERS : { thumb: curlF, index: curlF, middle: curlF, ring: curlF, pinky: curlF, spread: spreadF },
     },
     armR: {
       shoulder: armShoulderR,
-      elbow: bird ? -0.22 + wingFlap * 0.25 : -0.35 - crouch * 0.55 - tuck * 0.35,
-      wrist: { x: -tuck * 0.2, y: 0, z: -0.1 },
-      fingers: { thumb: curlF, index: curlF, middle: curlF, ring: curlF, pinky: curlF, spread: spreadF },
+      elbow: bird ? -0.22 + wingFlap * 0.25 : quad ? -0.12 - crouch * 0.42 - tuck * 0.62 : -0.35 - crouch * 0.55 - tuck * 0.35,
+      wrist: quad ? { x: tuck * 0.58 + crouch * 0.14, y: 0, z: 0 } : { x: -tuck * 0.2, y: 0, z: -0.1 },
+      fingers: quad ? CLAW_FINGERS : { thumb: curlF, index: curlF, middle: curlF, ring: curlF, pinky: curlF, spread: spreadF },
     },
     legL: {
-      hip: { x: quad ? tuck * 0.72 - crouch * 0.45 : -crouch * 0.65 - tuck * 0.52, y: 0, z: 0.08 + tuck * 0.08 },
-      knee: (bird ? -1 : 1) * (crouch * 1.15 + tuck * (quad ? 0.35 : 0.95)),
+      hip: { x: quad ? tuck * 0.68 - crouch * 0.4 : -crouch * 0.65 - tuck * 0.52, y: 0, z: 0.08 + tuck * 0.08 },
+      knee: (birdLegs ? -1 : 1) * (crouch * 1.15 + tuck * (quad ? 0.35 : 0.95)),
       ankle: -crouch * 0.45 + tuck * 0.42,
       toes: -crouch * 0.25 + tuck * 0.48,
       wavePhase: time * 8,
       waveAmp: isSpider ? 0.2 + tuck * 0.85 : 0.25 + tuck * 0.45,
     },
     legR: {
-      hip: { x: quad ? tuck * 0.72 - crouch * 0.45 : -crouch * 0.65 - tuck * 0.42, y: 0, z: -0.08 - tuck * 0.08 },
-      knee: (bird ? -1 : 1) * (crouch * 1.15 + tuck * (quad ? 0.35 : 0.8)),
+      hip: { x: quad ? tuck * 0.68 - crouch * 0.4 : -crouch * 0.65 - tuck * 0.42, y: 0, z: -0.08 - tuck * 0.08 },
+      knee: (birdLegs ? -1 : 1) * (crouch * 1.15 + tuck * (quad ? 0.35 : 0.8)),
       ankle: -crouch * 0.45 + tuck * 0.38,
       toes: -crouch * 0.25 + tuck * 0.44,
       wavePhase: time * 8 + 1.5,
@@ -3278,8 +3354,8 @@ function evalJump(time: number, ctx: RigContext): RigPose {
       { x: -tuck * 0.15, y: Math.sin(time * 5 - 1.2) * 0.18, z: 0 },
       { x: -tuck * 0.12, y: Math.sin(time * 5 - 1.8) * 0.2, z: 0 },
     ],
-    wingL: { x: 0.12, y: -0.25 - wingFlap, z: 0.24 + wingFlap * 0.55 },
-    wingR: { x: 0.12, y: 0.25 + wingFlap, z: -0.24 - wingFlap * 0.55 },
+    wingL: { x: 0.12, y: Math.max(0.08, 0.34 + wingFlap * 0.26), z: 0.24 + wingFlap * 0.45 },
+    wingR: { x: 0.12, y: Math.min(-0.08, -0.34 - wingFlap * 0.26), z: -0.24 - wingFlap * 0.45 },
     clothAirflow: [0, -airVelY, -2.2 - tuck * 3.8],
     thrusterPulse: isRocket || isAquatic || isWingedFlyer || lp === 'tentaculos' ? clamp(tuck * 1.3 + crouch * 0.3, 0, 1) : 0,
     airHeight: clamp(jumpY / Math.max(0.3, maxH), 0, 1),
@@ -3364,11 +3440,11 @@ function armStrikePose(
     };
   }
   if (kind === 'pata') {
-    // Pata feral de quadrúpede: patada curva com garras estendidas!
+    // Pata feral de quadrúpede: patada curva com flexão natural de cotovelo (< 0) e garras estendidas!
     return {
-      shoulder: { x: -0.42 - swing * 1.15, y: -sideSign * swing * 0.38, z: sideSign * (0.12 + swing * 0.25) },
-      elbow: -0.2 + swing * 0.55,
-      wrist: { x: -0.35 + swing * 0.5, y: 0, z: 0 },
+      shoulder: { x: -0.34 - swing * 0.92, y: -sideSign * swing * 0.28, z: sideSign * (0.08 + swing * 0.2) },
+      elbow: -0.48 + swing * 0.36,
+      wrist: { x: 0.22 - swing * 0.14, y: 0, z: 0 },
       fingers: CLAW_FINGERS,
     };
   }
@@ -3392,6 +3468,7 @@ function armStrikePose(
 function evalCombat(time: number, ctx: RigContext): RigPose {
   const lp = ctx.locomotionProfile;
   const bird = lp === 'ave';
+  const birdLegs = bird || ctx.locomotion === 'ave_reversa';
 
   // Primata (Macaco): batida no peito + esmagamento duplo feroz com braços longos!
   if (lp === 'macaco' && ctx.meleeLeft === 'punho' && ctx.meleeRight === 'punho') {
@@ -3447,8 +3524,8 @@ function evalCombat(time: number, ctx: RigContext): RigPose {
       legL: { hip: { x: -0.18 - hop * 0.65, y: 0.08, z: 0.08 }, knee: -(0.35 + hop * 0.45), ankle: 0.2, toes: -0.35 * hop, wavePhase: time * 8, waveAmp: 0.2 },
       legR: { hip: { x: -0.18 - hop * 0.45, y: -0.08, z: -0.08 }, knee: -(0.35 + hop * 0.35), ankle: 0.2, toes: -0.35 * hop, wavePhase: time * 8 + Math.PI, waveAmp: 0.2 },
       tail: tailWave(time, 10, 0.2, 0.28 + flap * 0.1),
-      wingL: { x: 0.15, y: -0.35 + flap * 0.45, z: 0.28 + flap * 0.35 },
-      wingR: { x: 0.15, y: 0.35 - flap * 0.45, z: -0.28 - flap * 0.35 },
+      wingL: { x: 0.15, y: Math.max(0.08, 0.38 + flap * 0.26), z: 0.28 + flap * 0.35 },
+      wingR: { x: 0.15, y: Math.min(-0.08, -0.38 - flap * 0.26), z: -0.28 - flap * 0.35 },
       clothAirflow: [0, 0.3, -4.5],
       strikePulse,
       strikeSource: 'head',
@@ -3529,7 +3606,14 @@ function evalCombat(time: number, ctx: RigContext): RigPose {
     head: { x: -0.14 + strikePulse * 0.06, y: -twist * 0.88 + 0.1, z: 0 },
     armR: armStrikePose(ctx.meleeRight, rightSwing, leftSwing, time, -1),
     armL: armStrikePose(ctx.meleeLeft, leftSwing, rightSwing, time, 1),
-    legL: { hip: { x: -0.34 - lunge * 0.55, y: 0.14, z: 0.12 }, knee: (bird ? -1 : 1) * (0.46 + strikePulse * 0.14), ankle: -0.16, toes: -0.12, wavePhase: time * 6, waveAmp: 0.32 },
+    legL: {
+      hip: { x: isQuad ? -0.18 - lunge * 0.24 : -0.34 - lunge * 0.55, y: isQuad ? 0.04 : 0.14, z: isQuad ? 0.06 : 0.12 },
+      knee: (birdLegs ? -1 : 1) * ((isQuad ? 0.24 : 0.46) + strikePulse * 0.14),
+      ankle: -0.16,
+      toes: -0.12,
+      wavePhase: time * 6,
+      waveAmp: 0.32,
+    },
     ...(lp === 'cobra'
       ? {
           snake: {
@@ -3554,10 +3638,17 @@ function evalCombat(time: number, ctx: RigContext): RigPose {
           },
         }
       : {}),
-    legR: { hip: { x: 0.26 + lunge * 0.5, y: -0.18, z: -0.12 }, knee: (bird ? -1 : 1) * (0.36 + strikePulse * 0.12), ankle: -0.22, toes: -0.22, wavePhase: time * 6 + Math.PI, waveAmp: 0.32 },
+    legR: {
+      hip: { x: isQuad ? 0.12 + lunge * 0.22 : 0.26 + lunge * 0.5, y: isQuad ? -0.04 : -0.18, z: isQuad ? -0.06 : -0.12 },
+      knee: (birdLegs ? -1 : 1) * ((isQuad ? 0.2 : 0.36) + strikePulse * 0.12),
+      ankle: -0.22,
+      toes: -0.22,
+      wavePhase: time * 6 + Math.PI,
+      waveAmp: 0.32,
+    },
     tail: tailWave(time, 6.2, 0.38 + strikePulse * 0.42, 0.08),
-    wingL: { x: 0.1, y: -0.34 - Math.max(0, rightSwing) * 0.34, z: 0.26 },
-    wingR: { x: 0.1, y: 0.34 + Math.max(0, leftSwing) * 0.34, z: -0.26 },
+    wingL: { x: 0.1, y: 0.34 + Math.max(0, rightSwing) * 0.26, z: 0.24 },
+    wingR: { x: 0.1, y: -0.34 - Math.max(0, leftSwing) * 0.26, z: -0.24 },
     clothAirflow: [-twist * 10.5, 0.5, -3.8 - strikePulse * 5.8],
     strikePulse,
     strikeSource,
@@ -3573,6 +3664,7 @@ function evalFire(time: number, ctx: RigContext): RigPose {
 
   const lp = ctx.locomotionProfile;
   const bird = lp === 'ave';
+  const birdLegs = bird || ctx.locomotion === 'ave_reversa';
   const isQuad = lp === 'quadrupede';
   const hasL = ctx.rangedLeft !== 'none';
   const hasR = ctx.rangedRight !== 'none';
@@ -3615,10 +3707,10 @@ function evalFire(time: number, ctx: RigContext): RigPose {
   const offhandGuard = (mode: ArmMode, sideSign: 1 | -1): ArmPose => {
     if (isQuad) {
       return {
-        shoulder: { x: -0.16, y: sideSign * 0.12, z: sideSign * 0.22 },
-        elbow: 0.12,
-        wrist: ZERO_EULER,
-        fingers: CLENCHED_FINGERS,
+        shoulder: { x: -0.1, y: sideSign * 0.04, z: sideSign * 0.06 },
+        elbow: -0.1,
+        wrist: { x: 0.14, y: 0, z: 0 },
+        fingers: CLAW_FINGERS,
       };
     }
     if (mode === 'escudo') {
@@ -3688,11 +3780,11 @@ function evalFire(time: number, ctx: RigContext): RigPose {
     head: { x: 0.06 + totalRecoil * 0.08, y: hasL && !hasR ? 0.14 : hasR && !hasL ? -0.14 : -0.04, z: 0 },
     armR,
     armL,
-    legL: { hip: { x: -0.24, y: 0.12, z: 0.1 }, knee: (bird ? -1 : 1) * 0.34, ankle: -0.1, toes: -0.06, wavePhase: time * 2.5, waveAmp: 0.12 },
-    legR: { hip: { x: 0.22, y: -0.14, z: -0.1 }, knee: (bird ? -1 : 1) * 0.28, ankle: -0.18, toes: -0.14, wavePhase: time * 2.5 + Math.PI, waveAmp: 0.12 },
+    legL: { hip: { x: -0.24, y: 0.12, z: 0.1 }, knee: (birdLegs ? -1 : 1) * 0.34, ankle: -0.1, toes: -0.06, wavePhase: time * 2.5, waveAmp: 0.12 },
+    legR: { hip: { x: 0.22, y: -0.14, z: -0.1 }, knee: (birdLegs ? -1 : 1) * 0.28, ankle: -0.18, toes: -0.14, wavePhase: time * 2.5 + Math.PI, waveAmp: 0.12 },
     tail: tailWave(time, 2.6, 0.14, -0.08 - totalRecoil * 0.12),
-    wingL: { x: 0.06, y: -0.26 - totalRecoil * 0.18, z: 0.18 },
-    wingR: { x: 0.06, y: 0.26 + totalRecoil * 0.18, z: -0.18 },
+    wingL: { x: 0.06, y: 0.28 + totalRecoil * 0.18, z: 0.18 },
+    wingR: { x: 0.06, y: -0.28 - totalRecoil * 0.18, z: -0.18 },
     clothAirflow: [(recoilR - recoilL) * 1.8, 0.25, -4.6 - totalRecoil * 6.8],
     firePulseL,
     firePulseR,
@@ -3705,6 +3797,7 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
   const kind = ctx.tailAttackKind;
   const lp = ctx.locomotionProfile;
   const bird = lp === 'ave';
+  const birdLegs = bird || ctx.locomotion === 'ave_reversa';
 
   if (kind === 'escorpiao') {
     // ATAQUE DE FERRÃO DE ESCORPIÃO:
@@ -3725,8 +3818,8 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
       head: { x: -0.26 - strike * 0.14, y: 0, z: 0 },
       armL: { shoulder: { x: -0.58, y: 0.24, z: 0.34 }, elbow: -0.82, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
       armR: { shoulder: { x: -0.58, y: -0.24, z: -0.34 }, elbow: -0.82, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: { x: -0.38, y: 0.15, z: 0.14 }, knee: (bird ? -1 : 1) * 0.56, ankle: -0.18, toes: -0.1, wavePhase: time * 4, waveAmp: 0.2 },
-      legR: { hip: { x: 0.24, y: -0.15, z: -0.14 }, knee: (bird ? -1 : 1) * 0.42, ankle: -0.22, toes: -0.15, wavePhase: time * 4 + Math.PI, waveAmp: 0.2 },
+      legL: { hip: { x: -0.38, y: 0.15, z: 0.14 }, knee: (birdLegs ? -1 : 1) * 0.56, ankle: -0.18, toes: -0.1, wavePhase: time * 4, waveAmp: 0.2 },
+      legR: { hip: { x: 0.24, y: -0.15, z: -0.14 }, knee: (birdLegs ? -1 : 1) * 0.42, ankle: -0.22, toes: -0.15, wavePhase: time * 4 + Math.PI, waveAmp: 0.2 },
       // A cauda de escorpião ampliada já se ergue BEM acima da cabeça;
       // no preparo recua tensionando o arco alto atrás do dorso, e na estocada chicoteia POR CIMA do crânio projetando o ferrão à frente!
       tail: [
@@ -3736,8 +3829,8 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
         { x: -coil * 0.04 + strike * 0.2, y: 0, z: 0 },
         { x: coil * 0.06 + strike * 0.28, y: 0, z: 0 },
       ],
-      wingL: { x: 0.1, y: -0.35 - strike * 0.24, z: 0.26 },
-      wingR: { x: 0.1, y: 0.35 + strike * 0.24, z: -0.26 },
+      wingL: { x: 0.1, y: 0.35 + strike * 0.22, z: 0.26 },
+      wingR: { x: 0.1, y: -0.35 - strike * 0.22, z: -0.26 },
       clothAirflow: [0, 0.5, -3.5 - strike * 7.2],
       strikePulse: tailStrikePulse,
       strikeSource: 'tail',
@@ -3761,8 +3854,8 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
     head: { x: -0.14, y: -yawSweep * 0.48, z: 0 },
     armL: { shoulder: { x: -0.52, y: 0.18, z: 0.35 + whip * 0.28 }, elbow: -0.65, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
     armR: { shoulder: { x: -0.52, y: -0.18, z: -0.35 - whip * 0.28 }, elbow: -0.65, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-    legL: { hip: { x: -0.28, y: 0.18, z: 0.14 }, knee: (bird ? -1 : 1) * 0.44, ankle: -0.16, toes: -0.1, wavePhase: time * 7, waveAmp: 0.35 },
-    legR: { hip: { x: 0.26, y: -0.18, z: -0.14 }, knee: (bird ? -1 : 1) * 0.36, ankle: -0.2, toes: -0.12, wavePhase: time * 7 + Math.PI, waveAmp: 0.35 },
+    legL: { hip: { x: -0.28, y: 0.18, z: 0.14 }, knee: (birdLegs ? -1 : 1) * 0.44, ankle: -0.16, toes: -0.1, wavePhase: time * 7, waveAmp: 0.35 },
+    legR: { hip: { x: 0.26, y: -0.18, z: -0.14 }, knee: (birdLegs ? -1 : 1) * 0.36, ankle: -0.2, toes: -0.12, wavePhase: time * 7 + Math.PI, waveAmp: 0.35 },
     tail: [
       { x: 0.14 + pitchSmash, y: yawSweep * 0.52, z: 0 },
       { x: 0.12 + pitchSmash, y: yawSweep * 0.66, z: 0 },
@@ -3770,8 +3863,8 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
       { x: 0.04 + pitchSmash, y: yawSweep * 0.88, z: 0 },
       { x: pitchSmash, y: yawSweep * 0.98, z: 0 },
     ],
-    wingL: { x: 0.1, y: -0.32, z: 0.26 },
-    wingR: { x: 0.1, y: 0.32, z: -0.26 },
+    wingL: { x: 0.1, y: 0.32, z: 0.26 },
+    wingR: { x: 0.1, y: -0.32, z: -0.26 },
     clothAirflow: [-yawSweep * 7.2, 0.3, -4.5],
     strikePulse: tailStrikePulse,
     strikeSource: 'tail',
@@ -3796,21 +3889,24 @@ function evalFlight(time: number, ctx: RigContext): RigPose {
     (isJet || isInsect ? 0 : flap * (isMembrane ? 0.08 : 0.05));
   const bank = Math.sin(time * (isJetWings ? 2.4 : 1.8)) * (isJetWings ? 0.24 : 0.16);
 
+  const birdLegs = ctx.locomotionProfile === 'ave' || ctx.locomotion === 'ave_reversa';
+
+  // Convenção Three.js: wingL (+X) varre para TRÁS (-Z) com y > 0; wingR (-X) varre para TRÁS (-Z) com y < 0!
   const wingL: EulerPose = isJetWings
-    ? { x: 0.05, y: -0.58, z: 0.06 - bank * 0.15 }
+    ? { x: 0.05, y: 0.56, z: 0.06 - bank * 0.15 }
     : isInsect
-      ? { x: 0.16, y: -0.26 - flap * 0.42, z: 0.28 + flap * 0.48 }
+      ? { x: 0.16, y: 0.28 + flap * 0.2, z: 0.28 + flap * 0.48 }
       : isMembrane
-        ? { x: 0.14, y: -0.36 - flap * 0.72, z: 0.24 + flap * 0.68 }
-        : { x: 0.12, y: -0.32 - flap * 0.58, z: 0.22 + flap * 0.56 };
+        ? { x: 0.14, y: 0.36 + flap * 0.28, z: 0.24 + flap * 0.62 }
+        : { x: 0.12, y: 0.34 + flap * 0.24, z: 0.22 + flap * 0.54 };
 
   const wingR: EulerPose = isJetWings
-    ? { x: 0.05, y: 0.58, z: -0.06 - bank * 0.15 }
+    ? { x: 0.05, y: -0.56, z: -0.06 - bank * 0.15 }
     : isInsect
-      ? { x: 0.16, y: 0.26 + flap * 0.42, z: -0.28 - flap * 0.48 }
+      ? { x: 0.16, y: -0.28 - flap * 0.2, z: -0.28 - flap * 0.48 }
       : isMembrane
-        ? { x: 0.14, y: 0.36 + flap * 0.72, z: -0.24 - flap * 0.68 }
-        : { x: 0.12, y: 0.32 + flap * 0.58, z: -0.22 - flap * 0.56 };
+        ? { x: 0.14, y: -0.36 - flap * 0.28, z: -0.24 - flap * 0.62 }
+        : { x: 0.12, y: -0.34 - flap * 0.24, z: -0.22 - flap * 0.54 };
 
   return makePose({
     rootOffset: [Math.sin(time * (isJetWings ? 2.4 : 1.8)) * (isJetWings ? 0.14 : 0.1), hover, 0],
@@ -3824,8 +3920,8 @@ function evalFlight(time: number, ctx: RigContext): RigPose {
     armR: hasWingArms
       ? { shoulder: { x: 0.08, y: 0.1, z: -0.52 - flap * 0.72 }, elbow: -0.18 + flap * 0.28, wrist: ZERO_EULER, fingers: RELAXED_FINGERS }
       : { shoulder: { x: isJetWings ? 0.42 : 0.28, y: 0, z: -0.36 - Math.sin(time * 3.1) * 0.08 }, elbow: -0.32, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-    legL: { hip: { x: isJetWings ? 0.36 : 0.22, y: 0, z: 0.08 }, knee: ctx.locomotionProfile === 'ave' ? -0.45 : 0.35, ankle: 0.32, toes: 0.22, wavePhase: time * 4, waveAmp: 0.18 },
-    legR: { hip: { x: isJetWings ? 0.42 : 0.32, y: 0, z: -0.08 }, knee: ctx.locomotionProfile === 'ave' ? -0.52 : 0.48, ankle: 0.36, toes: 0.24, wavePhase: time * 4 + Math.PI, waveAmp: 0.18 },
+    legL: { hip: { x: isJetWings ? 0.36 : 0.22, y: 0, z: 0.08 }, knee: birdLegs ? -0.45 : 0.35, ankle: 0.32, toes: 0.22, wavePhase: time * 4, waveAmp: 0.18 },
+    legR: { hip: { x: isJetWings ? 0.42 : 0.32, y: 0, z: -0.08 }, knee: birdLegs ? -0.52 : 0.48, ankle: 0.36, toes: 0.24, wavePhase: time * 4 + Math.PI, waveAmp: 0.18 },
     tail: tailWave(time, isJetWings ? 6.5 : 4.5, isJetWings ? 0.14 : 0.24, -0.14),
     wingL,
     wingR,
@@ -3840,6 +3936,7 @@ function evalHeadAttack(time: number, ctx: RigContext): RigPose {
   const kind = ctx.headAttackKind;
   const lp = ctx.locomotionProfile;
   const bird = lp === 'ave';
+  const birdLegs = bird || ctx.locomotion === 'ave_reversa';
 
   if (kind === 'bicada') {
     // 3 bicadas ultrarrápidas com pescoço e asas em equilíbrio!
@@ -3854,11 +3951,11 @@ function evalHeadAttack(time: number, ctx: RigContext): RigPose {
       head: { x: -0.15 + peck * 0.65, y: 0, z: 0 },
       armL: { shoulder: { x: 0.28, y: -0.15, z: 0.42 + peck * 0.48 }, elbow: -0.3, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
       armR: { shoulder: { x: 0.28, y: 0.15, z: -0.42 - peck * 0.48 }, elbow: -0.3, wrist: ZERO_EULER, fingers: RELAXED_FINGERS },
-      legL: { hip: { x: -0.22, y: 0.08, z: 0.08 }, knee: bird ? -0.35 : 0.35, ankle: 0.15, toes: 0.1, wavePhase: time * 6, waveAmp: 0.2 },
-      legR: { hip: { x: 0.18, y: -0.08, z: -0.08 }, knee: bird ? -0.28 : 0.28, ankle: 0.1, toes: 0.1, wavePhase: time * 6 + Math.PI, waveAmp: 0.2 },
+      legL: { hip: { x: -0.22, y: 0.08, z: 0.08 }, knee: birdLegs ? -0.35 : 0.35, ankle: 0.15, toes: 0.1, wavePhase: time * 6, waveAmp: 0.2 },
+      legR: { hip: { x: 0.18, y: -0.08, z: -0.08 }, knee: birdLegs ? -0.28 : 0.28, ankle: 0.1, toes: 0.1, wavePhase: time * 6 + Math.PI, waveAmp: 0.2 },
       tail: tailWave(time, 8, 0.14, 0.24 + peck * 0.15),
-      wingL: { x: 0.12, y: -0.3 - peck * 0.25, z: 0.24 + peck * 0.22 },
-      wingR: { x: 0.12, y: 0.3 + peck * 0.25, z: -0.24 - peck * 0.22 },
+      wingL: { x: 0.12, y: 0.32 + peck * 0.22, z: 0.24 + peck * 0.22 },
+      wingR: { x: 0.12, y: -0.32 - peck * 0.22, z: -0.24 - peck * 0.22 },
       clothAirflow: [0, 0.2, -4.0 - peck * 3.5],
       strikePulse: pulse,
       strikeSource: 'head',
@@ -3882,11 +3979,11 @@ function evalHeadAttack(time: number, ctx: RigContext): RigPose {
       head: { x: -lift * 0.56 + slam * 0.62, y: sweep * 0.68, z: sweep * 0.32 },
       armL: { shoulder: { x: -0.22 + slam * 0.38, y: 0.16, z: 0.38 }, elbow: -0.58, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
       armR: { shoulder: { x: -0.22 + slam * 0.38, y: -0.16, z: -0.38 }, elbow: -0.58, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-      legL: { hip: { x: -0.32, y: 0.12, z: 0.12 }, knee: (bird ? -1 : 1) * 0.48, ankle: -0.15, toes: -0.08, wavePhase: time * 5, waveAmp: 0.24 },
-      legR: { hip: { x: 0.26, y: -0.12, z: -0.12 }, knee: (bird ? -1 : 1) * 0.4, ankle: -0.18, toes: -0.1, wavePhase: time * 5 + Math.PI, waveAmp: 0.24 },
+      legL: { hip: { x: -0.32, y: 0.12, z: 0.12 }, knee: (birdLegs ? -1 : 1) * 0.48, ankle: -0.15, toes: -0.08, wavePhase: time * 5, waveAmp: 0.24 },
+      legR: { hip: { x: 0.26, y: -0.12, z: -0.12 }, knee: (birdLegs ? -1 : 1) * 0.4, ankle: -0.18, toes: -0.1, wavePhase: time * 5 + Math.PI, waveAmp: 0.24 },
       tail: tailWave(time, 6.2, 0.22, -0.08),
-      wingL: { x: 0.1, y: -0.34 - slam * 0.2, z: 0.28 },
-      wingR: { x: 0.1, y: 0.34 + slam * 0.2, z: -0.28 },
+      wingL: { x: 0.1, y: 0.34 + slam * 0.2, z: 0.28 },
+      wingR: { x: 0.1, y: -0.34 - slam * 0.2, z: -0.28 },
       clothAirflow: [sweep * 4.5, 0.3, -4.2 - slam * 6.2],
       strikePulse: pulse,
       strikeSource: 'head',
@@ -3909,11 +4006,11 @@ function evalHeadAttack(time: number, ctx: RigContext): RigPose {
       head: { x: -0.06 + charge * 0.06 - beam * 0.14 + jitter, y: jitter * 0.7, z: 0 },
       armL: { shoulder: { x: 0.22 - beam * 0.25, y: 0.14, z: 0.42 + beam * 0.22 }, elbow: -0.62, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
       armR: { shoulder: { x: 0.22 - beam * 0.25, y: -0.14, z: -0.42 - beam * 0.22 }, elbow: -0.62, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-      legL: { hip: { x: -0.3, y: 0.14, z: 0.14 }, knee: (bird ? -1 : 1) * 0.46, ankle: -0.14, toes: -0.08, wavePhase: time * 3, waveAmp: 0.14 },
-      legR: { hip: { x: 0.26, y: -0.14, z: -0.14 }, knee: (bird ? -1 : 1) * 0.38, ankle: -0.18, toes: -0.1, wavePhase: time * 3 + Math.PI, waveAmp: 0.14 },
+      legL: { hip: { x: -0.3, y: 0.14, z: 0.14 }, knee: (birdLegs ? -1 : 1) * 0.46, ankle: -0.14, toes: -0.08, wavePhase: time * 3, waveAmp: 0.14 },
+      legR: { hip: { x: 0.26, y: -0.14, z: -0.14 }, knee: (birdLegs ? -1 : 1) * 0.38, ankle: -0.18, toes: -0.1, wavePhase: time * 3 + Math.PI, waveAmp: 0.14 },
       tail: tailWave(time, 4.0, 0.16, -0.1 - beam * 0.14),
-      wingL: { x: 0.12, y: -0.32 - beam * 0.3, z: 0.26 + beam * 0.24 },
-      wingR: { x: 0.12, y: 0.32 + beam * 0.3, z: -0.26 - beam * 0.24 },
+      wingL: { x: 0.12, y: 0.32 + beam * 0.24, z: 0.26 + beam * 0.24 },
+      wingR: { x: 0.12, y: -0.32 - beam * 0.24, z: -0.26 - beam * 0.24 },
       clothAirflow: [0, 0.35, -3.5 - beam * 8.5],
       strikePulse: pulse,
       strikeSource: 'head',
@@ -3937,11 +4034,11 @@ function evalHeadAttack(time: number, ctx: RigContext): RigPose {
     head: { x: hornLower + rush * 0.25 - wind * 0.24, y: 0, z: 0 },
     armL: { shoulder: { x: 0.35 + rush * 0.35, y: 0, z: 0.28 }, elbow: -0.6, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
     armR: { shoulder: { x: 0.35 + rush * 0.35, y: 0, z: -0.28 }, elbow: -0.6, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-    legL: { hip: { x: -0.35 - rush * 0.3, y: 0.1, z: 0.1 }, knee: (bird ? -1 : 1) * 0.5, ankle: -0.18, toes: -0.14, wavePhase: time * 9, waveAmp: 0.45 },
-    legR: { hip: { x: 0.32 + rush * 0.3, y: -0.1, z: -0.1 }, knee: (bird ? -1 : 1) * 0.4, ankle: -0.24, toes: -0.18, wavePhase: time * 9 + Math.PI, waveAmp: 0.45 },
+    legL: { hip: { x: -0.35 - rush * 0.3, y: 0.1, z: 0.1 }, knee: (birdLegs ? -1 : 1) * 0.5, ankle: -0.18, toes: -0.14, wavePhase: time * 9, waveAmp: 0.45 },
+    legR: { hip: { x: 0.32 + rush * 0.3, y: -0.1, z: -0.1 }, knee: (birdLegs ? -1 : 1) * 0.4, ankle: -0.24, toes: -0.18, wavePhase: time * 9 + Math.PI, waveAmp: 0.45 },
     tail: tailWave(time, 7, 0.24, -0.12),
-    wingL: { x: 0.16, y: -0.45, z: 0.2 },
-    wingR: { x: 0.16, y: 0.45, z: -0.2 },
+    wingL: { x: 0.16, y: 0.45, z: 0.2 },
+    wingR: { x: 0.16, y: -0.45, z: -0.2 },
     clothAirflow: [0, 0.4, -4.5 - rush * 7.5],
     strikePulse: pulse,
     strikeSource: 'head',
@@ -3955,7 +4052,7 @@ function evalDefense(time: number, ctx: RigContext): RigPose {
   const brace = Math.sin(time * 1.2) > 0.7 ? 0.08 : 0;
   const shieldL = ctx.meleeLeft === 'escudo';
   const shieldR = ctx.meleeRight === 'escudo';
-  const bird = ctx.locomotionProfile === 'ave';
+  const birdLegs = ctx.locomotionProfile === 'ave' || ctx.locomotion === 'ave_reversa';
 
   return makePose({
     rootOffset: [0, -0.11 - brace * 0.03, -brace * 0.06],
@@ -3969,11 +4066,11 @@ function evalDefense(time: number, ctx: RigContext): RigPose {
     armR: shieldR
       ? { shoulder: { x: -1.16, y: -0.72, z: -0.14 }, elbow: -1.28, wrist: { x: 0, y: -0.25, z: 0 }, fingers: CLENCHED_FINGERS }
       : { shoulder: { x: -0.78, y: -0.32, z: -0.18 }, elbow: -1.12, wrist: ZERO_EULER, fingers: CLENCHED_FINGERS },
-    legL: { hip: { x: -0.38, y: 0.16, z: 0.14 }, knee: (bird ? -1 : 1) * 0.56, ankle: -0.18, toes: -0.06, wavePhase: time * 2, waveAmp: 0.1 },
-    legR: { hip: { x: 0.26, y: -0.16, z: -0.14 }, knee: (bird ? -1 : 1) * 0.44, ankle: -0.22, toes: -0.08, wavePhase: time * 2 + Math.PI, waveAmp: 0.1 },
+    legL: { hip: { x: -0.38, y: 0.16, z: 0.14 }, knee: (birdLegs ? -1 : 1) * 0.56, ankle: -0.18, toes: -0.06, wavePhase: time * 2, waveAmp: 0.1 },
+    legR: { hip: { x: 0.26, y: -0.16, z: -0.14 }, knee: (birdLegs ? -1 : 1) * 0.44, ankle: -0.22, toes: -0.08, wavePhase: time * 2 + Math.PI, waveAmp: 0.1 },
     tail: tailWave(time, 2.0, 0.12, 0.1),
-    wingL: { x: 0.18, y: 0.25, z: -0.12 },
-    wingR: { x: 0.18, y: -0.25, z: 0.12 },
+    wingL: { x: 0.18, y: 0.32, z: 0.08 },
+    wingR: { x: 0.18, y: -0.32, z: -0.08 },
     clothAirflow: [0, 0, -1.2],
   });
 }
@@ -4015,6 +4112,7 @@ export interface ArmRigBones {
   readonly pinky: THREE.Bone;
   readonly skeleton: THREE.Skeleton;
   readonly sideSign: 1 | -1;
+  readonly armMode: ArmMode;
 }
 
 export interface LegRigBones {
@@ -4204,7 +4302,11 @@ export function createArmBones(side: 'esquerda' | 'direita', armMode: ArmMode): 
 
   const index = new THREE.Bone();
   index.name = `index_${suffix}`;
-  index.position.set(sideSign * 0.006, -0.095, 0.036);
+  if (armMode === 'pata') {
+    index.position.set(0, -0.085, 0.06);
+  } else {
+    index.position.set(sideSign * 0.006, -0.095, 0.036);
+  }
 
   const middle = new THREE.Bone();
   middle.name = `middle_${suffix}`;
@@ -4223,7 +4325,7 @@ export function createArmBones(side: 'esquerda' | 'direita', armMode: ArmMode): 
   hand.add(thumb, index, middle, ring, pinky);
 
   const skeleton = new THREE.Skeleton([shoulder, forearm, hand, thumb, index, middle, ring, pinky]);
-  return { root: shoulder, shoulder, forearm, hand, thumb, index, middle, ring, pinky, skeleton, sideSign };
+  return { root: shoulder, shoulder, forearm, hand, thumb, index, middle, ring, pinky, skeleton, sideSign, armMode };
 }
 
 /** Cria a cadeia de ossos da perna/pata — usa ossos IRMÃOS independentes para aranha, centopeia (1 por segmento!), tentáculos e centauro! */
@@ -4642,6 +4744,19 @@ function applyArmPose(bones: ArmRigBones, pose: ArmPose): void {
   bones.shoulder.rotation.set(pose.shoulder.x, pose.shoulder.y, pose.shoulder.z);
   bones.forearm.rotation.set(pose.elbow, 0, 0);
   bones.hand.rotation.set(pose.wrist.x, pose.wrist.y, pose.wrist.z);
+
+  if (bones.armMode === 'pata') {
+    // Pata quadrúpede: bone `index` controla os 4 dedos horizontais (+Z).
+    // NUNCA aplicar roll humanoide no eixo Z (-s * f.index ≈ ±28°), pois revira a pata de lado!
+    // No apoio no solo os dedos ficam 100% planos (0, 0, 0); apenas dobram levemente em X ao erguer no balanço.
+    const toeFlexX = pose.wrist.x > 0.28 ? clamp((pose.wrist.x - 0.28) * 0.35, 0, 0.24) : 0;
+    bones.thumb.rotation.set(0, 0, 0);
+    bones.index.rotation.set(toeFlexX, 0, 0);
+    bones.middle.rotation.set(0, 0, 0);
+    bones.ring.rotation.set(0, 0, 0);
+    bones.pinky.rotation.set(0, 0, 0);
+    return;
+  }
 
   const f = pose.fingers;
   bones.thumb.rotation.set(f.thumb * 0.35, -s * f.thumb * 0.45, -s * f.thumb * 0.55);

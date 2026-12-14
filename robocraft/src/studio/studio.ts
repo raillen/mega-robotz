@@ -7,6 +7,13 @@ import { createComponentRng, generateNextDeterministicSeed, hashStringFnv1a } fr
 import { buildRobot, recipeFromModel, rollRobot, type Robot, type RobotRecipe } from '../generators/robot.ts';
 import { GENERATOR_VERSION } from '../generators/part.ts';
 import {
+  DECAL_IDS,
+  PAINT_PATTERNS,
+  sanitizeChestNumber,
+  type DecalId,
+  type PaintPattern,
+} from '../core/materials/atlas.ts';
+import {
   DEFAULT_APPEARANCE,
   DEFAULT_PROPORTIONS,
   FINISHES,
@@ -20,9 +27,21 @@ import {
   type Finish,
   type PaletteMode,
   type ProportionKey,
+  type SignatureArmSide,
 } from '../model/appearance.ts';
 import { findModel, modelsFor } from '../model/catalog.ts';
-import { RARITIES, SLOT_IDS, VISUAL_FAMILIES, type ChassisId, type MaterialRegion, type Palette, type Rarity, type SlotId, type VisualFamily } from '../model/contract.ts';
+import {
+  RARITIES,
+  SLOT_IDS,
+  VISUAL_FAMILIES,
+  type ChassisId,
+  type MaterialRegion,
+  type Palette,
+  type PartRecipe,
+  type Rarity,
+  type SlotId,
+  type VisualFamily,
+} from '../model/contract.ts';
 import {
   ARCHETYPE_PRESETS,
   ARMOR_TIERS,
@@ -61,6 +80,15 @@ import {
   type PbrTexturePresetId,
 } from '../model/pbr-material.ts';
 import { MOTIFS } from '../model/motifs.ts';
+import {
+  DEFAULT_VFX_CONFIG,
+  VFX_CHANNEL_LABELS,
+  VFX_STYLES,
+  resolveVfxConfig,
+  type VfxChannelConfig,
+  type VfxChannelId,
+  type VfxStyle,
+} from '../model/vfx.ts';
 import { parseRecipe } from './recipe-io.ts';
 
 export interface StudioState {
@@ -90,6 +118,12 @@ export type StudioCommand =
   | { readonly type: 'cores.limparRegiao'; readonly regiao: MaterialRegion; readonly slot?: SlotId }
   | { readonly type: 'cores.sortear'; readonly seed?: string }
   | { readonly type: 'acabamento.definir'; readonly acabamento: Finish }
+  | { readonly type: 'pintura.padrao'; readonly padrao: PaintPattern }
+  | { readonly type: 'emblema.definir'; readonly decalque?: DecalId; readonly numeroPeito?: string }
+  | { readonly type: 'arma.ladoAssinatura'; readonly lado: SignatureArmSide }
+  | { readonly type: 'dano.alternar'; readonly slot: SlotId; readonly quebrada?: boolean }
+  | { readonly type: 'dano.limpar' }
+  | { readonly type: 'peca.equiparReceita'; readonly peca: PartRecipe }
   | { readonly type: 'proporcao.definir'; readonly chave: ProportionKey; readonly valor: number }
   | { readonly type: 'proporcao.padrao' }
   | { readonly type: 'proporcao.sortear'; readonly seed?: string }
@@ -100,6 +134,8 @@ export type StudioCommand =
   | { readonly type: 'pbr.imagem'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly canal: PbrMapChannel; readonly dataUrl: string | null }
   | { readonly type: 'pbr.preset'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly presetId: string }
   | { readonly type: 'pbr.limpar'; readonly slot?: SlotId; readonly regiao?: PbrRegionScope; readonly campo?: keyof PbrLayerOverride }
+  | { readonly type: 'vfx.definir'; readonly canal: VfxChannelId; readonly patch: Partial<VfxChannelConfig> & { readonly limparCor?: boolean } }
+  | { readonly type: 'vfx.padrao'; readonly canal?: VfxChannelId }
   | { readonly type: 'receita.carregar'; readonly json: string };
 
 export interface DispatchOptions {
@@ -115,6 +151,12 @@ export interface DispatchResult {
   readonly message?: string;
 }
 
+export interface HistoryEntry {
+  readonly index: number;
+  readonly label: string;
+  readonly current: boolean;
+}
+
 export interface Studio {
   readonly state: () => StudioState;
   readonly robot: () => Robot;
@@ -123,6 +165,11 @@ export interface Studio {
   readonly redo: () => boolean;
   readonly canUndo: () => boolean;
   readonly canRedo: () => boolean;
+  readonly undoLabel: () => string | null;
+  readonly redoLabel: () => string | null;
+  readonly history: () => readonly HistoryEntry[];
+  readonly historyIndex: () => number;
+  readonly jumpToHistory: (index: number) => boolean;
   /** Chamado depois de cada mudança de estado (comando, desfazer, refazer). */
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -187,17 +234,27 @@ function setPart(recipe: RobotRecipe, slot: SlotId, modelo: string, seed?: strin
   return next;
 }
 
-/** Robô de vitrine de uma família: todas as peças do mesmo motivo, braço esquerdo com a segunda arma. */
-export function familyRecipe(familia: VisualFamily, seed: string, raridade: Rarity = 'rara'): RobotRecipe {
+/** Robô de vitrine de uma família: todas as peças do mesmo motivo, respeitando o lado da arma de assinatura. */
+export function familyRecipe(
+  familia: VisualFamily,
+  seed: string,
+  raridade: Rarity = 'rara',
+  ladoArmaAssinatura: SignatureArmSide = 'direito',
+): RobotRecipe {
   const m = MOTIFS[familia];
   const pecas = {} as Record<SlotId, ReturnType<typeof recipeFromModel>>;
+  const secondaryArm: SlotId = ladoArmaAssinatura === 'esquerdo' ? 'bracoDireito' : 'bracoEsquerdo';
   for (const slot of SLOT_IDS) {
     const options = modelsFor(slot).filter((model) => model.familia === familia);
-    const model = options[slot === 'bracoEsquerdo' ? 1 % options.length : 0];
+    const model = options[slot === secondaryArm ? 1 % options.length : 0];
     if (!model) throw new Error(`A família ${familia} não tem peça de ${slot}.`);
     pecas[slot] = recipeFromModel(model, `${seed}:${slot}`, raridade);
   }
   return { nome: m.nome, chassi: m.esguio ? 'esguia' : 'larga', pecas };
+}
+
+function mirrorArmModelId(id: string, targetSlot: 'bracoDireito' | 'bracoEsquerdo'): string {
+  return targetSlot === 'bracoDireito' ? id.replace(/-BE$/, '-BD') : id.replace(/-BD$/, '-BE');
 }
 
 function randomPalette(seed: string): Palette {
@@ -626,9 +683,15 @@ function apply(state: StudioState, command: StudioCommand, defaultState: StudioS
             ...baseAppearance,
             cores: { ...baseAppearance.cores },
             coresPorEncaixe: {},
+            padraoPintura: baseAppearance.padraoPintura,
+            decalque: baseAppearance.decalque,
+            numeroPeito: baseAppearance.numeroPeito,
+            ladoArmaAssinatura: baseAppearance.ladoArmaAssinatura,
+            pecasQuebradas: [...baseAppearance.pecasQuebradas],
             proporcoes: { ...baseAppearance.proporcoes },
             personalizacao: resolveCustomization(baseAppearance.personalizacao),
             pbr: DEFAULT_PBR_CONFIG,
+            vfx: DEFAULT_VFX_CONFIG,
           },
         },
         travas: new Set(),
@@ -669,6 +732,9 @@ function apply(state: StudioState, command: StudioCommand, defaultState: StudioS
       for (const key of PROPORTION_KEYS) proporcoes[key] = nearProp(key);
       const acabamento: Finish = rng.pickOne(FINISHES);
       const modoCores: PaletteMode = rng.pickOne<PaletteMode>(['por_peca', 'unica']);
+      const padraoPintura: PaintPattern = rng.nextBoolean(0.45) ? 'solido' : rng.pickOne(PAINT_PATTERNS);
+      const decalque: DecalId = rng.nextBoolean(0.45) ? 'nenhum' : rng.pickOne(DECAL_IDS);
+      const numeroPeito = rng.nextBoolean(0.45) ? String(rng.nextInt(1, 99)).padStart(2, '0') : '';
 
       // Preserva cores individuais de encaixes travados e usa corretamente por_peca vs unica + pintura por encaixe!
       const coresPorEncaixe: Partial<Record<SlotId, Partial<Palette>>> = {};
@@ -704,20 +770,45 @@ function apply(state: StudioState, command: StudioCommand, defaultState: StudioS
         ...curApp,
         modoCores,
         acabamento,
+        padraoPintura,
+        decalque,
+        numeroPeito,
+        pecasQuebradas: [],
         cores,
         coresPorEncaixe,
         proporcoes,
         personalizacao: custom,
         pbr: rollRandomPbr(seed, curApp.pbr, state.travas),
+        vfx: resolveVfxConfig({
+          jatos: {
+            estilo: rng.nextBoolean(0.35) ? 'padrao' : rng.pickOne<VfxStyle>(VFX_STYLES),
+            intensidade: Math.round(rng.nextRange(0.95, 1.55) * 100) / 100,
+          },
+          armas: {
+            estilo: rng.nextBoolean(0.35) ? 'padrao' : rng.pickOne<VfxStyle>(VFX_STYLES),
+            intensidade: Math.round(rng.nextRange(0.95, 1.55) * 100) / 100,
+          },
+          passos: {
+            estilo: rng.nextBoolean(0.45) ? 'padrao' : rng.pickOne<VfxStyle>(VFX_STYLES),
+            intensidade: Math.round(rng.nextRange(0.9, 1.45) * 100) / 100,
+          },
+        }),
       };
       return { ...state, seed, recipe: { ...rolled, nome, chassi, pecas, aparencia } };
     }
     case 'robo.familia': {
-      const base = familyRecipe(command.familia, state.seed);
+      const curApp = appearanceOf(recipe);
+      const base = familyRecipe(command.familia, state.seed, 'rara', curApp.ladoArmaAssinatura);
       const pecas = { ...base.pecas };
       for (const slot of state.travas) pecas[slot] = recipe.pecas[slot];
       // Trocar de família volta às cores de fábrica e plano humanoide limpo.
-      const aparencia = { ...appearanceOf(recipe), cores: {}, coresPorEncaixe: {}, personalizacao: DEFAULT_CUSTOMIZATION };
+      const aparencia: Appearance = {
+        ...curApp,
+        cores: {},
+        coresPorEncaixe: {},
+        pecasQuebradas: [],
+        personalizacao: DEFAULT_CUSTOMIZATION,
+      };
       return { ...state, recipe: { ...base, pecas, aparencia } };
     }
     case 'robo.nome': {
@@ -805,6 +896,84 @@ function apply(state: StudioState, command: StudioCommand, defaultState: StudioS
     }
     case 'acabamento.definir':
       return { ...state, recipe: withAppearance(recipe, { acabamento: command.acabamento }) };
+    case 'pintura.padrao':
+      return { ...state, recipe: withAppearance(recipe, { padraoPintura: command.padrao }) };
+    case 'emblema.definir': {
+      const a = appearanceOf(recipe);
+      return {
+        ...state,
+        recipe: withAppearance(recipe, {
+          decalque: command.decalque ?? a.decalque,
+          numeroPeito: command.numeroPeito !== undefined ? sanitizeChestNumber(command.numeroPeito) : a.numeroPeito,
+        }),
+      };
+    }
+    case 'arma.ladoAssinatura': {
+      const a = appearanceOf(recipe);
+      if (command.lado === a.ladoArmaAssinatura) return state;
+      const rightModel = findModel(mirrorArmModelId(recipe.pecas.bracoEsquerdo.modelo, 'bracoDireito'));
+      const leftModel = findModel(mirrorArmModelId(recipe.pecas.bracoDireito.modelo, 'bracoEsquerdo'));
+      const nextPecas = { ...recipe.pecas };
+      if (rightModel && leftModel) {
+        nextPecas.bracoDireito = recipeFromModel(
+          rightModel,
+          recipe.pecas.bracoEsquerdo.seed,
+          recipe.pecas.bracoEsquerdo.raridade,
+          recipe.pecas.bracoEsquerdo.origem,
+        );
+        nextPecas.bracoEsquerdo = recipeFromModel(
+          leftModel,
+          recipe.pecas.bracoDireito.seed,
+          recipe.pecas.bracoDireito.raridade,
+          recipe.pecas.bracoDireito.origem,
+        );
+      }
+      const nextCustom = resolveCustomization({
+        ...a.personalizacao,
+        bracoDireito: a.personalizacao.bracoEsquerdo,
+        bracoEsquerdo: a.personalizacao.bracoDireito,
+      });
+      return {
+        ...state,
+        recipe: {
+          ...recipe,
+          pecas: nextPecas,
+          aparencia: {
+            ...a,
+            ladoArmaAssinatura: command.lado,
+            personalizacao: nextCustom,
+          },
+        },
+      };
+    }
+    case 'dano.alternar': {
+      const a = appearanceOf(recipe);
+      const set = new Set<SlotId>(a.pecasQuebradas);
+      const shouldBreak = command.quebrada ?? !set.has(command.slot);
+      if (shouldBreak) set.add(command.slot);
+      else set.delete(command.slot);
+      return {
+        ...state,
+        recipe: withAppearance(recipe, { pecasQuebradas: SLOT_IDS.filter((s) => set.has(s)) }),
+      };
+    }
+    case 'dano.limpar':
+      return { ...state, recipe: withAppearance(recipe, { pecasQuebradas: [] }) };
+    case 'peca.equiparReceita': {
+      const model = findModel(command.peca.modelo);
+      if (!model || model.encaixe !== command.peca.encaixe) {
+        return `A peça ${command.peca.modelo} não pôde ser equipada.`;
+      }
+      let next = setPart(recipe, model.encaixe, model.id, command.peca.seed, command.peca.raridade);
+      next = {
+        ...next,
+        pecas: {
+          ...next.pecas,
+          [model.encaixe]: recipeFromModel(model, command.peca.seed, command.peca.raridade, command.peca.origem),
+        },
+      };
+      return { ...state, recipe: next };
+    }
     case 'proporcao.definir': {
       const a = appearanceOf(recipe);
       return { ...state, recipe: withAppearance(recipe, { proporcoes: { ...a.proporcoes, [command.chave]: clampProportion(command.chave, command.valor) } }) };
@@ -914,11 +1083,157 @@ function apply(state: StudioState, command: StudioCommand, defaultState: StudioS
       const nextPbr = updatePbrScope(a.pbr, command.slot, scope, () => null);
       return { ...state, recipe: withAppearance(recipe, { pbr: nextPbr }) };
     }
+    case 'vfx.definir': {
+      const a = appearanceOf(recipe);
+      const curChan = a.vfx[command.canal];
+      const merged: Partial<VfxChannelConfig> = {
+        ...curChan,
+        ...command.patch,
+      };
+      if (command.patch.limparCor) {
+        delete (merged as { cor?: string }).cor;
+      }
+      const nextVfx = resolveVfxConfig({
+        ...a.vfx,
+        [command.canal]: merged,
+      });
+      return { ...state, recipe: withAppearance(recipe, { vfx: nextVfx }) };
+    }
+    case 'vfx.padrao': {
+      const a = appearanceOf(recipe);
+      if (!command.canal) {
+        return { ...state, recipe: withAppearance(recipe, { vfx: DEFAULT_VFX_CONFIG }) };
+      }
+      return {
+        ...state,
+        recipe: withAppearance(recipe, {
+          vfx: resolveVfxConfig({ ...a.vfx, [command.canal]: DEFAULT_VFX_CONFIG[command.canal] }),
+        }),
+      };
+    }
     case 'receita.carregar': {
       const parsed = parseRecipe(command.json);
       if (!parsed.recipe) return parsed.errors.join(' ');
       return { ...state, recipe: parsed.recipe, travas: new Set() };
     }
+  }
+}
+
+const COMMAND_SLOT_NAMES: Readonly<Record<SlotId, string>> = {
+  cabeca: 'Cabeça',
+  tronco: 'Tronco',
+  bracoDireito: 'Braço direito',
+  bracoEsquerdo: 'Braço esquerdo',
+  pernaDireita: 'Perna direita',
+  pernaEsquerda: 'Perna esquerda',
+  acessorio: 'Dorso',
+};
+
+const PATTERN_NAMES: Readonly<Record<PaintPattern, string>> = {
+  solido: 'Sólido',
+  listras: 'Listras',
+  camuflagem: 'Camuflagem',
+  meio_a_meio: 'Meio a meio',
+};
+
+const FINISH_NAMES: Readonly<Record<Finish, string>> = {
+  fosco: 'Fosco',
+  acetinado: 'Acetinado',
+  metalico: 'Metálico',
+};
+
+export function describeCommand(command: StudioCommand): string {
+  switch (command.type) {
+    case 'robo.restaurar':
+      return 'Restaurar padrão';
+    case 'robo.sortear':
+      return command.seed ? `Sortear seed ${command.seed}` : 'Sortear peças';
+    case 'robo.proximaSeed':
+      return 'Próxima seed';
+    case 'robo.gerarAleatorio':
+      return 'Robô aleatório';
+    case 'robo.familia':
+      return `Família: ${MOTIFS[command.familia].nome}`;
+    case 'robo.nome':
+      return `Renomear: ${command.nome.trim().slice(0, 20)}`;
+    case 'robo.armacao':
+      return `Armação: ${command.chassi === 'esguia' ? 'Esguia' : 'Larga'}`;
+    case 'robo.raridade':
+      return `Raridade: ${command.raridade}`;
+    case 'peca.trocar': {
+      const m = findModel(command.modelo);
+      return `Peça (${COMMAND_SLOT_NAMES[command.slot]}): ${m?.nome ?? command.modelo}`;
+    }
+    case 'peca.raridade':
+      return `Raridade (${COMMAND_SLOT_NAMES[command.slot]}): ${command.raridade}`;
+    case 'peca.travar':
+      return `${command.travada ? 'Travar' : 'Destravar'} ${COMMAND_SLOT_NAMES[command.slot]}`;
+    case 'peca.sortear':
+      return `Sortear ${COMMAND_SLOT_NAMES[command.slot]}`;
+    case 'peca.equiparReceita':
+      return `Equipar drop (${COMMAND_SLOT_NAMES[command.peca.encaixe]})`;
+    case 'cores.modo':
+      return `Cores: ${command.modo === 'unica' ? 'Cor única' : 'Por peça'}`;
+    case 'cores.definir':
+      return command.slot ? `Cor (${COMMAND_SLOT_NAMES[command.slot]})` : `Cor (${command.regiao})`;
+    case 'cores.paleta':
+      return command.slot ? `Paleta (${COMMAND_SLOT_NAMES[command.slot]})` : 'Aplicar paleta';
+    case 'cores.limpar':
+    case 'cores.limparRegiao':
+      return 'Limpar cores';
+    case 'cores.sortear':
+      return 'Cores aleatórias';
+    case 'acabamento.definir':
+      return `Acabamento: ${FINISH_NAMES[command.acabamento]}`;
+    case 'pintura.padrao':
+      return `Padrão: ${PATTERN_NAMES[command.padrao]}`;
+    case 'emblema.definir':
+      return command.decalque !== undefined ? `Decalque: ${command.decalque}` : `Número no peito: ${command.numeroPeito || 'nenhum'}`;
+    case 'arma.ladoAssinatura':
+      return `Assinatura: braço ${command.lado}`;
+    case 'dano.alternar':
+      return `Dano: ${COMMAND_SLOT_NAMES[command.slot]}`;
+    case 'dano.limpar':
+      return 'Reparar peças';
+    case 'proporcao.definir':
+      return `Proporção: ${command.chave}`;
+    case 'proporcao.padrao':
+      return 'Proporções padrão';
+    case 'proporcao.sortear':
+      return 'Proporções aleatórias';
+    case 'personalizacao.definir': {
+      const p = command.patch;
+      if (p.tronco?.plano) return `Plano: ${p.tronco.plano}`;
+      if (p.pernas?.locomocao) return `Locomoção: ${p.pernas.locomocao}`;
+      if (p.cabeca) return 'Personalizar cabeça';
+      if (p.cauda) return 'Personalizar cauda';
+      if (p.asas) return 'Personalizar asas';
+      if (p.dorso) return 'Personalizar dorso';
+      if (p.bracoDireito || p.bracoEsquerdo) return 'Personalizar braços';
+      return 'Personalizar corpo';
+    }
+    case 'personalizacao.preset': {
+      const preset = ARCHETYPE_PRESETS.find((item) => item.id === command.id);
+      return `Arquétipo: ${preset?.nome ?? command.id}`;
+    }
+    case 'personalizacao.padrao':
+      return 'Corpo padrão';
+    case 'pbr.definir':
+      return 'Ajustar material PBR';
+    case 'pbr.imagem':
+      return `Mapa PBR (${command.canal})`;
+    case 'pbr.preset': {
+      const preset = PBR_MATERIAL_PRESETS.find((item) => item.id === command.presetId);
+      return `Material PBR: ${preset?.nome ?? command.presetId}`;
+    }
+    case 'pbr.limpar':
+      return 'Limpar PBR';
+    case 'vfx.definir':
+      return `Partículas (${VFX_CHANNEL_LABELS[command.canal].label})`;
+    case 'vfx.padrao':
+      return command.canal ? `Restaurar VFX (${VFX_CHANNEL_LABELS[command.canal].label})` : 'Restaurar partículas VFX';
+    case 'receita.carregar':
+      return 'Carregar receita';
   }
 }
 
@@ -930,8 +1245,10 @@ export function createStudio(initialSeed = '48213', initialRecipe?: RobotRecipe)
   };
   let state: StudioState = defaultState;
   let robot = buildRobot(state.recipe);
-  const past: { state: StudioState; mergeKey: string | undefined }[] = [];
-  const future: StudioState[] = [];
+  const timeline: { state: StudioState; label: string; mergeKey: string | undefined }[] = [
+    { state: defaultState, label: 'Estado inicial', mergeKey: undefined },
+  ];
+  let cursor = 0;
   const listeners = new Set<() => void>();
   let lastMergeKey: string | undefined;
 
@@ -947,34 +1264,51 @@ export function createStudio(initialSeed = '48213', initialRecipe?: RobotRecipe)
     dispatch(command, options = {}) {
       const next = apply(state, command, defaultState);
       if (typeof next === 'string') return { ok: false, message: next };
-      const merging = options.mergeKey !== undefined && options.mergeKey === lastMergeKey && past.length > 0;
-      if (!merging) {
-        past.push({ state, mergeKey: options.mergeKey });
-        if (past.length > HISTORY_LIMIT) past.shift();
+      const label = describeCommand(command);
+      const merging =
+        options.mergeKey !== undefined &&
+        options.mergeKey === lastMergeKey &&
+        cursor > 0 &&
+        cursor === timeline.length - 1;
+      if (merging) {
+        timeline[cursor] = { state: next, label, mergeKey: options.mergeKey };
+      } else {
+        timeline.length = cursor + 1;
+        timeline.push({ state: next, label, mergeKey: options.mergeKey });
+        if (timeline.length > HISTORY_LIMIT + 1) timeline.shift();
+        cursor = timeline.length - 1;
       }
       lastMergeKey = options.mergeKey;
-      future.length = 0;
       commit(next);
       return { ok: true };
     },
     undo() {
-      const previous = past.pop();
-      if (!previous) return false;
-      future.push(state);
+      if (cursor <= 0) return false;
+      cursor -= 1;
       lastMergeKey = undefined;
-      commit(previous.state);
+      commit(timeline[cursor]!.state);
       return true;
     },
     redo() {
-      const next = future.pop();
-      if (!next) return false;
-      past.push({ state, mergeKey: undefined });
+      if (cursor >= timeline.length - 1) return false;
+      cursor += 1;
       lastMergeKey = undefined;
-      commit(next);
+      commit(timeline[cursor]!.state);
       return true;
     },
-    canUndo: () => past.length > 0,
-    canRedo: () => future.length > 0,
+    canUndo: () => cursor > 0,
+    canRedo: () => cursor < timeline.length - 1,
+    undoLabel: () => (cursor > 0 ? timeline[cursor]!.label : null),
+    redoLabel: () => (cursor < timeline.length - 1 ? timeline[cursor + 1]!.label : null),
+    history: () => timeline.map((entry, index) => ({ index, label: entry.label, current: index === cursor })),
+    historyIndex: () => cursor,
+    jumpToHistory(index: number) {
+      if (!Number.isInteger(index) || index < 0 || index >= timeline.length || index === cursor) return false;
+      cursor = index;
+      lastMergeKey = undefined;
+      commit(timeline[cursor]!.state);
+      return true;
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

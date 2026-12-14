@@ -25,7 +25,16 @@ export type CrownTrait =
   | 'crista_v'
   | 'orelhas'
   | 'pluma'
+  | 'barbatana'
+  | 'ferrao_coroa'
+  | 'olhos_aranha'
+  | 'casco_elmo'
+  | 'chifres_dragao'
+  | 'faixa_ninja'
   | 'nenhuma';
+
+/** Formato-base do crânio por motivo: redondo (clássico), achatado (predador/veloz), alongado (aerodinâmico). */
+export type SkullTrait = 'redondo' | 'achatado' | 'alongado';
 
 /** Como o robô "olha". Tokusatsu usa olhos grandes; mecha usa visor ou fenda. */
 export type EyeTrait = 'visor' | 'olhos_duplos' | 'olhos_compostos' | 'monoolho' | 'fenda';
@@ -39,7 +48,20 @@ export type ChestTrait = 'nucleo' | 'v' | 'emblema' | 'grade';
 export type ShoulderTrait = 'leve' | 'medio' | 'pesado' | 'espinhos';
 
 /** Costas: o segundo traço mais forte da silhueta, visto de cima na câmera isométrica. */
-export type BackTrait = 'asas_inseto' | 'tanques' | 'elitro' | 'asas_ave' | 'asas_morcego' | 'cauda' | 'capa';
+export type BackTrait =
+  | 'asas_inseto'
+  | 'tanques'
+  | 'elitro'
+  | 'asas_ave'
+  | 'asas_morcego'
+  | 'cauda'
+  | 'capa'
+  | 'barbatana_dorsal'
+  | 'cauda_escorpiao'
+  | 'teia_patas'
+  | 'casco_tartaruga'
+  | 'asas_dragao'
+  | 'cachecol_ninja';
 
 export type LegTrait = 'fina' | 'blindada' | 'esporao';
 
@@ -60,6 +82,8 @@ export interface MotifTraits {
   readonly bulk: number;
   /** true: armas finas e longas (atirador). false: armas grossas e curtas. */
   readonly esguio: boolean;
+  /** Formato do crânio de fábrica (redondo, achatado ou alongado). */
+  readonly cranio: SkullTrait;
   readonly coroa: CrownTrait;
   readonly olhos: EyeTrait;
   /** 2 = duas cabeças lado a lado no mesmo encaixe. */
@@ -89,6 +113,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Inseto que pica: fino, antenas, ferrão',
     bulk: 0.82,
     esguio: true,
+    cranio: 'alongado',
     coroa: 'antenas',
     olhos: 'visor',
     cabecas: 1,
@@ -108,6 +133,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Blindado de capacete: crista e tanques',
     bulk: 1.12,
     esguio: false,
+    cranio: 'redondo',
     coroa: 'crista',
     olhos: 'visor',
     cabecas: 1,
@@ -127,6 +153,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Besouro-rinoceronte: chifre único e casco',
     bulk: 1.08,
     esguio: false,
+    cranio: 'redondo',
     coroa: 'chifre',
     olhos: 'olhos_duplos',
     cabecas: 1,
@@ -146,6 +173,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Besouro-veado: pinças e olhos de inseto',
     bulk: 0.94,
     esguio: true,
+    cranio: 'alongado',
     coroa: 'pincas',
     olhos: 'olhos_compostos',
     cabecas: 1,
@@ -165,6 +193,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Ave de rapina: crista em V, bico, asas',
     bulk: 0.86,
     esguio: true,
+    cranio: 'alongado',
     coroa: 'crista_v',
     olhos: 'fenda',
     cabecas: 1,
@@ -184,6 +213,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Fera: orelhas, focinho, garras e cauda',
     bulk: 0.96,
     esguio: false,
+    cranio: 'achatado',
     coroa: 'orelhas',
     olhos: 'olhos_duplos',
     cabecas: 1,
@@ -203,6 +233,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Mito: chifres curvos e asas de morcego',
     bulk: 0.9,
     esguio: true,
+    cranio: 'alongado',
     coroa: 'chifres_curvos',
     olhos: 'fenda',
     cabecas: 1,
@@ -222,6 +253,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Armadura: pluma, viseira em fenda, capa',
     bulk: 1.1,
     esguio: false,
+    cranio: 'redondo',
     coroa: 'pluma',
     olhos: 'fenda',
     cabecas: 1,
@@ -241,6 +273,7 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     inspiracao: 'Serpente de duas cabeças: monoolhos e cauda',
     bulk: 1.0,
     esguio: false,
+    cranio: 'alongado',
     coroa: 'nenhuma',
     olhos: 'monoolho',
     cabecas: 2,
@@ -253,6 +286,126 @@ export const MOTIFS: Readonly<Record<VisualFamily, MotifTraits>> = {
     costas: 'cauda',
     perna: 'blindada',
     paleta: { placa: '#1E8F77', acento: '#F0C04A', junta: '#7F8A8A', emissivo: '#FF8A3D' },
+  },
+  tubarao: {
+    familia: 'tubarao',
+    nome: 'Tubarão',
+    inspiracao: 'Predador marinho: barbatana dorsal, mandíbula e hidro-aletas',
+    bulk: 1.04,
+    esguio: false,
+    cranio: 'achatado',
+    coroa: 'barbatana',
+    olhos: 'visor',
+    cabecas: 1,
+    mascara: 'mandibula',
+    peito: 'grade',
+    ombro: 'medio',
+    antebraco: 'alarga',
+    mao: 'garra',
+    aletaBraco: true,
+    costas: 'barbatana_dorsal',
+    perna: 'blindada',
+    paleta: { placa: '#3D7BA6', acento: '#E8F1F8', junta: '#697B8C', emissivo: '#2EF2E2' },
+  },
+  escorpiao: {
+    familia: 'escorpiao',
+    nome: 'Escorpião',
+    inspiracao: 'Aracnídeo blindado: pinças, carapaça baixa e ferrão dorsal',
+    bulk: 0.98,
+    esguio: false,
+    cranio: 'achatado',
+    coroa: 'ferrao_coroa',
+    olhos: 'olhos_compostos',
+    cabecas: 1,
+    mascara: 'mandibula',
+    peito: 'emblema',
+    ombro: 'espinhos',
+    antebraco: 'alarga',
+    mao: 'garra',
+    aletaBraco: false,
+    costas: 'cauda_escorpiao',
+    perna: 'esporao',
+    paleta: { placa: '#B8332A', acento: '#F2B938', junta: '#645A58', emissivo: '#A6FF2E' },
+  },
+  aranha: {
+    familia: 'aranha',
+    nome: 'Aranha',
+    inspiracao: 'Caçadora ágil: múltiplos olhos sensores e patas dorsais',
+    bulk: 0.88,
+    esguio: true,
+    cranio: 'redondo',
+    coroa: 'olhos_aranha',
+    olhos: 'olhos_compostos',
+    cabecas: 1,
+    mascara: 'mandibula',
+    peito: 'nucleo',
+    ombro: 'leve',
+    antebraco: 'afunila',
+    mao: 'garra',
+    aletaBraco: false,
+    costas: 'teia_patas',
+    perna: 'fina',
+    paleta: { placa: '#394052', acento: '#E03E52', junta: '#6E7585', emissivo: '#FF3864' },
+  },
+  tartaruga: {
+    familia: 'tartaruga',
+    nome: 'Tartaruga',
+    inspiracao: 'Fortaleza móvel: elmo casco e carapaça hexagonal nas costas',
+    bulk: 1.18,
+    esguio: false,
+    cranio: 'redondo',
+    coroa: 'casco_elmo',
+    olhos: 'visor',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'emblema',
+    ombro: 'pesado',
+    antebraco: 'alarga',
+    mao: 'punho',
+    aletaBraco: false,
+    costas: 'casco_tartaruga',
+    perna: 'blindada',
+    paleta: { placa: '#3C7A57', acento: '#D9A74A', junta: '#6E7872', emissivo: '#6BFFB8' },
+  },
+  dragao: {
+    familia: 'dragao',
+    nome: 'Dragão',
+    inspiracao: 'Fera lendária: chifres dracônicos, focinho e grandes asas',
+    bulk: 1.06,
+    esguio: false,
+    cranio: 'alongado',
+    coroa: 'chifres_dragao',
+    olhos: 'olhos_duplos',
+    cabecas: 1,
+    mascara: 'focinho',
+    peito: 'v',
+    ombro: 'espinhos',
+    antebraco: 'alarga',
+    mao: 'garra',
+    aletaBraco: true,
+    costas: 'asas_dragao',
+    perna: 'esporao',
+    paleta: { placa: '#C9382B', acento: '#F5C443', junta: '#726C70', emissivo: '#FFB703' },
+  },
+  ninja: {
+    familia: 'ninja',
+    nome: 'Ninja',
+    inspiracao: 'Infiltrador veloz: faixa frontal, fenda precisa e cachecol',
+    bulk: 0.84,
+    esguio: true,
+    cranio: 'achatado',
+    coroa: 'faixa_ninja',
+    olhos: 'fenda',
+    cabecas: 1,
+    mascara: 'liso',
+    peito: 'v',
+    ombro: 'leve',
+    antebraco: 'afunila',
+    mao: 'luva',
+    aletaBraco: true,
+    costas: 'cachecol_ninja',
+    perna: 'fina',
+    paleta: { placa: '#2A3548', acento: '#E63946', junta: '#687387', emissivo: '#38E8FF' },
   },
 };
 

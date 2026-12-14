@@ -49,6 +49,7 @@ import {
   type RobotStats,
   type TailType,
 } from '../model/customization.ts';
+import { computeRobotEnergy, type RobotEnergyStats } from '../model/energy-system.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import { generatePart, GENERATOR_VERSION, type PartOptions } from './part.ts';
 import { createSketch, type Lod } from './sketch.ts';
@@ -106,6 +107,8 @@ export interface Robot {
   readonly namedSockets: Readonly<Record<string, NamedSocket>>;
   /** Estatísticas derivadas ao vivo (massa, carga, energia, estabilidade, velocidade, Power Score). */
   readonly stats: RobotStats;
+  /** Telemetria detalhada de bateria e consumo de energia por subsistema (HUD Técnico). */
+  readonly energy: RobotEnergyStats;
   readonly triangleCount: number;
   readonly hash: string;
   readonly diagnostics: readonly Diagnostic[];
@@ -801,6 +804,14 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     pecas: recipe.pecas,
   });
 
+  const energy = computeRobotEnergy({
+    chassi: recipe.chassi,
+    pecas: recipe.pecas,
+    appearance,
+    pesoTotalKg: stats.peso.detalhamento.totalKg,
+    sobrecargaPeso: stats.peso.sobrecarga,
+  });
+
   return {
     recipe,
     chassis,
@@ -811,6 +822,7 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     attachments,
     namedSockets: topology.namedSockets,
     stats,
+    energy,
     triangleCount: tris,
     hash: hashMeshes(placedMeshes),
     diagnostics,

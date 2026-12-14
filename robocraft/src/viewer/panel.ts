@@ -3,6 +3,14 @@
 // sliders padronizados, color dots rápidos, editor PBR completo e controles de rig/anticolisão.
 
 import {
+  DECAL_IDS,
+  DECAL_LABELS,
+  PAINT_PATTERNS,
+  PAINT_PATTERN_LABELS,
+  type DecalId,
+  type PaintPattern,
+} from '../core/materials/atlas.ts';
+import {
   PALETTE_MODES,
   PRESET_PALETTES,
   PROPORTION_KEYS,
@@ -12,8 +20,10 @@ import {
   type Finish,
   type PaletteMode,
   type ProportionKey,
+  type SignatureArmSide,
 } from '../model/appearance.ts';
 import { findModel, modelsFor, type PartModel } from '../model/catalog.ts';
+import { rollCombatDrop, type CombatDropResult } from '../model/drop.ts';
 import { CHASSIS } from '../model/chassis.ts';
 import {
   CHASSIS_IDS,
@@ -101,6 +111,15 @@ import {
   type PbrTexturePresetId,
 } from '../model/pbr-material.ts';
 import { WEAPON_SPECS } from '../model/weapons.ts';
+import {
+  VFX_CHANNELS,
+  VFX_CHANNEL_LABELS,
+  VFX_INTENSITY_RANGE,
+  VFX_STYLES,
+  VFX_STYLE_META,
+  type VfxChannelId,
+} from '../model/vfx.ts';
+import { deleteFavorite, listFavorites, saveFavorite } from '../studio/favorites.ts';
 import type { DispatchOptions, Studio, StudioCommand } from '../studio/studio.ts';
 import type { SoundEngine } from './audio.ts';
 import { icon } from './icons.ts';
@@ -373,6 +392,9 @@ export interface AnimationControls {
   readonly getShader?: () => RenderStyle;
   readonly setShader?: (style: RenderStyle) => void;
   readonly focusPart?: (target: FocusTarget, region?: MaterialRegion) => void;
+  readonly exportPartGlb?: (slot: SlotId) => void;
+  readonly exportDropGlb?: (drop: CombatDropResult) => void;
+  readonly openTechHud?: () => void;
   readonly onResetAll?: () => void;
   readonly sound?: SoundEngine;
 }
@@ -403,14 +425,20 @@ export function createPanel(
     'armas-modo',
     'armas-mao',
     'pintura-cores',
+    'pintura-padrao',
     'pintura-pbr',
     'anim-acoes',
+    'anim-vfx',
+    'anim-energia',
+    'anim-combate',
     'anim-fisica',
   ] as const;
   const open = new Set<string>(DEFAULT_OPEN_SECTIONS);
   let paintTarget: LootSlotId | 'robo' = 'robo';
   let pbrRegion: PbrRegionScope = 'todas';
   let quiet = false;
+  let lastDrop: CombatDropResult | null = null;
+  let dropCounter = 1;
 
   const badgeEl = host.querySelector<HTMLElement>('#panel-badge');
   if (badgeEl) badgeEl.innerHTML = icon('sliders', 17);
@@ -471,7 +499,14 @@ export function createPanel(
       case 'peca.sortear':
       case 'peca.raridade':
       case 'peca.travar':
+      case 'dano.alternar':
         return { target: slotTarget(command.slot) };
+      case 'peca.equiparReceita':
+        return { target: slotTarget(command.peca.encaixe) };
+      case 'dano.limpar':
+        return { target: 'robo' };
+      case 'arma.ladoAssinatura':
+        return { target: 'bracos' };
       case 'robo.armacao':
         return { target: 'tronco' };
       case 'cores.definir':
@@ -483,7 +518,10 @@ export function createPanel(
       case 'cores.modo':
       case 'cores.sortear':
       case 'acabamento.definir':
+      case 'pintura.padrao':
         return { target: 'robo', region: 'placa' };
+      case 'emblema.definir':
+        return { target: 'tronco' };
       case 'pbr.definir':
       case 'pbr.preset':
       case 'pbr.imagem':
@@ -493,6 +531,11 @@ export function createPanel(
         if (t === 'robo') return { target: 'robo', region: r ?? 'placa' };
         return r ? { target: t, region: r } : { target: t };
       }
+      case 'vfx.definir':
+        return {
+          target: command.canal === 'jatos' ? 'dorso' : command.canal === 'armas' ? 'bracos' : 'pernas',
+        };
+      case 'vfx.padrao':
       case 'proporcao.padrao':
       case 'proporcao.sortear':
       case 'personalizacao.padrao':
@@ -507,6 +550,7 @@ export function createPanel(
   }
 
   function run(command: StudioCommand, options?: DispatchOptions): void {
+    const eventsBefore = sound?.getState().eventCount ?? 0;
     const result = studio.dispatch(command, options);
     if (!result.ok && result.message) {
       toast(result.message);
@@ -514,19 +558,31 @@ export function createPanel(
     }
     const focus = inferFocusTarget(command);
     if (focus) animControls?.focusPart?.(focus.target, focus.region);
+    const eventsAfter = sound?.getState().eventCount ?? 0;
+    const viewportPlayedAudio = eventsAfter > eventsBefore;
     if (options?.mergeKey) {
-      sound?.playSliderTick();
+      if (!viewportPlayedAudio) sound?.playSliderTick();
     } else if (command.type === 'personalizacao.preset' || command.type === 'pbr.preset') {
       sound?.playPresetPick();
     } else if (
       command.type === 'peca.trocar' ||
+      command.type === 'peca.sortear' ||
+      command.type === 'peca.equiparReceita' ||
       command.type === 'robo.familia' ||
       command.type === 'personalizacao.definir'
     ) {
-      sound?.playPartSwap();
+      if (!viewportPlayedAudio) {
+        const snapSlot =
+          command.type === 'peca.trocar' || command.type === 'peca.sortear'
+            ? command.slot
+            : command.type === 'peca.equiparReceita'
+              ? command.peca.encaixe
+              : undefined;
+        sound?.playPartSnap(snapSlot);
+      }
     } else if (command.type === 'robo.proximaSeed' || command.type === 'robo.gerarAleatorio') {
       sound?.playRandomize();
-    } else {
+    } else if (!viewportPlayedAudio) {
       sound?.playUiClick();
     }
   }
@@ -638,7 +694,7 @@ export function createPanel(
   }
 
   /** Bloco reutilizável para escolher o modelo 3D base, travar, sortear e definir raridade de um slot. */
-  function basePartPicker(slot: LootSlotId, label: string): HTMLElement[] {
+  function basePartPicker(slot: SlotId, label: string): HTMLElement[] {
     const state = studio.state();
     const robot = studio.robot();
     const headFamily = state.recipe.pecas.cabeca.familia;
@@ -667,8 +723,23 @@ export function createPanel(
     );
     diceBtn.addEventListener('click', () => run({ type: 'peca.sortear', slot }));
 
+    const exportPartBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn sm ghost',
+        title: `Exportar apenas ${label} em formato .glb`,
+        'data-export-part-slot': slot,
+      },
+      h('span', { html: icon('download', 13) }),
+      '.glb',
+    );
+    exportPartBtn.addEventListener('click', () => {
+      animControls?.exportPartGlb?.(slot);
+    });
+
     const out: HTMLElement[] = [
-      h('div', { class: 'row' }, lockBtn, diceBtn),
+      h('div', { class: 'row' }, lockBtn, diceBtn, exportPartBtn),
       h(
         'div',
         { class: 'field' },
@@ -811,6 +882,56 @@ export function createPanel(
     const next = h('button', { type: 'button', class: 'btn sm ghost' }, 'Próxima');
     next.addEventListener('click', () => run({ type: 'robo.gerarAleatorio' }));
 
+    const favorites = listFavorites();
+    const saveFavBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'save-favorite' },
+      h('span', { html: icon('check', 13) }),
+      'Salvar robô nos favoritos',
+    );
+    saveFavBtn.addEventListener('click', () => {
+      const saved = saveFavorite(state.recipe);
+      if (saved) {
+        open.add('modelos-favoritos');
+        toast(`Favorito salvo: ${saved.nome}`);
+        render();
+      } else {
+        toast('Armazenamento local indisponível.');
+      }
+    });
+
+    const favContent = (): HTMLElement[] => {
+      const items: HTMLElement[] = [h('div', { class: 'row' }, saveFavBtn)];
+      if (favorites.length === 0) {
+        items.push(h('p', { class: 'hint' }, 'Nenhum favorito salvo neste navegador ainda.'));
+      } else {
+        const list = h('div', { class: 'fav-list' });
+        for (const fav of favorites) {
+          const loadBtn = h('button', { type: 'button', class: 'btn sm', 'data-fav-load': fav.id }, 'Abrir');
+          loadBtn.addEventListener('click', () => {
+            run({ type: 'receita.carregar', json: fav.json });
+            toast(`Favorito carregado: ${fav.nome}`);
+          });
+          const delBtn = iconButton('trash', `Excluir favorito ${fav.nome}`, () => {
+            deleteFavorite(fav.id);
+            toast(`Favorito removido: ${fav.nome}`);
+            render();
+          });
+          const savedLabel = new Date(fav.salvoEm).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+          list.append(
+            h(
+              'div',
+              { class: 'fav-item' },
+              h('div', { class: 'fav-meta' }, h('strong', {}, fav.nome), h('small', { class: 'mono' }, `Salvo em ${savedLabel}`)),
+              h('div', { class: 'fav-actions' }, loadBtn, delBtn),
+            ),
+          );
+        }
+        items.push(list);
+      }
+      return items;
+    };
+
     return [
       h(
         'div',
@@ -823,6 +944,12 @@ export function createPanel(
         ),
         filterRow,
         presetGrid,
+      ),
+      section(
+        'modelos-favoritos',
+        'Favoritos no navegador',
+        favorites.length > 0 ? `${favorites.length} robô(s) salvo(s)` : 'Salve suas receitas favoritas',
+        favContent,
       ),
       section('modelos-seed', 'Seed determinística', `Código atual #${state.seed}`, () => [
         h('div', { class: 'seed-row' }, seed, roll, next),
@@ -1138,6 +1265,12 @@ export function createPanel(
         findModel(state.recipe.pecas.pernaDireita.modelo)?.nome ?? state.recipe.pecas.pernaDireita.modelo,
         () => basePartPicker('pernaDireita', 'Pernas'),
       ),
+      section(
+        'corpo-peca-dorso',
+        'Modelo 3D do dorso & armas dorsais',
+        findModel(state.recipe.pecas.acessorio.modelo)?.nome ?? state.recipe.pecas.acessorio.modelo,
+        () => basePartPicker('acessorio', 'Dorso'),
+      ),
     ];
   }
 
@@ -1255,8 +1388,28 @@ export function createPanel(
       toast(`Configuração copiada para o ${SLOT_LABELS[otherSlot].toLowerCase()}.`);
     });
 
+    const signatureSide = studio.robot().appearance.ladoArmaAssinatura;
+    const signatureSwitcher = h(
+      'div',
+      { class: 'field' },
+      h('span', { class: 'label' }, 'Lado da arma de assinatura (espelha braços)'),
+      segmented<SignatureArmSide>(
+        'Lado da arma de assinatura',
+        [
+          { value: 'direito', label: 'Braço direito' },
+          { value: 'esquerdo', label: 'Braço esquerdo' },
+        ],
+        signatureSide,
+        (lado) => {
+          run({ type: 'arma.ladoAssinatura', lado });
+          toast(`Arma de assinatura no braço ${lado}.`);
+        },
+      ),
+    );
+
     const sections: HTMLElement[] = [
       h('div', { class: 'field' }, switcher),
+      signatureSwitcher,
       section('armas-modo', `Modo & Arma (${slotLabel})`, ARM_MODE_LABELS[armCfg.modo], () => [
         visualCardGrid<ArmMode>(
           `Modo ${slotLabel}`,
@@ -1648,6 +1801,29 @@ export function createPanel(
 
     const pbrSummary = `Rug ${Math.round(effectivePbr.rugosidade * 100)}% · Met ${Math.round(effectivePbr.metalicidade * 100)}% · Bri ${Math.round(effectivePbr.brilho * 100)}%`;
 
+    const chestNumberInput = h('input', {
+      type: 'text',
+      class: 'seed-input',
+      value: appearance.numeroPeito,
+      maxlength: '2',
+      placeholder: 'Ex: 01, 7B',
+      'aria-label': 'Número ou código no peito',
+      'data-chest-number': 'true',
+      spellcheck: 'false',
+    });
+    const applyChestNumber = (): void => {
+      run({ type: 'emblema.definir', numeroPeito: chestNumberInput.value });
+    };
+    chestNumberInput.addEventListener('change', applyChestNumber);
+    chestNumberInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') applyChestNumber();
+    });
+    const clearChestNumber = h('button', { type: 'button', class: 'btn sm ghost' }, 'Limpar');
+    clearChestNumber.disabled = !appearance.numeroPeito;
+    clearChestNumber.addEventListener('click', () => run({ type: 'emblema.definir', numeroPeito: '' }));
+
+    const patternBadgeSummary = `${PAINT_PATTERN_LABELS[appearance.padraoPintura]} · ${DECAL_LABELS[appearance.decalque]}${appearance.numeroPeito ? ` #${appearance.numeroPeito}` : ''}`;
+
     return [
       section('pintura-cores', 'Cores & Acabamento', `${targetLabel} · ${FINISH_LABELS[appearance.acabamento]}`, () => [
         h('div', { class: 'field' }, h('span', { class: 'label' }, 'Onde aplicar'), buildTargetChips('Alvo de pintura')),
@@ -1674,6 +1850,36 @@ export function createPanel(
             appearance.modoCores,
             (modo) => run({ type: 'cores.modo', modo }),
           ),
+        ),
+      ]),
+      section('pintura-padrao', 'Padrão, Decalque & Número', patternBadgeSummary, () => [
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Padrão de pintura (atlas procedural)'),
+          chipPicker<PaintPattern>(
+            'Padrão de pintura',
+            PAINT_PATTERNS.map((p) => ({ value: p, label: PAINT_PATTERN_LABELS[p] })),
+            appearance.padraoPintura,
+            (padrao) => run({ type: 'pintura.padrao', padrao }),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Decalque no peito'),
+          chipPicker<DecalId>(
+            'Decalque no peito',
+            DECAL_IDS.map((d) => ({ value: d, label: DECAL_LABELS[d] })),
+            appearance.decalque,
+            (decalque) => run({ type: 'emblema.definir', decalque }),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Número da unidade (até 2 caracteres)'),
+          h('div', { class: 'seed-row' }, chestNumberInput, clearChestNumber),
         ),
       ]),
       section('pintura-pbr', 'Material PBR & Desgaste', pbrSummary, () => [
@@ -1819,6 +2025,234 @@ export function createPanel(
     );
 
     const profileSummary = `${stats?.profileLabel ?? profile.profileLabel} · ${available.length} ações`;
+    const brokenSlots = studio.robot().appearance.pecasQuebradas;
+    const brokenSet = new Set(brokenSlots);
+
+    const brokenChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Peças quebradas em combate' });
+    for (const slot of SLOT_IDS) {
+      const isBroken = brokenSet.has(slot);
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: `chip${isBroken ? ' on danger' : ''}`,
+          'aria-pressed': String(isBroken),
+          'data-broken-slot': slot,
+        },
+        `${SLOT_LABELS[slot]}${isBroken ? ' ⚡' : ''}`,
+      );
+      btn.addEventListener('click', () => {
+        run({ type: 'dano.alternar', slot });
+        toast(isBroken ? `${SLOT_LABELS[slot]} reparada.` : `${SLOT_LABELS[slot]} danificada (faíscas ativas)!`);
+      });
+      brokenChips.append(btn);
+    }
+
+    const repairAllBtn = h('button', { type: 'button', class: 'btn sm ghost' }, 'Reparar tudo');
+    repairAllBtn.disabled = brokenSlots.length === 0;
+    repairAllBtn.addEventListener('click', () => {
+      run({ type: 'dano.limpar' });
+      toast('Todas as peças foram reparadas.');
+    });
+
+    const simDropBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'simulate-drop' },
+      h('span', { html: icon('dice', 13) }),
+      'Simular drop (×2 na mais danificada)',
+    );
+    simDropBtn.addEventListener('click', () => {
+      const damageBySlot: Partial<Record<SlotId, number>> = {};
+      if (brokenSlots.length > 0) {
+        brokenSlots.forEach((slot, idx) => {
+          damageBySlot[slot] = idx === 0 ? 100 : 65;
+        });
+      } else {
+        damageBySlot.bracoDireito = 90;
+        damageBySlot.tronco = 40;
+      }
+      lastDrop = rollCombatDrop(studio.state().recipe, damageBySlot, `${studio.state().seed}:drop:${dropCounter++}`);
+      const droppedName = findModel(lastDrop.droppedPart.modelo)?.nome ?? lastDrop.droppedPart.modelo;
+      toast(`Drop obtido: ${droppedName} (${SLOT_LABELS[lastDrop.slot]})`);
+      render();
+    });
+
+    const dropNodes: HTMLElement[] = [];
+    if (lastDrop) {
+      const currentDrop = lastDrop;
+      const droppedName = findModel(currentDrop.droppedPart.modelo)?.nome ?? currentDrop.droppedPart.modelo;
+      const equipDropBtn = h('button', { type: 'button', class: 'btn sm', 'data-act': 'equip-drop' }, 'Equipar peça dropada');
+      equipDropBtn.addEventListener('click', () => {
+        run({ type: 'peca.equiparReceita', peca: currentDrop.droppedPart });
+        toast(`${droppedName} equipada em ${SLOT_LABELS[currentDrop.slot]}!`);
+      });
+      const exportDropBtn = h(
+        'button',
+        { type: 'button', class: 'btn sm ghost', 'data-act': 'export-drop-glb', title: 'Exportar a peça dropada isolada em .glb' },
+        h('span', { html: icon('download', 13) }),
+        'Baixar .glb do Drop',
+      );
+      exportDropBtn.addEventListener('click', () => {
+        animControls?.exportDropGlb?.(currentDrop);
+      });
+      dropNodes.push(
+        h(
+          'div',
+          { class: 'loco-profile-box drop-card' },
+          h('div', { class: 'loco-profile-row' }, h('span', {}, 'Peça dropada'), h('strong', {}, droppedName)),
+          h(
+            'div',
+            { class: 'loco-profile-row' },
+            h('span', {}, 'Encaixe / Alvo ×2'),
+            h(
+              'strong',
+              {},
+              `${SLOT_LABELS[currentDrop.slot]}${currentDrop.mostDamagedSlot ? ` (×2 ${SLOT_LABELS[currentDrop.mostDamagedSlot]})` : ''}`,
+            ),
+          ),
+          h(
+            'div',
+            { class: 'loco-profile-row' },
+            h('span', {}, 'Origem'),
+            h('strong', { class: 'mono' }, currentDrop.droppedPart.origem ?? 'combate'),
+          ),
+          h('div', { class: 'row' }, equipDropBtn, exportDropBtn),
+        ),
+      );
+    }
+
+    // ---------- Partículas & VFX customizáveis (Jatos, Armas, Passos) ----------
+    const currentRobot = studio.robot();
+    const vfx = currentRobot.appearance.vfx;
+    const vfxCards: HTMLElement[] = VFX_CHANNELS.map((canal: VfxChannelId) => {
+      const cfg = vfx[canal];
+      const meta = VFX_STYLE_META[cfg.estilo];
+      const chLabel = VFX_CHANNEL_LABELS[canal].label;
+      const styleRow = h('div', { class: 'chips vfx-style-chips', role: 'radiogroup', 'aria-label': `Estilo de ${chLabel}` });
+      for (const estilo of VFX_STYLES) {
+        const active = cfg.estilo === estilo;
+        const sMeta = VFX_STYLE_META[estilo];
+        const chip = h(
+          'button',
+          {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': String(active),
+            class: `chip${active ? ' on' : ''}`,
+            'data-vfx-channel': canal,
+            'data-vfx-style': estilo,
+          },
+          sMeta.label,
+        );
+        chip.addEventListener('click', () => run({ type: 'vfx.definir', canal, patch: { estilo } }));
+        styleRow.append(chip);
+      }
+
+      const colorInput = h('input', {
+        type: 'color',
+        class: 'vfx-color-input',
+        value: cfg.cor ?? meta.primaryHex,
+        'aria-label': `Cor personalizada de ${chLabel}`,
+        'data-vfx-color': canal,
+      });
+      colorInput.addEventListener('input', () => {
+        run({ type: 'vfx.definir', canal, patch: { cor: colorInput.value } }, { mergeKey: `vfx:${canal}:cor` });
+      });
+
+      const clearColorBtn = h('button', { type: 'button', class: 'btn sm ghost' }, 'Auto');
+      clearColorBtn.disabled = !cfg.cor;
+      clearColorBtn.addEventListener('click', () => {
+        run({ type: 'vfx.definir', canal, patch: { limparCor: true } });
+      });
+
+      return h(
+        'div',
+        { class: 'vfx-card', 'data-vfx-card': canal },
+        h(
+          'div',
+          { class: 'vfx-card-head' },
+          h('strong', {}, chLabel),
+          h('span', { class: 'mono hint' }, `${meta.label} · ${cfg.intensidade.toFixed(1)}×`),
+        ),
+        styleRow,
+        makeSlider(
+          `Intensidade (${chLabel})`,
+          cfg.intensidade,
+          VFX_INTENSITY_RANGE[0],
+          VFX_INTENSITY_RANGE[1],
+          0.1,
+          1,
+          (v) => `${v.toFixed(1)}×`,
+          (v) => run({ type: 'vfx.definir', canal, patch: { intensidade: v } }, { mergeKey: `vfx:${canal}:int` }),
+          `vfx-${canal}-int`,
+        ),
+        h(
+          'div',
+          { class: 'vfx-color-row' },
+          h('span', { class: 'label' }, 'Cor personalizada'),
+          h('div', { class: 'vfx-color-actions' }, colorInput, clearColorBtn),
+        ),
+      );
+    });
+    const resetVfxBtn = h('button', { type: 'button', class: 'btn sm ghost', 'data-act': 'reset-vfx' }, 'Restaurar VFX padrão');
+    resetVfxBtn.addEventListener('click', () => {
+      run({ type: 'vfx.padrao' });
+      toast('Partículas de jatos, armas e passos restauradas ao padrão.');
+    });
+
+    // ---------- Painel de Bateria & Consumo de Energia (HUD Técnico) ----------
+    const energy = currentRobot.energy;
+    const batteryStateClass = energy.sobrecarga ? ' danger' : energy.reservaPct < 25 ? ' warn' : '';
+    const energySubs = h('div', { class: 'energy-sub-list' });
+    for (const sub of energy.subsistemas) {
+      const pct = Math.min(100, Math.round(sub.percentual));
+      const fill = h('div', { class: 'energy-sub-fill' });
+      fill.style.width = `${pct}%`;
+      energySubs.append(
+        h(
+          'div',
+          { class: 'energy-sub-row', title: sub.detalhe },
+          h('span', {}, sub.nome),
+          h('div', { class: 'energy-sub-bar' }, fill),
+          h('strong', { class: 'mono' }, `${sub.consumoW}W`),
+        ),
+      );
+    }
+    const batteryFill = h('div', { class: `battery-fill${batteryStateClass}` });
+    batteryFill.style.width = `${Math.max(4, Math.min(100, energy.reservaPct))}%`;
+
+    const openHudBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'open-tech-hud' },
+      h('span', { html: icon('layers', 13) }),
+      'Abrir HUD Técnico completo',
+    );
+    openHudBtn.addEventListener('click', () => {
+      sound?.playUiClick();
+      animControls?.openTechHud?.();
+    });
+
+    const energyHudBox = h(
+      'div',
+      { class: 'energy-hud', 'data-energy-hud': 'panel' },
+      h(
+        'div',
+        { class: 'energy-hud-head' },
+        h('span', {}, `Reserva de bateria · ${energy.reservaPct}%`),
+        h('span', { class: `energy-badge${batteryStateClass}` }, energy.eficienciaLabel),
+      ),
+      h('div', { class: 'battery-bar', role: 'progressbar', 'aria-valuenow': String(energy.reservaPct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, batteryFill),
+      h(
+        'div',
+        { class: 'energy-kpi-grid' },
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Capacidade'), h('strong', { class: 'mono' }, `${energy.capacidadeWh} Wh`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Consumo / Máx'), h('strong', { class: `mono${energy.sobrecarga ? ' vuln-text' : ''}` }, `${energy.consumoTotalW}/${energy.potenciaMaxW} W`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Autonomia'), h('strong', { class: 'mono' }, `${energy.autonomiaMinutos} min`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Temp. · Recarga'), h('strong', { class: 'mono' }, `${energy.temperaturaC}°C · +${energy.taxaRecargaW}W`)),
+      ),
+      energySubs,
+      h('div', { class: 'row' }, openHudBtn),
+    );
 
     return [
       section('anim-acoes', 'Animações biomecânicas', `${activeMeta.label} · ${profileSummary}`, () => [
@@ -1827,6 +2261,28 @@ export function createPanel(
         makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
         makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
       ]),
+      section(
+        'anim-vfx',
+        'Partículas & VFX',
+        `Jatos: ${VFX_STYLE_META[vfx.jatos.estilo].label} · Armas: ${VFX_STYLE_META[vfx.armas.estilo].label} · Passos: ${VFX_STYLE_META[vfx.passos.estilo].label}`,
+        () => [...vfxCards, h('div', { class: 'row' }, resetVfxBtn)],
+      ),
+      section(
+        'anim-energia',
+        'Bateria & Energia (HUD Técnico)',
+        `${energy.reservaPct}% reserva · ${energy.consumoTotalW}/${energy.potenciaMaxW}W · ${energy.autonomiaMinutos} min`,
+        () => [energyHudBox],
+      ),
+      section(
+        'anim-combate',
+        'Dano em Combate & Drop',
+        brokenSlots.length > 0 ? `${brokenSlots.length} peça(s) quebrada(s) · faíscas ativas` : 'Intacto · Simule dano e drop',
+        () => [
+          h('div', { class: 'field' }, h('span', { class: 'label' }, 'Quebrar peça (solta acento + faíscas contínuas)'), brokenChips),
+          h('div', { class: 'row' }, repairAllBtn, simDropBtn),
+          ...dropNodes,
+        ],
+      ),
       section(
         'anim-fisica',
         'Física, Anticolisão & Rig',
@@ -1869,7 +2325,7 @@ export function createPanel(
           ),
           toggleRow(
             'Som procedural (Web Audio)',
-            'Passos, disparos, impacto e cliques de interface',
+            'Cliques, hover, encaixe magnético, passos e disparos',
             soundOn,
             (next) => animControls?.setSoundEnabled(next),
             'sound',
