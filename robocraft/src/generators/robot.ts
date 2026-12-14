@@ -467,7 +467,12 @@ export function buildFrame(
   const s = sockets;
   const segs = lod === 2 ? 4 : 8;
 
-  if (plan === 'aranha' || plan === 'centopeia' || plan === 'quadrupede') {
+  if (plan === 'centopeia') {
+    // Centopeia usa cadeia de tergitos e foles próprios com skinning segmentado: nenhuma barra estática no frame!
+    return finalizeMesh(b);
+  }
+
+  if (plan === 'aranha' || plan === 'quadrupede') {
     // Eixo interno compacto conectando ombros/quadris ao núcleo do tronco sem sobrar para fora da carcaça.
     const hipSpan = Math.abs(s.pernaEsquerda[0] - s.pernaDireita[0]);
     pushCylinder(b, {

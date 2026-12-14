@@ -855,10 +855,6 @@ export function buildCustomLeg(
     const count = Math.max(3, Math.min(7, segmentCount));
     const step = 0.22;
     const zStart = ((count - 1) * step) / 2;
-    const railLen = (count - 1) * step + 0.08;
-
-    // Trilho longitudinal blindado conectando todas as N pernas ao quadril (evita pernas flutuando em troncos humanoides!)
-    pushCylinder(r.junta, { center: [0.008, 0, 0], length: railLen, radiusBottom: 0.03, radiusTop: 0.03, sides: sides(sketch, 8), axis: 'z' });
 
     for (let i = 0; i < count; i += 1) {
       const z = zStart - i * step;
@@ -869,7 +865,7 @@ export function buildCustomLeg(
       const pTip: Vec3 = [0.38, groundY, z + phase];
 
       if (bodyPlan !== 'centopeia') {
-        pushEllipsoid(r.placa, { center: [0.0, 0.025, z], radii: [0.068, 0.044, 0.082], exponent: 0.72 });
+        pushEllipsoid(r.placa, { center: [0.0, 0.025, z], radii: [0.068, 0.044, 0.115], exponent: 0.72 });
       }
       pushEllipsoid(r.junta, { center: p0, radii: [0.028, 0.028, 0.028] });
       pushBeam(r.placa, p0, pKnee, [0.046, 0.042], [0.038, 0.036]);
@@ -1096,40 +1092,42 @@ export function buildCustomLeg(
       return;
     }
 
+    // Corpo serpentino contínuo estendido em repouso neutro (-Z) rente ao solo (y ≈ -0.75, tocando groundY = -0.84)
+    // para que a cadeia vertebral de 8 ossos (rig.ts) produza ondas laterais em S reais no plano XZ sem atravessar o chão!
     const spine: readonly { readonly p: Vec3; readonly r: number }[] = [
-      { p: [0, 0.02, 0], r: 0.135 },
-      { p: [0.01, -0.14, -0.02], r: 0.132 },
-      { p: [0.04, -0.34, -0.07], r: 0.126 },
-      { p: [0.09, -0.56, -0.12], r: 0.118 },
-      { p: [0.17, -0.73, -0.12], r: 0.11 },
-      { p: [0.27, -0.75, 0.02], r: 0.102 },
-      { p: [0.22, -0.755, 0.22], r: 0.094 },
-      { p: [0.02, -0.76, 0.31], r: 0.088 },
-      { p: [-0.21, -0.765, 0.24], r: 0.082 },
-      { p: [-0.32, -0.77, 0.02], r: 0.075 },
-      { p: [-0.27, -0.765, -0.22], r: 0.068 },
-      { p: [-0.11, -0.71, -0.4], r: 0.058 },
-      { p: [0.06, -0.57, -0.49], r: 0.046 },
-      { p: [0.15, -0.39, -0.47], r: 0.032 },
-      { p: [0.17, -0.26, -0.41], r: 0.014 },
+      { p: [0, 0.02, 0], r: 0.132 },
+      { p: [0, -0.18, -0.03], r: 0.128 },
+      { p: [0, -0.44, -0.09], r: 0.122 },
+      { p: [0, -0.66, -0.19], r: 0.112 },
+      { p: [0, -0.742, -0.34], r: 0.105 },
+      { p: [0, -0.75, -0.5], r: 0.098 },
+      { p: [0, -0.756, -0.66], r: 0.09 },
+      { p: [0, -0.763, -0.82], r: 0.083 },
+      { p: [0, -0.77, -0.98], r: 0.075 },
+      { p: [0, -0.778, -1.14], r: 0.066 },
+      { p: [0, -0.786, -1.29], r: 0.056 },
+      { p: [0, -0.795, -1.43], r: 0.046 },
+      { p: [0, -0.77, -1.56], r: 0.036 },
+      { p: [0, -0.68, -1.66], r: 0.026 },
+      { p: [0, -0.58, -1.72], r: 0.016 },
     ];
     if (sketch.lod === 0) {
       pushCurvedLoft(r.placa, {
         points: spine.map((s) => s.p),
-        radii: spine.map((s) => [s.r, s.r * 0.9] as const),
+        radii: spine.map((s) => [s.r, s.r * 0.88] as const),
         subdivisions: 3,
         segments: 16,
-        exponent: 0.85,
+        exponent: 0.84,
       });
       for (let i = 1; i < spine.length - 1; i += 1) {
         const s = spine[i]!;
         const prev = spine[i - 1]!.p;
         const next = spine[i + 1]!.p;
-        // Faixa blindada dourada limpa sobreposta (sem Z-fighting!) + barbatana dorsal chanfrada protuberante
+        // Faixas blindadas sobrepostas e escamas ventrais douradas (zero Z-fighting) + crista dorsal segmentada!
         const segDir: Vec3 = [next[0] - prev[0], next[1] - prev[1], next[2] - prev[2]];
         const segLen = Math.hypot(segDir[0], segDir[1], segDir[2]) || 1;
         const tDir: Vec3 = [segDir[0] / segLen, segDir[1] / segLen, segDir[2] / segLen];
-        const ringHalf = s.r * 0.2;
+        const ringHalf = s.r * 0.22;
         if (i % 2 === 1) {
           pushCurvedLoft(r.acento, {
             points: [
@@ -1137,17 +1135,17 @@ export function buildCustomLeg(
               [s.p[0] + tDir[0] * ringHalf, s.p[1] + tDir[1] * ringHalf, s.p[2] + tDir[2] * ringHalf],
             ],
             radii: [
-              [s.r * 1.07, s.r * 0.96],
-              [s.r * 1.07, s.r * 0.96],
+              [s.r * 1.07, s.r * 0.95],
+              [s.r * 1.07, s.r * 0.95],
             ],
             subdivisions: 1,
             segments: 16,
-            exponent: 0.85,
+            exponent: 0.84,
           });
         }
-        // Crista dorsal limpa emergindo acima do corpo da serpente
+        // Crista dorsal chanfrada sobre cada vértebra
         pushFrustum(i % 2 === 0 ? r.acento : r.junta, {
-          center: [s.p[0], s.p[1] + s.r * 0.96, s.p[2]],
+          center: [s.p[0], s.p[1] + s.r * 0.94, s.p[2]],
           length: s.r * 0.44,
           bottom: [s.r * 0.34, s.r * 0.56],
           top: [s.r * 0.1, s.r * 0.24],
@@ -1157,7 +1155,7 @@ export function buildCustomLeg(
       for (let k = 0; k < 3; k += 1) {
         const tip = spine[spine.length - 1]!.p;
         pushEllipsoid(k === 2 ? r.emissivo : r.acento, {
-          center: [tip[0] + k * 0.008, tip[1] + k * 0.026, tip[2] + k * 0.018],
+          center: [tip[0], tip[1] + k * 0.028, tip[2] - k * 0.018],
           radii: [0.028 - k * 0.005, 0.022, 0.028 - k * 0.005],
         });
       }
@@ -1177,8 +1175,8 @@ export function buildCustomLeg(
       const tip = spine[spine.length - 1]!;
       pushEllipsoid(r.emissivo, { center: tip.p, radii: [0.028, 0.044, 0.028] });
     }
-    addPoint(sketch, 'joelho', [0.09, -0.56, -0.12], [1, 0, 0], true);
-    addPoint(sketch, 'pe', [0.02, groundY, 0.31], [0, -1, 0]);
+    addPoint(sketch, 'joelho', [0, -0.66, -0.19], [1, 0, 0], true);
+    addPoint(sketch, 'pe', [0, groundY, -0.66], [0, -1, 0]);
     return;
   }
 

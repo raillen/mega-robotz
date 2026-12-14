@@ -82,6 +82,88 @@ export interface LegPose {
 
 export type StrikeSource = 'left' | 'right' | 'both' | 'tail' | 'head';
 
+export interface CentipedeGaitParams {
+  /** Fase principal da onda metacrônica (rad). */
+  readonly phase: number;
+  /** Fração do ciclo em apoio no solo (caminhada ~0.68, corrida ~0.48). */
+  readonly dutyFactor: number;
+  /** Atraso de fase entre segmentos consecutivos (rad, ~1.15 para onda retrógrada). */
+  readonly phaseLag: number;
+  /** Amplitude angular horizontal (yaw) de cada perna (rad). */
+  readonly sweepAmp: number;
+  /** Amplitude vertical (roll/lift) discreta para descolar o pé no balanço (rad). */
+  readonly liftAmp: number;
+  /** Amplitude de ondulação lateral em S do tronco (metros: quase reta andando, forte correndo). */
+  readonly bodyUndulationAmp: number;
+  /** Inclinação vertical progressiva nos segmentos dianteiros (bote/pulo erguido, rad). */
+  readonly rearUpPitch: number;
+  /** Defasagem entre lados esquerdo e direito (rad, PI = contrafase balanceada). */
+  readonly sidePhaseOffset: number;
+}
+
+export interface CentipedeLegCycle {
+  /** Posição horizontal normalizada do pé [-1 (atrás) .. +1 (à frente)]. */
+  readonly sweep: number;
+  /** Elevação normalizada do pé [0 (no chão) .. 1 (pico do balanço)]. */
+  readonly lift: number;
+  /** True quando o pé está apoiado no solo empurrando para trás para impulsionar para frente. */
+  readonly inStance: boolean;
+}
+
+export interface CentipedeBodyWave {
+  /** Deslocamento lateral em X (metros) do segmento na onda em S. */
+  readonly lateralX: number;
+  /** Guinada tangente (radianos em Y) alinhando a placa dorsal ao eixo instantâneo da curva. */
+  readonly yaw: number;
+}
+
+export interface SnakeGaitParams {
+  /** Fase principal da onda lateral viajante (cabeça -> cauda, rad). */
+  readonly phase: number;
+  /** Amplitude angular da onda lateral em S (rad) no plano horizontal XZ. */
+  readonly waveAmp: number;
+  /** Atraso de fase entre vértebras consecutivas (rad, ~1.05 para ~1,2 ondas completas). */
+  readonly phaseLag: number;
+  /** Enrolamento estático natural em S (0 = livre em movimento, 1 = postura enrolada de repouso/bote). */
+  readonly coilAmount: number;
+  /** Inclinação vertical (pitch) apenas nos segmentos superiores 1..2 durante salto/bote (rad). */
+  readonly strikePitch: number;
+  /** Vibração rápida do chocalho na ponta da cauda (rad). */
+  readonly rattleBuzz: number;
+}
+
+export interface QuadrupedLimbCycle {
+  /** Posição longitudinal normalizada da pata [-1 (atrás) .. +1 (à frente)]. */
+  readonly sweep: number;
+  /** Elevação normalizada da pata durante o balanço [0 (apoiada) .. 1 (pico do balanço)]. */
+  readonly lift: number;
+  /** True quando a pata está apoiada no solo empurrando o corpo para frente. */
+  readonly inStance: boolean;
+  /** Impulso final de saída dos dedos (toe-off) no terço final da fase de apoio [0..1]. */
+  readonly drive: number;
+}
+
+export interface OctopusGaitParams {
+  /** Modo biomecânico real de cefalópode: flutuação, rastejo polipodal, jato hidrodinâmico, impulso de sifão ou chicote. */
+  readonly mode: 'idle' | 'crawl' | 'jet' | 'surge' | 'lash';
+  /** Fase principal do ciclo locomotor (rad). */
+  readonly phase: number;
+  /** Fator [0..1] de alinhamento hidrodinâmico para trás (jato de escape / torpedo). */
+  readonly jetStreamline: number;
+  /** Pulso [-1..+1] de contração/expansão do manto durante propulsão ou respiração. */
+  readonly mantlePulse: number;
+  /** Fator [-1..+1] de abertura/fechamento em guarda-chuva no salto de sifão (-1 = recolhido, +1 = aberto). */
+  readonly flare: number;
+  /** Intensidade [0..1] de chicotada dos tentáculos frontais em combate. */
+  readonly lashIntensity: number;
+}
+
+export interface OctopusTentacleChainPose {
+  readonly prox: EulerPose;
+  readonly mid: EulerPose;
+  readonly tip: EulerPose;
+}
+
 export interface RigPose {
   /** Deslocamento local da raiz em metros (pulo em Y, recuo em Z, balanço em X). */
   readonly rootOffset: Vec3;
@@ -126,6 +208,12 @@ export interface RigPose {
   readonly jumpPulse: number;
   /** Pulso [0..1] de aterrissagem pesada (áudio de impacto no chão). */
   readonly landPulse: number;
+  /** Parâmetros biomecânicos sincronizados para rig segmentado de centopeia. */
+  readonly centipede?: CentipedeGaitParams;
+  /** Parâmetros biomecânicos sincronizados para cadeia vertebral de 8 ossos da cobra/naga. */
+  readonly snake?: SnakeGaitParams;
+  /** Parâmetros biomecânicos sincronizados para cadeias hidrostáticas de 8×3 ossos do polvo/kraken. */
+  readonly octopus?: OctopusGaitParams;
 }
 
 export interface SkinWeightsResult {
@@ -170,17 +258,202 @@ function writeWeights(
   weights[o + 3] = sum > 1e-6 ? w3 * inv : 0;
 }
 
+/** Espaçamento em Z entre segmentos consecutivos de centopeia (alinha torso-plans.ts e legs-feet.ts). */
+export const CENTIPEDE_SEG_STEP = 0.22;
+
+/** Coordenada Z local exata do segmento i (i = 0 é a frente / cabeça, i = count-1 é a traseira / cauda). */
+export function centipedeSegmentZ(index: number, count: number): number {
+  const n = clamp(Math.round(count), 3, 7);
+  const zStart = ((n - 1) * CENTIPEDE_SEG_STEP) / 2;
+  return zStart - index * CENTIPEDE_SEG_STEP;
+}
+
+/**
+ * Ciclo biomecânico real de uma perna de centopeia (Scolopendra):
+ * - Fase de BALANÇO (swing, fração 1 - dutyFactor): pé ergue discretamente (lift > 0) e avança PARA FRENTE (-1 -> +1).
+ * - Fase de APOIO (stance, fração dutyFactor): pé toca o solo (lift === 0) e empurra PARA TRÁS (+1 -> -1) para impulsionar!
+ */
+export function evaluateCentipedeLegCycle(phase: number, dutyFactor = 0.68): CentipedeLegCycle {
+  const twoPi = Math.PI * 2;
+  const u = (((phase % twoPi) + twoPi) % twoPi) / twoPi;
+  const df = clamp(dutyFactor, 0.35, 0.85);
+  const sf = 1 - df;
+  if (u < sf) {
+    const t = u / sf;
+    return {
+      sweep: -Math.cos(t * Math.PI),
+      lift: Math.sin(t * Math.PI),
+      inStance: false,
+    };
+  }
+  const t = (u - sf) / df;
+  return {
+    sweep: 1 - 2 * t,
+    lift: 0,
+    inStance: true,
+  };
+}
+
+/**
+ * Onda lateral viajante (cabeça -> cauda) dos segmentos da centopeia:
+ * - Caminhada: quase reta (undulationAmp ~0.014m)
+ * - Corrida: onda em S pronunciada (undulationAmp ~0.082m) com guinada tangente exata por tergito!
+ */
+export function evaluateCentipedeBodyWave(
+  segIndex: number,
+  _count: number,
+  phase: number,
+  undulationAmp: number,
+  phaseLag = 1.15,
+): CentipedeBodyWave {
+  if (Math.abs(undulationAmp) < 1e-5) {
+    return { lateralX: 0, yaw: 0 };
+  }
+  const segPhase = phase - segIndex * phaseLag;
+  const lateralX = Math.sin(segPhase) * undulationAmp;
+  // Derivada dx/dz da curva x(z) = A * sin(phase - ((zStart - z)/step)*lag) => dx/dz = A * (lag/step) * cos(segPhase)
+  const slope = undulationAmp * (phaseLag / CENTIPEDE_SEG_STEP) * Math.cos(segPhase);
+  const yaw = clamp(Math.atan(slope), -0.52, 0.52);
+  return { lateralX, yaw };
+}
+
+/** Número de ossos vertebrais na cadeia serpentina de cauda_cobra (cintura -> corpo no solo -> chocalho). */
+export const SNAKE_BONE_COUNT = 8;
+
+/** Posições locais de repouso (bind pose) dos 8 ossos vertebrais da serpente, alinhadas com legs-feet.ts. */
+export const SNAKE_SPINE_ANCHORS: readonly Vec3[] = [
+  [0, 0, 0],
+  [0, -0.34, -0.06],
+  [0, -0.73, -0.24],
+  [0, -0.75, -0.52],
+  [0, -0.76, -0.8],
+  [0, -0.77, -1.08],
+  [0, -0.785, -1.36],
+  [0, -0.75, -1.58],
+];
+
+const SNAKE_AMP_ENVELOPE: readonly number[] = [0.16, 0.36, 0.78, 1.0, 1.05, 0.98, 0.86, 0.72];
+const SNAKE_REST_COIL: readonly number[] = [0.06, 0.24, 0.46, 0.14, -0.38, -0.48, -0.1, 0.28];
+
+/**
+ * Ângulo alvo mundial (em Y, plano horizontal XZ) da vértebra i da serpente na onda lateral viajante:
+ * - Onda propaga cabeça -> cauda (`phase - i * phaseLag`);
+ * - Envelope biológico: amplitude mínima na cintura (estabilização cranial), pico nas curvas em S no solo!
+ */
+export function evaluateSnakeSpineWorldYaw(
+  boneIndex: number,
+  phase: number,
+  waveAmp: number,
+  phaseLag = 1.05,
+  coilAmount = 0,
+): number {
+  const i = clamp(Math.round(boneIndex), 0, SNAKE_BONE_COUNT - 1);
+  const env = SNAKE_AMP_ENVELOPE[i] ?? 0.8;
+  const coil = (SNAKE_REST_COIL[i] ?? 0) * coilAmount;
+  return Math.sin(phase - i * phaseLag) * waveAmp * env + coil;
+}
+
+/**
+ * Ângulo diferencial local (rotY) do osso vertebral i na cadeia pai->filho da serpente.
+ * Garante que a orientação acumulada no plano XZ siga exatamente a onda viajante sem enrolar em espiral fechada!
+ */
+export function evaluateSnakeSpineJointYaw(
+  boneIndex: number,
+  phase: number,
+  waveAmp: number,
+  phaseLag = 1.05,
+  coilAmount = 0,
+): number {
+  const cur = evaluateSnakeSpineWorldYaw(boneIndex, phase, waveAmp, phaseLag, coilAmount);
+  if (boneIndex <= 0) return cur;
+  const prev = evaluateSnakeSpineWorldYaw(boneIndex - 1, phase, waveAmp, phaseLag, coilAmount);
+  return cur - prev;
+}
+
+/**
+ * Ciclo biomecânico de pata quadrúpede:
+ * - Balanço (fração 1 - dutyFactor): pata ergue (`lift > 0`), dobra cotovelo/joelho/punho e avança `-1 -> +1`.
+ * - Apoio (fração dutyFactor): pata firme no solo (`lift === 0`), empurra linearmente `+1 -> -1` com impulso final `drive`.
+ */
+export function evaluateQuadrupedLimbCycle(phase: number, dutyFactor = 0.66): QuadrupedLimbCycle {
+  const twoPi = Math.PI * 2;
+  const u = (((phase % twoPi) + twoPi) % twoPi) / twoPi;
+  const df = clamp(dutyFactor, 0.25, 0.82);
+  const sf = 1 - df;
+  if (u < sf) {
+    const t = u / sf;
+    return {
+      sweep: -Math.cos(t * Math.PI),
+      lift: Math.sin(t * Math.PI),
+      inStance: false,
+      drive: 0,
+    };
+  }
+  const t = (u - sf) / df;
+  const drive = t > 0.65 ? Math.sin(((t - 0.65) / 0.35) * Math.PI) : 0;
+  return {
+    sweep: 1 - 2 * t,
+    lift: 0,
+    inStance: true,
+    drive,
+  };
+}
+
+function centipedeStepPulse(phase: number, dutyFactor: number): number {
+  const twoPi = Math.PI * 2;
+  const u = (((phase % twoPi) + twoPi) % twoPi) / twoPi;
+  const sf = 1 - clamp(dutyFactor, 0.35, 0.85);
+  const win = 0.14;
+  if (u >= sf && u < sf + win) {
+    return Math.sin(((u - sf) / win) * Math.PI);
+  }
+  return 0;
+}
+
 /**
  * Calcula pesos de skinning suaves para o tronco:
- * Bone 0: pelvis (y <= 0.12)
- * Bone 1: spine  (0.12 < y < 0.24)
- * Bone 2: chest  (y >= 0.24)
+ * - Para centopeia: 1 osso raiz + N ossos de segmento (seg_0..seg_{N-1}) rígidos nos tergitos e suaves nos foles!
+ * - Demais planos: Bone 0: pelvis, Bone 1: spine, Bone 2: chest.
  */
-export function computeTorsoSkinWeights(positions: Float32Array, bodyPlan: BodyPlan): SkinWeightsResult {
+export function computeTorsoSkinWeights(
+  positions: Float32Array,
+  bodyPlan: BodyPlan,
+  segmentCount = 5,
+): SkinWeightsResult {
   const count = positions.length / 3;
   const skinIndices = new Uint16Array(count * 4);
   const skinWeights = new Float32Array(count * 4);
-  const horizontal = bodyPlan === 'quadrupede' || bodyPlan === 'aranha' || bodyPlan === 'centopeia';
+
+  if (bodyPlan === 'centopeia') {
+    const segs = clamp(Math.round(segmentCount), 3, 7);
+    const zSegs: number[] = [];
+    for (let s = 0; s < segs; s += 1) zSegs.push(centipedeSegmentZ(s, segs));
+
+    for (let i = 0; i < count; i += 1) {
+      const z = positions[i * 3 + 2] ?? 0;
+      let best = 0;
+      let bestDist = Infinity;
+      for (let s = 0; s < segs; s += 1) {
+        const d = Math.abs(z - zSegs[s]!);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      // Cada tergito blindado gira rigidamente com seu osso; apenas o fole central entre segmentos faz transição suave!
+      const dz = z - zSegs[best]!;
+      const neighbor = dz < 0 ? best + 1 : best - 1;
+      if (neighbor >= 0 && neighbor < segs && Math.abs(dz) > 0.088) {
+        const blend = smoothstep(0.088, CENTIPEDE_SEG_STEP * 0.5 + 0.015, Math.abs(dz)) * 0.5;
+        writeWeights(skinIndices, skinWeights, i, 1 + best, 1 - blend, 1 + neighbor, blend);
+      } else {
+        writeWeights(skinIndices, skinWeights, i, 1 + best, 1);
+      }
+    }
+    return { skinIndices, skinWeights };
+  }
+
+  const horizontal = bodyPlan === 'quadrupede' || bodyPlan === 'aranha';
 
   for (let i = 0; i < count; i += 1) {
     const y = positions[i * 3 + 1] ?? 0;
@@ -301,6 +574,7 @@ export function computeLegSkinWeights(
   positions: Float32Array,
   locomotion: LegLocomotion,
   bounds: { minY: number; maxY: number; minZ: number; maxZ: number },
+  segmentCount = 5,
 ): SkinWeightsResult {
   const count = positions.length / 3;
   const skinIndices = new Uint16Array(count * 4);
@@ -337,39 +611,75 @@ export function computeLegSkinWeights(
   }
 
   if (locomotion === 'centopeia') {
-    // 5 ossos independentes: 0 = hip (trilho), 1..4 = 4 grupos de patas IRMÃOS em faixas Z limpas!
-    const zSpan = Math.max(0.15, bounds.maxZ - bounds.minZ);
+    // 1 osso raiz (hip = 0) + N ossos dedicados (1..N), um por perna real — 100% dos vértices ligados à sua perna!
+    const segs = clamp(Math.round(segmentCount), 3, 7);
+    const zLegs: number[] = [];
+    for (let s = 0; s < segs; s += 1) zLegs.push(centipedeSegmentZ(s, segs));
+
     for (let i = 0; i < count; i += 1) {
-      const x = positions[i * 3] ?? 0;
       const z = positions[i * 3 + 2] ?? 0;
-      const radialFlex = smoothstep(0.035, 0.105, Math.abs(x));
-      if (radialFlex < 0.01) {
-        writeWeights(skinIndices, skinWeights, i, 0, 1);
-        continue;
+      let bestLeg = 0;
+      let bestDist = Infinity;
+      for (let l = 0; l < segs; l += 1) {
+        const d = Math.abs(z - zLegs[l]!);
+        if (d < bestDist) {
+          bestDist = d;
+          bestLeg = l;
+        }
       }
-      const t = clamp((bounds.maxZ - z) / zSpan, 0, 0.999);
-      const band = Math.min(3, Math.floor(t * 4));
-      writeWeights(skinIndices, skinWeights, i, 0, 1 - radialFlex, 1 + band, radialFlex);
+      // Cada perna inteira (esfera do quadril, fêmur, joelho, tíbia e tarso) se liga 100% ao seu próprio osso!
+      writeWeights(skinIndices, skinWeights, i, 1 + bestLeg, 1);
     }
     return { skinIndices, skinWeights };
   }
 
   if (locomotion === 'tentaculos') {
-    // 5 ossos independentes: 0 = hip (núcleo pélvico), 1..4 = 4 tentáculos IRMÃOS por setor angular!
+    // 13 ossos por lado (24 segmentos articulados nos 8 tentáculos!):
+    // 0 = hip (base pélvica/manto)
+    // Para cada tentáculo k (0..3): prox = 1 + k*3, mid = 2 + k*3, tip = 3 + k*3
+    // Permite propagação de curvatura hidrostática (prox -> mid -> tip) como um polvo real!
+    const tentacleAngles = [0.36, 1.05, 1.85, 2.62] as const;
+    const tentacleReaches = [0.44, 0.5, 0.49, 0.44] as const;
     for (let i = 0; i < count; i += 1) {
       const x = positions[i * 3] ?? 0;
       const y = positions[i * 3 + 1] ?? 0;
       const z = positions[i * 3 + 2] ?? 0;
+      const horizR = Math.hypot(x, z);
       const dist = Math.hypot(x, y, z);
-      const flex = smoothstep(0.08, 0.28, dist);
+      const flex = smoothstep(0.075, 0.16, dist);
       if (flex < 0.01) {
         writeWeights(skinIndices, skinWeights, i, 0, 1);
         continue;
       }
-      const ang = Math.atan2(z, Math.abs(x) + 0.02); // [-pi/2 .. +pi/2]
-      const norm = clamp((ang + Math.PI * 0.5) / Math.PI, 0, 0.999);
-      const sector = Math.min(3, Math.floor(norm * 4));
-      writeWeights(skinIndices, skinWeights, i, 0, 1 - flex, 1 + sector, flex);
+      // Escolhe o tentáculo (0..3) cujo vetor radial [sin(ang), cos(ang)] melhor se alinha a [|x|, z]
+      const ax = Math.abs(x);
+      let bestK = 0;
+      let bestDot = -Infinity;
+      for (let k = 0; k < 4; k += 1) {
+        const ang = tentacleAngles[k]!;
+        const dot = (ax * Math.sin(ang) + z * Math.cos(ang)) / (horizR + 1e-4);
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestK = k;
+        }
+      }
+      // Fração de comprimento u ao longo da curva real do tentáculo (combina alcance radial + descida em Y)
+      const reach = tentacleReaches[bestK]!;
+      const uRad = clamp((horizR - 0.03) / Math.max(0.25, reach), 0, 1);
+      const uY = clamp((-y - 0.04) / 0.74, 0, 1);
+      const u = clamp(uRad * 0.62 + uY * 0.38, 0, 1);
+
+      const bProx = 1 + bestK * 3;
+      const bMid = bProx + 1;
+      const bTip = bProx + 2;
+
+      if (u < 0.44) {
+        const wMid = smoothstep(0.22, 0.44, u);
+        writeWeights(skinIndices, skinWeights, i, 0, 1 - flex, bProx, flex * (1 - wMid), bMid, flex * wMid);
+      } else {
+        const wTip = smoothstep(0.56, 0.82, u);
+        writeWeights(skinIndices, skinWeights, i, bProx, (1 - smoothstep(0.44, 0.62, u)) * 0.25, bMid, 1 - wTip, bTip, wTip);
+      }
     }
     return { skinIndices, skinWeights };
   }
@@ -394,7 +704,41 @@ export function computeLegSkinWeights(
     return { skinIndices, skinWeights };
   }
 
-  if (locomotion === 'cauda_cobra' || locomotion === 'sereia' || locomotion === 'espiral_energia') {
+  if (locomotion === 'cauda_cobra') {
+    // Cadeia vertebral de 8 ossos (snake_0..snake_7): projeta cada vértice no segmento mais próximo da polilinha real da serpente!
+    const anchors = SNAKE_SPINE_ANCHORS;
+    const segCount = anchors.length - 1;
+    for (let i = 0; i < count; i += 1) {
+      const x = positions[i * 3] ?? 0;
+      const y = positions[i * 3 + 1] ?? 0;
+      const z = positions[i * 3 + 2] ?? 0;
+      let bestSeg = 0;
+      let bestT = 0;
+      let bestDistSq = Infinity;
+      for (let s = 0; s < segCount; s += 1) {
+        const a = anchors[s]!;
+        const b = anchors[s + 1]!;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const dz = b[2] - a[2];
+        const lenSq = dx * dx + dy * dy + dz * dz || 1;
+        const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy + (z - a[2]) * dz) / lenSq, 0, 1);
+        const px = a[0] + dx * t;
+        const py = a[1] + dy * t;
+        const pz = a[2] + dz * t;
+        const dSq = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSeg = s;
+          bestT = t;
+        }
+      }
+      writeWeights(skinIndices, skinWeights, i, bestSeg, 1 - bestT, bestSeg + 1, bestT);
+    }
+    return { skinIndices, skinWeights };
+  }
+
+  if (locomotion === 'sereia' || locomotion === 'espiral_energia') {
     let maxDist = 0.2;
     for (let i = 0; i < count; i += 1) {
       const x = positions[i * 3] ?? 0;
@@ -463,13 +807,18 @@ export function computeLegSkinWeights(
   return { skinIndices, skinWeights };
 }
 
-/** Calcula pesos suaves para uma cadeia de cauda de 5 ossos (tail0..tail4). */
-export function computeTailSkinWeights(positions: Float32Array): { weights: SkinWeightsResult; maxLength: number; tipDir: Vec3 } {
+/** Calcula pesos suaves para uma cadeia de cauda de 5 ossos (tail0..tail4). Detecta arco de escorpião e usa projeção em polilinha curva! */
+export function computeTailSkinWeights(
+  positions: Float32Array,
+  isScorpion?: boolean,
+): { weights: SkinWeightsResult; maxLength: number; tipDir: Vec3; anchors?: readonly [Vec3, Vec3, Vec3, Vec3, Vec3] } {
   const count = positions.length / 3;
   const skinIndices = new Uint16Array(count * 4);
   const skinWeights = new Float32Array(count * 4);
 
   let maxDist = 0.15;
+  let maxY = -Infinity;
+  let minZ = Infinity;
   let farX = 0;
   let farY = 0;
   let farZ = -0.5;
@@ -477,6 +826,8 @@ export function computeTailSkinWeights(positions: Float32Array): { weights: Skin
     const x = positions[i * 3] ?? 0;
     const y = positions[i * 3 + 1] ?? 0;
     const z = positions[i * 3 + 2] ?? 0;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
     const d = Math.hypot(x, y, z);
     if (d > maxDist) {
       maxDist = d;
@@ -484,6 +835,58 @@ export function computeTailSkinWeights(positions: Float32Array): { weights: Skin
       farY = y;
       farZ = z;
     }
+  }
+
+  // Detecta automaticamente cauda arqueada de escorpião (sobe alto em +Y atrás do dorso em -Z)
+  const scorpionArch = isScorpion ?? (maxY > 0.55 && minZ < -0.2);
+  if (scorpionArch) {
+    const scaleLen = Math.max(0.55, maxY / 1.18);
+    const anchors: readonly [Vec3, Vec3, Vec3, Vec3, Vec3] = [
+      [0, 0, 0],
+      [0, 0.14 * scaleLen, -0.34 * scaleLen],
+      [0, 0.58 * scaleLen, -0.48 * scaleLen],
+      [0, 1.04 * scaleLen, -0.3 * scaleLen],
+      [0, 1.15 * scaleLen, 0.08 * scaleLen],
+    ];
+    for (let i = 0; i < count; i += 1) {
+      const x = positions[i * 3] ?? 0;
+      const y = positions[i * 3 + 1] ?? 0;
+      const z = positions[i * 3 + 2] ?? 0;
+      let bestSeg = 0;
+      let bestT = 0;
+      let bestDistSq = Infinity;
+      for (let s = 0; s < 4; s += 1) {
+        const a = anchors[s]!;
+        const b = anchors[s + 1]!;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const dz = b[2] - a[2];
+        const lenSq = dx * dx + dy * dy + dz * dz || 1;
+        const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy + (z - a[2]) * dz) / lenSq, 0, 1);
+        const px = a[0] + dx * t;
+        const py = a[1] + dy * t;
+        const pz = a[2] + dz * t;
+        const dSq = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSeg = s;
+          bestT = t;
+        }
+      }
+      // Ponta do ferrão além do bulbo (z > anchor[4].z) segue 100% o osso terminal tail_4
+      if (bestSeg === 3 && bestT >= 0.98 && z > anchors[4][2]) {
+        writeWeights(skinIndices, skinWeights, i, 4, 1);
+      } else {
+        writeWeights(skinIndices, skinWeights, i, bestSeg, 1 - bestT, bestSeg + 1, bestT);
+      }
+    }
+    const len = Math.hypot(farX, farY, farZ) || 1;
+    return {
+      weights: { skinIndices, skinWeights },
+      maxLength: maxDist,
+      tipDir: [farX / len, farY / len, farZ / len],
+      anchors,
+    };
   }
 
   for (let i = 0; i < count; i += 1) {
@@ -501,6 +904,166 @@ export function computeTailSkinWeights(positions: Float32Array): { weights: Skin
     weights: { skinIndices, skinWeights },
     maxLength: maxDist,
     tipDir: [farX / len, farY / len, farZ / len],
+  };
+}
+
+/**
+ * Avalia os ângulos de curvatura hidrostática (prox -> mid -> tip) de um tentáculo individual de polvo/kraken.
+ * - `index` 0..3 (0 = frontal, 1 = lateral-frontal, 2 = lateral-traseiro, 3 = traseiro)
+ * - `sideSign` +1 (esquerdo) ou -1 (direito)
+ * Propaga ondas de curvatura da base até a ponta com atraso de fase real (hidrostato muscular sem ossos rígidos!).
+ */
+export function evaluateOctopusTentaclePose(
+  index: number,
+  sideSign: 1 | -1,
+  gait: OctopusGaitParams,
+): OctopusTentacleChainPose {
+  // Defasagens em razões quase-primas: sistema nervoso descentralizado de polvo (nenhum par repete idêntico!)
+  const armPhaseOffsets = [0, 1.42, 2.86, 4.35] as const;
+  const armOffset = armPhaseOffsets[index % 4]! + (sideSign < 0 ? 0.88 : 0);
+  const ph = gait.phase + armOffset;
+  const isFront = index <= 1;
+
+  if (gait.mode === 'jet') {
+    // PROPULSÃO A JATO CEFALÓPODE:
+    // Todos os 8 tentáculos varrem para trás (-Z) formando um cone hidrodinâmico de torpedo,
+    // enquanto ondulações rápidas de arrasto fluem da base para a ponta!
+    const s = clamp(gait.jetStreamline, 0, 1);
+    const frontSweepX = isFront ? 0.86 : 0.42;
+    const inwardZ = -sideSign * (index === 1 || index === 2 ? 0.56 : 0.34);
+    const ripple0 = Math.sin(ph * 1.35) * 0.1;
+    const ripple1 = Math.sin(ph * 1.35 - 1.15) * 0.22;
+    const ripple2 = Math.sin(ph * 1.35 - 2.3) * 0.38;
+    const surgeTighten = Math.max(0, gait.mantlePulse) * 0.16;
+    return {
+      prox: {
+        x: frontSweepX * s + surgeTighten + ripple0,
+        y: sideSign * (isFront ? -0.28 : 0.14) * s,
+        z: (inwardZ - sideSign * surgeTighten * 0.5) * s,
+      },
+      mid: {
+        x: (0.28 + ripple1) * s,
+        y: Math.cos(ph * 1.35 - 1.0) * 0.14,
+        z: -sideSign * (0.14 + ripple1 * 0.35),
+      },
+      tip: {
+        x: 0.12 + ripple2,
+        y: Math.sin(ph * 1.5 - 2.2) * 0.24,
+        z: sideSign * ripple2 * 0.4,
+      },
+    };
+  }
+
+  if (gait.mode === 'surge') {
+    // SALTO DE SIFÃO: abre em guarda-chuva na preparação/descida (flare > 0), fecha em torpedo na subida (flare < 0)
+    const f = gait.flare;
+    const wave1 = Math.sin(ph - 0.9) * 0.16;
+    const wave2 = Math.sin(ph - 1.9) * 0.3;
+    return {
+      prox: {
+        x: (isFront ? -0.26 : 0.26) * f + (f < 0 ? 0.38 * -f : 0),
+        y: Math.sin(ph) * 0.08,
+        z: sideSign * (0.48 * f),
+      },
+      mid: {
+        x: -0.22 * f + wave1,
+        y: Math.cos(ph - 0.8) * 0.12,
+        z: sideSign * (0.24 * f),
+      },
+      tip: {
+        x: 0.28 * f + wave2,
+        y: Math.sin(ph - 1.8) * 0.18,
+        z: sideSign * (0.16 * f + wave2 * 0.35),
+      },
+    };
+  }
+
+  if (gait.mode === 'lash') {
+    // COMBATE KRAKEN: tentáculos traseiros (2,3) ancoram firme no solo; frontais (0,1) chicoteiam à frente!
+    if (!isFront) {
+      const brace = Math.sin(ph * 0.7) * 0.08;
+      return {
+        prox: { x: 0.12 + brace, y: 0, z: sideSign * 0.24 },
+        mid: { x: -0.1, y: Math.cos(ph) * 0.08, z: sideSign * 0.12 },
+        tip: { x: 0.24 + Math.sin(ph - 1.2) * 0.16, y: 0, z: -sideSign * 0.08 },
+      };
+    }
+    const whip = gait.lashIntensity * (sideSign > 0 ? Math.max(0, Math.sin(gait.phase)) : Math.max(0, -Math.sin(gait.phase)));
+    const lag1 = Math.sin(gait.phase - 0.65) * gait.lashIntensity;
+    const lag2 = Math.sin(gait.phase - 1.35) * gait.lashIntensity;
+    return {
+      prox: { x: -0.52 - whip * 0.58, y: -sideSign * whip * 0.28, z: sideSign * (0.26 + whip * 0.16) },
+      mid: { x: -0.32 + lag1 * 0.42, y: -sideSign * lag1 * 0.22, z: sideSign * 0.12 },
+      tip: { x: -0.18 + lag2 * 0.62, y: sideSign * lag2 * 0.28, z: sideSign * lag2 * 0.2 },
+    };
+  }
+
+  if (gait.mode === 'crawl') {
+    // RASTEJO POLIPODAL REAL NO FUNDO DO MAR:
+    // Ciclo assimétrico por tentáculo: estende via onda de curvatura (bend propagation), ancora ventosas e empurra o manto!
+    const reachWave = Math.sin(ph); // +1 = estendendo à frente/fora, -1 = empurrando para trás/dentro
+    const lift = Math.max(0, Math.cos(ph)); // >0 durante reposicionamento aéreo; 0 durante apoio das ventosas!
+    const bendMid = Math.sin(ph - 1.05); // onda viajante base -> meio
+    const bendTip = Math.sin(ph - 2.15); // onda viajante meio -> ponta
+
+    if (isFront) {
+      // Tentáculos frontais alcançam para frente (+Z), plantam ventosas e PUXAM o manto!
+      return {
+        prox: {
+          x: -0.14 - reachWave * 0.28,
+          y: sideSign * (reachWave * 0.22),
+          z: sideSign * (0.06 + lift * 0.28),
+        },
+        mid: {
+          x: 0.18 + bendMid * 0.34 - lift * 0.18,
+          y: sideSign * bendMid * 0.18,
+          z: sideSign * (0.05 + bendMid * 0.16),
+        },
+        tip: {
+          x: 0.24 + bendTip * 0.44,
+          y: sideSign * bendTip * 0.24,
+          z: -sideSign * (0.08 - bendTip * 0.2),
+        },
+      };
+    }
+    // Tentáculos traseiros/laterais empurram por extensão hidráulica (push-off) enquanto o manto desliza!
+    return {
+      prox: {
+        x: 0.14 - reachWave * 0.26,
+        y: -sideSign * (reachWave * 0.2),
+        z: sideSign * (0.04 + lift * 0.24),
+      },
+      mid: {
+        x: -0.12 + bendMid * 0.3,
+        y: -sideSign * bendMid * 0.16,
+        z: sideSign * (0.06 - bendMid * 0.15),
+      },
+      tip: {
+        x: 0.2 + bendTip * 0.42,
+        y: sideSign * bendTip * 0.26,
+        z: sideSign * bendTip * 0.22,
+      },
+    };
+  }
+
+  // IDLE: respiração flutuante + pontas exploratórias descentralizadas (curvando/descurvando independentemente)
+  const slow = ph * 0.65;
+  return {
+    prox: {
+      x: Math.sin(slow) * 0.12,
+      y: Math.cos(slow * 0.85) * 0.1,
+      z: sideSign * (0.05 + Math.sin(slow + 0.6) * 0.1),
+    },
+    mid: {
+      x: Math.sin(slow - 1.1) * 0.22,
+      y: Math.cos(slow * 0.9 - 0.9) * 0.14,
+      z: sideSign * Math.sin(slow - 0.8) * 0.14,
+    },
+    tip: {
+      x: 0.12 + Math.sin(slow * 1.25 - 2.1) * 0.34,
+      y: Math.cos(slow * 1.1 - 1.9) * 0.24,
+      z: sideSign * Math.sin(slow * 1.2 - 1.7) * 0.2,
+    },
   };
 }
 
@@ -753,21 +1316,33 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'centopeia') {
-    const w = time * 2.3;
+    const w = time * 1.9;
+    const twitch = Math.sin(time * 4.4);
+    const centipede: CentipedeGaitParams = {
+      phase: w,
+      dutyFactor: 0.8,
+      phaseLag: 1.05,
+      sweepAmp: 0.075,
+      liftAmp: 0.03,
+      bodyUndulationAmp: 0.01,
+      rearUpPitch: 0,
+      sidePhaseOffset: Math.PI,
+    };
     return makePose({
-      rootOffset: [Math.sin(w) * 0.02, 0, 0],
-      pelvis: { x: 0, y: Math.sin(w) * 0.14, z: 0 },
-      spine: { x: 0, y: Math.sin(w - 0.85) * 0.18, z: 0 },
-      chest: { x: -0.06, y: Math.sin(w - 1.7) * 0.2, z: 0 },
-      head: { x: 0.05, y: Math.sin(w - 2.3) * 0.18, z: 0 },
-      armL: { shoulder: { x: -0.26, y: 0.22 + Math.sin(time * 4.5) * 0.12, z: 0.18 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.26, y: -0.22 - Math.sin(time * 4.5) * 0.12, z: -0.18 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 3.2, waveAmp: 0.22 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 3.2 + Math.PI, waveAmp: 0.22 },
-      tail: tailWave(time, 2.3, 0.26),
+      rootOffset: [0, Math.sin(w * 0.8) * 0.004, 0],
+      pelvis: ZERO_EULER,
+      spine: ZERO_EULER,
+      chest: { x: -0.02, y: 0, z: 0 },
+      head: { x: 0.02 + Math.sin(time * 1.7) * 0.03, y: Math.sin(time * 1.1) * 0.14, z: 0 },
+      armL: { shoulder: { x: -0.24, y: 0.2 + twitch * 0.09, z: 0.16 }, elbow: -0.38, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.24, y: -0.2 - twitch * 0.09, z: -0.16 }, elbow: -0.38, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.14 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI, waveAmp: 0.14 },
+      tail: tailWave(time, 1.9, 0.16),
       wingL: ZERO_EULER,
       wingR: ZERO_EULER,
-      clothAirflow: [0, 0, -0.4],
+      clothAirflow: [0, 0, -0.35],
+      centipede,
     });
   }
 
@@ -814,38 +1389,80 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
     });
   }
 
-  if (p === 'cobra' || p === 'tentaculos') {
-    const sway = Math.sin(time * 1.9);
-    const cosS = Math.cos(time * 1.9);
+  if (p === 'cobra') {
+    // NAGA / COBRA EM REPOUSO: cauda enrolada em S orgânico rente ao solo (pelvis.x === 0 para zero penetração!),
+    // torso erguido em guarda hipnótica e chocalho vibrando sutilmente!
+    const sway = Math.sin(time * 1.65);
+    const cosS = Math.cos(time * 1.65);
+    const snake: SnakeGaitParams = {
+      phase: time * 2.1,
+      waveAmp: 0.26,
+      phaseLag: 0.96,
+      coilAmount: 0.85,
+      strikePitch: 0,
+      rattleBuzz: Math.sin(time * 24) * 0.04,
+    };
     return makePose({
-      rootOffset: [sway * 0.04, 0.03 + Math.sin(time * 2.4) * 0.025, 0],
-      pelvis: { x: 0.04, y: cosS * 0.14, z: -sway * 0.06 },
-      spine: { x: breath * 0.03, y: -cosS * 0.08, z: sway * 0.05 },
-      chest: { x: 0.05, y: -cosS * 0.1, z: sway * 0.04 },
-      head: { x: -0.06, y: cosS * 0.16, z: -sway * 0.04 },
-      armL: { shoulder: { x: -0.18 + breath * 0.05, y: 0.12, z: 0.22 }, elbow: -0.45, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.18 + breath * 0.05, y: -0.12, z: -0.22 }, elbow: -0.45, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.3, waveAmp: 0.34 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.3 + Math.PI, waveAmp: 0.34 },
-      tail: tailWave(time, 2.1, 0.25),
-      wingL: { x: 0, y: -0.1, z: 0.06 },
-      wingR: { x: 0, y: 0.1, z: -0.06 },
-      clothAirflow: [sway * 0.6, 0, -0.7],
-      airHeight: p === 'tentaculos' ? 0.05 : 0,
+      rootOffset: [sway * 0.024, 0, 0],
+      pelvis: { x: 0, y: cosS * 0.06, z: 0 },
+      spine: { x: 0.06 + breath * 0.035, y: -cosS * 0.04, z: -sway * 0.035 },
+      chest: { x: 0.05 + breath * 0.025, y: -cosS * 0.03, z: sway * 0.03 },
+      head: { x: -0.11 - breath * 0.04, y: Math.sin(time * 0.9) * 0.14, z: -sway * 0.02 },
+      armL: { shoulder: { x: -0.22 + breath * 0.05, y: 0.16, z: 0.24 }, elbow: -0.52, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.22 + breath * 0.05, y: -0.16, z: -0.24 }, elbow: -0.52, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.1, waveAmp: 0.26 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.1, waveAmp: 0.26 },
+      tail: tailWave(time, 2.1, 0.2),
+      wingL: { x: 0, y: -0.12 + breath * 0.05, z: 0.08 },
+      wingR: { x: 0, y: 0.12 - breath * 0.05, z: -0.08 },
+      clothAirflow: [sway * 0.5, 0, -0.6],
+      snake,
     });
   }
 
-  // Humanoide, quadrúpede, centauro, rodas, mola (respiração + atenção + escorpião arqueado se tiver cauda escorpião!)
+  if (p === 'tentaculos') {
+    // KRAKEN / POLVO EM FLUTUAÇÃO: respiração suave do manto + 8 tentáculos articulados em 3 segmentos explorando o ambiente!
+    const sway = Math.sin(time * 1.45);
+    const cosS = Math.cos(time * 1.45);
+    const mantlePulse = Math.sin(time * 2.1);
+    const octopus: OctopusGaitParams = {
+      mode: 'idle',
+      phase: time * 2.4,
+      jetStreamline: 0,
+      mantlePulse,
+      flare: 0,
+      lashIntensity: 0,
+    };
+    return makePose({
+      rootOffset: [sway * 0.032, 0.04 + mantlePulse * 0.028, 0],
+      pelvis: { x: 0.04 + mantlePulse * 0.025, y: cosS * 0.1, z: -sway * 0.05 },
+      spine: { x: breath * 0.035, y: -cosS * 0.06, z: sway * 0.04 },
+      chest: { x: 0.04 + mantlePulse * 0.02, y: -cosS * 0.08, z: sway * 0.03 },
+      head: { x: -0.05, y: Math.sin(time * 0.95) * 0.18, z: -sway * 0.03 },
+      armL: { shoulder: { x: -0.2 + mantlePulse * 0.06, y: 0.12, z: 0.24 + mantlePulse * 0.04 }, elbow: -0.46, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.2 + mantlePulse * 0.06, y: -0.12, z: -0.24 - mantlePulse * 0.04 }, elbow: -0.46, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.4, waveAmp: 0.38 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: time * 2.4 + 0.88, waveAmp: 0.38 },
+      tail: tailWave(time, 2.0, 0.22),
+      wingL: { x: 0, y: -0.1, z: 0.06 },
+      wingR: { x: 0, y: 0.1, z: -0.06 },
+      clothAirflow: [sway * 0.55, 0, -0.65],
+      airHeight: 0.06,
+      octopus,
+    });
+  }
+
+  // Humanoide, quadrúpede, centauro, rodas, mola (respiração + atenção; escorpião mantém arco alto limpo sem invadir a cabeça!)
   const scan = Math.sin(time * 0.85) * 0.16 + Math.sin(time * 1.9) * 0.05;
   const fIdle = 0.18 + Math.sin(time * 1.7) * 0.08;
   const scorpTail: readonly [EulerPose, EulerPose, EulerPose, EulerPose, EulerPose] =
     ctx.tailAttackKind === 'escorpiao'
       ? [
-          { x: 0.24 + breath * 0.03, y: Math.sin(time * 1.3) * 0.08, z: 0 },
-          { x: 0.28 + breath * 0.03, y: Math.sin(time * 1.3 - 0.5) * 0.09, z: 0 },
-          { x: 0.32 + breath * 0.03, y: Math.sin(time * 1.3 - 1.0) * 0.1, z: 0 },
-          { x: 0.34 + breath * 0.04, y: Math.sin(time * 1.3 - 1.5) * 0.1, z: 0 },
-          { x: 0.28 + breath * 0.04, y: Math.sin(time * 1.3 - 2.0) * 0.12, z: 0 },
+          { x: -0.04 + breath * 0.02, y: Math.sin(time * 1.25) * 0.06, z: 0 },
+          { x: -0.02 + breath * 0.025, y: Math.sin(time * 1.25 - 0.5) * 0.08, z: 0 },
+          { x: 0.01 + breath * 0.03, y: Math.sin(time * 1.25 - 1.0) * 0.09, z: 0 },
+          { x: 0.03 + breath * 0.03, y: Math.sin(time * 1.25 - 1.5) * 0.1, z: 0 },
+          { x: 0.04 + breath * 0.035, y: Math.sin(time * 1.25 - 2.0) * 0.12, z: 0 },
         ]
       : tailWave(time, 1.5, 0.22);
 
@@ -959,33 +1576,65 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'quadrupede') {
-    // QUADRÚPEDE: trote diagonal verdadeiro (FL + BR juntos, FR + BL juntos!), coluna horizontal elegante!
-    const w = time * 5.4;
-    const diagA = Math.sin(w); // FL & BR
-    const diagACos = Math.cos(w);
-    const diagB = -diagA; // FR & BL
-    const diagBCos = -diagACos;
-    const liftA = Math.max(0, diagACos);
-    const liftB = Math.max(0, diagBCos);
-    const bob = Math.abs(Math.sin(w)) * 0.048 - 0.02;
+    // QUADRÚPEDE CAMINHANDO (Sequência Lateral 4-Tempos real: TE -> DE -> TD -> DD, dutyFactor ~66%):
+    // - 3 patas apoiadas simultaneamente na maior parte do ciclo com transferência lateral de peso;
+    // - Cotovelos, joelhos e punhos dobram corretamente para trás no balanço e estendem firmes no apoio!
+    const w = time * 5.0;
+    const df = 0.66;
+    const lh = evaluateQuadrupedLimbCycle(w, df); // Traseira Esquerda (0.00)
+    const lf = evaluateQuadrupedLimbCycle(w - Math.PI * 0.5, df); // Dianteira Esquerda (0.25)
+    const rh = evaluateQuadrupedLimbCycle(w - Math.PI, df); // Traseira Direita (0.50)
+    const rf = evaluateQuadrupedLimbCycle(w - Math.PI * 1.5, df); // Dianteira Direita (0.75)
+
+    // Transferência de peso para o lado oposto da pata erguida + balanço vertical suave de 4 batidas
+    const weightShiftX = (lf.lift + lh.lift - rf.lift - rh.lift) * 0.024;
+    const pitchTilt = (lf.lift + rf.lift - lh.lift - rh.lift) * 0.032;
+    const lateralFlex = (rh.sweep - lh.sweep) * 0.048;
+    const bob = Math.sin(w * 2) * 0.018 - 0.012;
+    const headPitch = -(pitchTilt + 0.025) * 0.75 + Math.sin(w * 2 - 0.5) * 0.03;
+
     return makePose({
-      rootOffset: [diagA * 0.018, bob, 0],
-      pelvis: { x: diagA * 0.05, y: diagA * 0.08, z: -diagA * 0.035 },
-      spine: { x: -diagA * 0.04, y: -diagA * 0.06, z: diagA * 0.03 },
-      chest: { x: 0.03 + Math.sin(w * 2) * 0.03, y: -diagA * 0.08, z: 0 },
-      head: { x: -0.05 - Math.sin(w * 2) * 0.04, y: diagA * 0.06, z: 0 },
-      // Patas dianteiras (FL = diagA, FR = diagB)
-      armL: { shoulder: { x: -diagA * 0.46, y: 0, z: 0.05 }, elbow: 0.14 + liftA * 0.48, wrist: { x: -liftA * 0.38, y: 0, z: 0 }, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -diagB * 0.46, y: 0, z: -0.05 }, elbow: 0.14 + liftB * 0.48, wrist: { x: -liftB * 0.38, y: 0, z: 0 }, fingers: CLAW_FINGERS },
-      // Patas traseiras (BL = diagB, BR = diagA)
-      legL: { hip: { x: -diagB * 0.46, y: 0, z: 0.04 }, knee: 0.14 + liftB * 0.58, ankle: -liftB * 0.42 + Math.max(0, -diagB) * 0.22, toes: -Math.max(0, -diagB) * 0.42 + liftB * 0.28, wavePhase: w, waveAmp: 0.2 },
-      legR: { hip: { x: -diagA * 0.46, y: 0, z: -0.04 }, knee: 0.14 + liftA * 0.58, ankle: -liftA * 0.42 + Math.max(0, -diagA) * 0.22, toes: -Math.max(0, -diagA) * 0.42 + liftA * 0.28, wavePhase: w + Math.PI, waveAmp: 0.2 },
-      tail: tailWave(time, 5.4, 0.28, 0.04, 0.06),
-      wingL: { x: 0.06, y: -0.14 + Math.sin(w * 2) * 0.09, z: 0.08 },
-      wingR: { x: 0.06, y: 0.14 - Math.sin(w * 2) * 0.09, z: -0.08 },
-      clothAirflow: [diagA * 0.6, 0, -2.8],
-      stepPulseL: stepContactPulse(w),
-      stepPulseR: stepContactPulse(w + Math.PI),
+      rootOffset: [weightShiftX, bob, 0],
+      pelvis: { x: pitchTilt, y: lateralFlex, z: -weightShiftX * 1.4 },
+      spine: { x: -pitchTilt * 0.5, y: -lateralFlex * 0.85, z: weightShiftX * 0.9 },
+      chest: { x: 0.025, y: -lateralFlex * 0.45, z: 0 },
+      head: { x: headPitch, y: lateralFlex * 0.45, z: -weightShiftX * 0.5 },
+      // Patas dianteiras (cotovelo dobra + para trás, punho dobra + recolhendo a pata sob o braço no balanço!)
+      armL: {
+        shoulder: { x: -lf.sweep * 0.44, y: 0, z: 0.04 },
+        elbow: 0.08 + lf.lift * 0.62,
+        wrist: { x: lf.lift * 0.54 - lf.drive * 0.2, y: 0, z: 0 },
+        fingers: CLAW_FINGERS,
+      },
+      armR: {
+        shoulder: { x: -rf.sweep * 0.44, y: 0, z: -0.04 },
+        elbow: 0.08 + rf.lift * 0.62,
+        wrist: { x: rf.lift * 0.54 - rf.drive * 0.2, y: 0, z: 0 },
+        fingers: CLAW_FINGERS,
+      },
+      // Patas traseiras (joelho flexiona + no balanço, jarrete flexiona - limpando o solo e estende no impulso!)
+      legL: {
+        hip: { x: -lh.sweep * 0.46, y: 0, z: 0.035 },
+        knee: 0.1 + lh.lift * 0.64,
+        ankle: -lh.lift * 0.44 + lh.drive * 0.28,
+        toes: lh.lift * 0.24 - lh.drive * 0.46,
+        wavePhase: w,
+        waveAmp: 0.2,
+      },
+      legR: {
+        hip: { x: -rh.sweep * 0.46, y: 0, z: -0.035 },
+        knee: 0.1 + rh.lift * 0.64,
+        ankle: -rh.lift * 0.44 + rh.drive * 0.28,
+        toes: rh.lift * 0.24 - rh.drive * 0.46,
+        wavePhase: w + Math.PI,
+        waveAmp: 0.2,
+      },
+      tail: tailWave(time, 5.0, 0.26, 0.05, 0.06),
+      wingL: { x: 0.06, y: -0.14 + Math.sin(w * 2) * 0.07, z: 0.08 },
+      wingR: { x: 0.06, y: 0.14 - Math.sin(w * 2) * 0.07, z: -0.08 },
+      clothAirflow: [weightShiftX * 14, 0, -2.6],
+      stepPulseL: Math.max(stepContactPulse(w), stepContactPulse(w - Math.PI * 0.5) * 0.7),
+      stepPulseR: Math.max(stepContactPulse(w - Math.PI), stepContactPulse(w - Math.PI * 1.5) * 0.7),
     });
   }
 
@@ -1012,24 +1661,40 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'centopeia') {
-    // CENTOPEIA: onda metacrônica real viajando ao longo dos 4 grupos de patas + coleio lateral em S bem articulado!
-    const w = time * 7.6;
+    // CENTOPEIA CAMINHANDO (Scolopendra real):
+    // - Tronco praticamente reto e horizontal (sem coleio exagerado!), deslizando firme sobre o solo;
+    // - Onda metacrônica retrógrada (cabeça -> cauda) com duty factor alto (~68% apoio empurrando para trás / 32% retorno raso para frente);
+    // - Pernas em apoio convergem em grupos triangulares (foothold clusters) e em balanço abrem sem colidir!
+    const w = time * 6.8;
+    const dutyFactor = 0.68;
+    const centipede: CentipedeGaitParams = {
+      phase: w,
+      dutyFactor,
+      phaseLag: 1.15,
+      sweepAmp: 0.44,
+      liftAmp: 0.19,
+      bodyUndulationAmp: 0.014,
+      rearUpPitch: 0,
+      sidePhaseOffset: Math.PI,
+    };
+    const headSense = Math.sin(time * 3.4) * 0.06;
     return makePose({
-      rootOffset: [Math.sin(w) * 0.052, 0.008, 0],
-      pelvis: { x: 0, y: Math.sin(w - 1.4) * 0.24, z: Math.cos(w - 1.4) * 0.04 },
-      spine: { x: 0, y: Math.sin(w - 0.7) * 0.28, z: Math.cos(w - 0.7) * 0.04 },
-      chest: { x: -0.04, y: Math.sin(w) * 0.26, z: Math.cos(w) * 0.04 },
-      head: { x: 0.04, y: Math.sin(w + 0.45) * 0.22, z: 0 },
-      armL: { shoulder: { x: -0.34, y: 0.28 + Math.sin(w) * 0.24, z: 0.22 }, elbow: -0.46, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.34, y: -0.28 - Math.sin(w) * 0.24, z: -0.22 }, elbow: -0.46, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.86 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI * 0.7, waveAmp: 0.86 },
-      tail: tailWave(time, 7.6, 0.42),
+      rootOffset: [0, Math.abs(Math.sin(w)) * 0.005, 0],
+      pelvis: ZERO_EULER,
+      spine: ZERO_EULER,
+      chest: { x: -0.02, y: 0, z: 0 },
+      head: { x: 0.02, y: headSense, z: 0 },
+      armL: { shoulder: { x: -0.32, y: 0.24 + Math.sin(w * 0.5) * 0.08, z: 0.2 }, elbow: -0.44, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.32, y: -0.24 - Math.sin(w * 0.5) * 0.08, z: -0.2 }, elbow: -0.44, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.82 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI, waveAmp: 0.82 },
+      tail: tailWave(time, 3.4, 0.14),
       wingL: ZERO_EULER,
       wingR: ZERO_EULER,
-      clothAirflow: [Math.sin(w) * 1.1, 0, -2.8],
-      stepPulseL: stepContactPulse(w),
-      stepPulseR: stepContactPulse(w + Math.PI * 0.7),
+      clothAirflow: [0, 0, -2.6],
+      stepPulseL: centipedeStepPulse(w, dutyFactor),
+      stepPulseR: centipedeStepPulse(w + Math.PI, dutyFactor),
+      centipede,
     });
   }
 
@@ -1127,48 +1792,75 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'tentaculos') {
-    // KRAKEN / TENTÁCULOS: 8 tentáculos independentes serpenteando enquanto o manto pulsa à frente!
-    const w = time * 5.2;
-    const pulse = Math.sin(w);
+    // RASTEJO POLIPODAL DE POLVO REAL:
+    // Tentáculos frontais estendem com onda de curvatura (prox->mid->tip), plantam ventosas e PUXAM o manto,
+    // enquanto os traseiros empurram por extensão hidráulica em fases assíncronas com deslize orgânico contínuo!
+    const w = time * 4.4;
+    const glide = Math.sin(w);
+    const sway = Math.sin(w * 0.5);
+    const cosS = Math.cos(w * 0.5);
+    const octopus: OctopusGaitParams = {
+      mode: 'crawl',
+      phase: w,
+      jetStreamline: 0,
+      mantlePulse: glide,
+      flare: 0,
+      lashIntensity: 0,
+    };
     return makePose({
-      rootOffset: [Math.sin(w * 0.5) * 0.04, 0.04 + pulse * 0.048, pulse * 0.04],
-      pelvis: { x: 0.12 + pulse * 0.06, y: Math.cos(w * 0.5) * 0.12, z: -Math.sin(w * 0.5) * 0.08 },
-      spine: { x: 0.06 - pulse * 0.04, y: -Math.cos(w * 0.5) * 0.08, z: 0 },
-      chest: { x: 0.05, y: 0, z: 0 },
-      head: { x: -0.14, y: Math.sin(w * 0.5) * 0.12, z: 0 },
-      armL: { shoulder: { x: -0.35 + pulse * 0.25, y: 0.16, z: 0.26 }, elbow: -0.5 + pulse * 0.18, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.35 - pulse * 0.25, y: -0.16, z: -0.26 }, elbow: -0.5 - pulse * 0.18, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.88 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI, waveAmp: 0.88 },
-      tail: tailWave(time, 5.2, 0.3),
+      rootOffset: [sway * 0.045, 0.015 + Math.abs(glide) * 0.028, glide * 0.05],
+      pelvis: { x: 0.1 + glide * 0.04, y: cosS * 0.1, z: -sway * 0.07 },
+      spine: { x: 0.06 - glide * 0.03, y: -cosS * 0.08, z: sway * 0.04 },
+      chest: { x: 0.05, y: -cosS * 0.04, z: 0 },
+      head: { x: -0.14, y: cosS * 0.08, z: -sway * 0.03 },
+      armL: { shoulder: { x: -0.28 + sway * 0.2, y: 0.16, z: 0.28 }, elbow: -0.48 + glide * 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.28 - sway * 0.2, y: -0.16, z: -0.28 }, elbow: -0.48 - glide * 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.9 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + 0.88, waveAmp: 0.9 },
+      tail: tailWave(time, 4.4, 0.28),
       wingL: ZERO_EULER,
       wingR: ZERO_EULER,
-      clothAirflow: [0, 0.1, -2.5],
-      airHeight: 0.08,
+      clothAirflow: [sway * 1.1, 0.1, -2.8],
+      airHeight: 0.04,
       stepPulseL: stepContactPulse(w),
+      stepPulseR: stepContactPulse(w + 1.57),
+      octopus,
     });
   }
 
   if (p === 'cobra') {
-    // NAGA / COBRA: serpentear lateral contínuo em curva S sem passos!
-    const w = time * 6.4;
+    // NAGA / COBRA DESLIZANDO (Ondulação Lateral Real no plano XZ):
+    // - Onda sinusoidal viajante propagando cabeça -> cauda por 8 vértebras rente ao chão (pelvis.x === 0);
+    // - Estabilização cranial: spine/chest/head contra-rotacionam mantendo a cabeça travada reto para frente!
+    const w = time * 5.8;
     const s = Math.sin(w);
     const c = Math.cos(w);
+    const waistYaw = c * 0.18;
+    const snake: SnakeGaitParams = {
+      phase: w,
+      waveAmp: 0.78,
+      phaseLag: 1.05,
+      coilAmount: 0,
+      strikePitch: 0,
+      rattleBuzz: Math.sin(time * 26) * 0.05,
+    };
     return makePose({
-      rootOffset: [s * 0.11, 0.015 + Math.abs(c) * 0.02, 0],
-      pelvis: { x: 0.1, y: c * 0.34, z: -s * 0.1 },
-      spine: { x: 0.06, y: -c * 0.22, z: s * 0.08 },
-      chest: { x: 0.06, y: -c * 0.18, z: s * 0.04 },
-      head: { x: -0.14, y: c * 0.2, z: -s * 0.06 },
-      armL: { shoulder: { x: -0.26 + s * 0.2, y: 0.12, z: 0.26 }, elbow: -0.58, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.26 - s * 0.2, y: -0.12, z: -0.26 }, elbow: -0.58, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.92 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + 0.9, waveAmp: 0.92 },
-      tail: tailWave(time, 6.4, 0.38),
-      wingL: ZERO_EULER,
-      wingR: ZERO_EULER,
-      clothAirflow: [s * 1.4, 0, -3.2],
+      rootOffset: [s * 0.075, 0, 0],
+      pelvis: { x: 0, y: waistYaw, z: 0 },
+      spine: { x: 0.12, y: -waistYaw * 0.45, z: -s * 0.055 },
+      chest: { x: 0.08, y: -waistYaw * 0.3, z: s * 0.045 },
+      // Estabilização da cabeça (~88% da guinada pélvica cancelada -> deslize hipnótico reto!)
+      head: { x: -0.18, y: -waistYaw * 0.13, z: s * 0.015 },
+      armL: { shoulder: { x: -0.18 + s * 0.14, y: 0.14, z: 0.28 }, elbow: -0.52, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.18 - s * 0.14, y: -0.14, z: -0.28 }, elbow: -0.52, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.78 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.78 },
+      tail: tailWave(time, 5.8, 0.34),
+      wingL: { x: 0.06, y: -0.18, z: 0.1 },
+      wingR: { x: 0.06, y: 0.18, z: -0.1 },
+      clothAirflow: [s * 1.4, 0, -3.4],
       stepPulseL: stepContactPulse(w),
+      snake,
     });
   }
 
@@ -1301,31 +1993,75 @@ function evalRun(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'quadrupede') {
-    // GALOPE FERAL DE QUADRÚPEDE (Lobo / Liger / Dragão): pares sincronizados + flexão real da coluna + fase aérea!
-    const w = time * 9.4;
-    const fL = Math.sin(w);
-    const fR = Math.sin(w - 0.35);
-    const bL = Math.sin(w + Math.PI);
-    const bR = Math.sin(w + Math.PI - 0.35);
-    const spineFlex = Math.cos(w);
-    const flightY = Math.max(0, Math.sin(w - 0.8)) * 0.24 - 0.04;
+    // GALOPE ROTATIVO FERAL (Lobo / Guepardo / Dragão — sequência assimétrica TE -> TD -> DD -> DE):
+    // - Flexão dorsoventral real da coluna: arqueia para cima na fase recolhida e estica inteira na suspensão aérea!
+    // - Cabeça estabilizada no horizonte enquanto o tronco e as 4 patas disparam com força!
+    const w = time * 9.8;
+    const df = 0.36;
+    const lh = evaluateQuadrupedLimbCycle(w, df); // Traseira Esquerda (0.00)
+    const rh = evaluateQuadrupedLimbCycle(w - 0.95, df); // Traseira Direita (~0.15)
+    const rf = evaluateQuadrupedLimbCycle(w - 3.15, df); // Dianteira Direita (~0.50)
+    const lf = evaluateQuadrupedLimbCycle(w - 4.1, df); // Dianteira Esquerda (~0.65)
+
+    const hindReach = (lh.sweep + rh.sweep) * 0.5;
+    const frontReach = (lf.sweep + rf.sweep) * 0.5;
+    // collected > 0: patas reunidas sob o ventre (coluna arqueada); collected < 0: corpo estendido em suspensão!
+    const collected = clamp((hindReach - frontReach) * 0.55, -1, 1);
+    const planted = (lh.inStance ? 1 : 0) + (rh.inStance ? 1 : 0) + (rf.inStance ? 1 : 0) + (lf.inStance ? 1 : 0);
+    const flightY =
+      Math.max(0, -collected) * 0.24 +
+      Math.max(0, collected) * 0.08 +
+      (planted === 0 ? 0.055 : 0) -
+      0.045;
+
+    const pelvisX = collected * 0.28;
+    const spineX = -collected * 0.34;
+    const chestX = -collected * 0.16 + 0.05;
+    // Estabilização cervical compensa a flexão da coluna para manter o foco reto na presa!
+    const headX = -(pelvisX + spineX + chestX) * 0.85 - 0.05;
+    const leadYaw = (rf.sweep - lf.sweep) * 0.05;
+
     return makePose({
-      rootOffset: [0, flightY, 0],
-      pelvis: { x: spineFlex * 0.24, y: 0, z: 0 },
-      spine: { x: -spineFlex * 0.28, y: 0, z: 0 },
-      chest: { x: -spineFlex * 0.18 + 0.06, y: 0, z: 0 },
-      head: { x: spineFlex * 0.16 - 0.08, y: 0, z: 0 },
-      armL: { shoulder: { x: -fL * 0.78, y: 0, z: 0.06 }, elbow: 0.16 + Math.max(0, Math.cos(w)) * 0.72, wrist: { x: -Math.max(0, Math.cos(w)) * 0.55, y: 0, z: 0 }, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -fR * 0.78, y: 0, z: -0.06 }, elbow: 0.16 + Math.max(0, Math.cos(w - 0.35)) * 0.72, wrist: { x: -Math.max(0, Math.cos(w - 0.35)) * 0.55, y: 0, z: 0 }, fingers: CLAW_FINGERS },
-      legL: { hip: { x: -bL * 0.82, y: 0, z: 0.05 }, knee: 0.14 + Math.max(0, Math.cos(w + Math.PI)) * 0.85, ankle: -Math.max(0, Math.cos(w + Math.PI)) * 0.5, toes: -Math.max(0, -bL) * 0.55, wavePhase: w, waveAmp: 0.3 },
-      legR: { hip: { x: -bR * 0.82, y: 0, z: -0.05 }, knee: 0.14 + Math.max(0, Math.cos(w + Math.PI - 0.35)) * 0.85, ankle: -Math.max(0, Math.cos(w + Math.PI - 0.35)) * 0.5, toes: -Math.max(0, -bR) * 0.55, wavePhase: w + Math.PI, waveAmp: 0.3 },
-      tail: tailWave(time, 9.4, 0.18, -0.12 - spineFlex * 0.12, 0.12),
-      wingL: { x: 0.2, y: -0.45 + Math.sin(w) * 0.28, z: 0.22 + Math.sin(w) * 0.2 },
-      wingR: { x: 0.2, y: 0.45 - Math.sin(w) * 0.28, z: -0.22 - Math.sin(w) * 0.2 },
-      clothAirflow: [0, 0.4, -9.2],
-      airHeight: clamp(flightY * 1.5, 0, 1),
-      stepPulseL: stepContactPulse(w),
-      stepPulseR: stepContactPulse(w + Math.PI),
+      rootOffset: [leadYaw * 0.25, flightY, -collected * 0.04],
+      pelvis: { x: pelvisX, y: leadYaw, z: 0 },
+      spine: { x: spineX, y: -leadYaw * 0.6, z: 0 },
+      chest: { x: chestX, y: -leadYaw * 0.4, z: 0 },
+      head: { x: headX, y: 0, z: 0 },
+      armL: {
+        shoulder: { x: -lf.sweep * 0.88 - 0.06, y: 0, z: 0.06 },
+        elbow: 0.1 + lf.lift * 0.92,
+        wrist: { x: lf.lift * 0.72 - lf.drive * 0.25, y: 0, z: 0 },
+        fingers: CLAW_FINGERS,
+      },
+      armR: {
+        shoulder: { x: -rf.sweep * 0.88 - 0.06, y: 0, z: -0.06 },
+        elbow: 0.1 + rf.lift * 0.92,
+        wrist: { x: rf.lift * 0.72 - rf.drive * 0.25, y: 0, z: 0 },
+        fingers: CLAW_FINGERS,
+      },
+      legL: {
+        hip: { x: -lh.sweep * 0.92 + 0.04, y: 0, z: 0.05 },
+        knee: 0.12 + lh.lift * 0.96,
+        ankle: -lh.lift * 0.56 + lh.drive * 0.42,
+        toes: lh.lift * 0.28 - lh.drive * 0.58,
+        wavePhase: w,
+        waveAmp: 0.3,
+      },
+      legR: {
+        hip: { x: -rh.sweep * 0.92 + 0.04, y: 0, z: -0.05 },
+        knee: 0.12 + rh.lift * 0.96,
+        ankle: -rh.lift * 0.56 + rh.drive * 0.42,
+        toes: rh.lift * 0.28 - rh.drive * 0.58,
+        wavePhase: w - 0.95,
+        waveAmp: 0.3,
+      },
+      tail: tailWave(time, 9.8, 0.16, -0.14 + collected * 0.16, 0.12),
+      wingL: { x: 0.2, y: -0.45 - collected * 0.28, z: 0.22 - collected * 0.2 },
+      wingR: { x: 0.2, y: 0.45 + collected * 0.28, z: -0.22 + collected * 0.2 },
+      clothAirflow: [0, 0.45, -9.8],
+      airHeight: clamp((flightY + 0.03) * 1.65, 0, 1),
+      stepPulseL: Math.max(stepContactPulse(w), stepContactPulse(w - 4.1) * 0.8),
+      stepPulseR: Math.max(stepContactPulse(w - 0.95), stepContactPulse(w - 3.15) * 0.8),
     });
   }
 
@@ -1351,23 +2087,43 @@ function evalRun(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'centopeia') {
-    const w = time * 12.8;
+    // CENTOPEIA CORRENDO (Scolopendra em arrancada):
+    // - Onda lateral ativa em S propagando cabeça -> cauda por todos os segmentos e pernas acopladas;
+    // - Duty factor menor (~48%), frequência dobrada, varredura horizontal ampla e baixa;
+    // - Cabeça contra-rotacionada (estabilizada no alvo frontal) enquanto o corpo serpenteia atrás!
+    const w = time * 13.6;
+    const dutyFactor = 0.48;
+    const phaseLag = 1.18;
+    const undulationAmp = 0.082;
+    const centipede: CentipedeGaitParams = {
+      phase: w,
+      dutyFactor,
+      phaseLag,
+      sweepAmp: 0.56,
+      liftAmp: 0.24,
+      bodyUndulationAmp: undulationAmp,
+      rearUpPitch: 0,
+      sidePhaseOffset: Math.PI,
+    };
+    const wave0 = evaluateCentipedeBodyWave(0, 5, w, undulationAmp, phaseLag);
     return makePose({
-      rootOffset: [Math.sin(w) * 0.088, 0.014, 0],
-      pelvis: { x: 0, y: Math.sin(w - 1.5) * 0.36, z: Math.cos(w - 1.5) * 0.06 },
-      spine: { x: 0, y: Math.sin(w - 0.75) * 0.4, z: Math.cos(w - 0.75) * 0.06 },
-      chest: { x: -0.05, y: Math.sin(w) * 0.38, z: Math.cos(w) * 0.06 },
-      head: { x: 0.06, y: Math.sin(w + 0.5) * 0.32, z: 0 },
-      armL: { shoulder: { x: -0.42, y: 0.38, z: 0.28 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.42, y: -0.38, z: -0.28 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 1.12 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI * 0.65, waveAmp: 1.12 },
-      tail: tailWave(time, 12.8, 0.55),
+      rootOffset: [0, -0.022 + Math.abs(Math.sin(w)) * 0.008, 0.03],
+      pelvis: ZERO_EULER,
+      spine: ZERO_EULER,
+      chest: { x: 0.04, y: 0, z: 0 },
+      // Estabilização cervical: compensa ~55% da guinada do 1º segmento mantendo foco frontal!
+      head: { x: -0.04, y: -wave0.yaw * 0.55, z: -wave0.lateralX * 0.4 },
+      armL: { shoulder: { x: -0.42, y: 0.36 + Math.sin(w) * 0.1, z: 0.26 }, elbow: -0.38, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: -0.42, y: -0.36 - Math.sin(w) * 0.1, z: -0.26 }, elbow: -0.38, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 1.05 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI, waveAmp: 1.05 },
+      tail: tailWave(time, 13.6, 0.34),
       wingL: ZERO_EULER,
       wingR: ZERO_EULER,
-      clothAirflow: [Math.sin(w) * 2.2, 0.2, -7.5],
-      stepPulseL: stepContactPulse(w),
-      stepPulseR: stepContactPulse(w + Math.PI * 0.65),
+      clothAirflow: [Math.sin(w) * 2.0, 0.18, -7.8],
+      stepPulseL: centipedeStepPulse(w, dutyFactor),
+      stepPulseR: centipedeStepPulse(w + Math.PI, dutyFactor),
+      centipede,
     });
   }
 
@@ -1458,44 +2214,72 @@ function evalRun(time: number, ctx: RigContext): RigPose {
   }
 
   if (p === 'tentaculos') {
-    const w = time * 10.4;
+    // PROPULSÃO A JATO DE POLVO / KRAKEN (Escape Hidrodinâmico):
+    // Manto pulsa ritmicamente expelindo jatos; corpo assume postura horizontal de torpedo e TODOS os 8 tentáculos
+    // fecham-se aerodinamicamente para trás (-Z) com ondulações fluidas de arrasto da base à ponta!
+    const w = time * 6.2;
+    const surge = Math.pow(Math.max(0, Math.sin(w)), 1.6); // pulso agudo de ejeção do sifão -> deslize suave
+    const bank = Math.sin(w * 0.45);
+    const octopus: OctopusGaitParams = {
+      mode: 'jet',
+      phase: w * 1.4,
+      jetStreamline: 1.0,
+      mantlePulse: Math.sin(w),
+      flare: -0.8,
+      lashIntensity: 0,
+    };
     return makePose({
-      rootOffset: [Math.sin(w * 0.5) * 0.06, 0.1 + Math.sin(w) * 0.06, 0],
-      pelvis: { x: 0.34, y: Math.cos(w * 0.5) * 0.14, z: -Math.sin(w * 0.5) * 0.12 },
-      spine: { x: 0.14, y: 0, z: 0 },
+      rootOffset: [bank * 0.06, 0.34 + surge * 0.07, surge * 0.12 - 0.04],
+      pelvis: { x: 0.56 + surge * 0.1, y: -bank * 0.1, z: -bank * 0.14 },
+      spine: { x: 0.14 - surge * 0.06, y: 0, z: bank * 0.05 },
       chest: { x: 0.1, y: 0, z: 0 },
-      head: { x: -0.38, y: 0, z: 0 },
-      armL: { shoulder: { x: -0.52, y: 0.24, z: 0.34 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: -0.52, y: -0.24, z: -0.34 }, elbow: -0.4, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 1.0 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + Math.PI, waveAmp: 1.0 },
-      tail: tailWave(time, 10, 0.4),
-      wingL: ZERO_EULER,
-      wingR: ZERO_EULER,
-      clothAirflow: [0, 0.3, -7.2],
-      airHeight: 0.16,
+      head: { x: -0.62, y: bank * 0.08, z: bank * 0.05 },
+      armL: { shoulder: { x: 0.56 + surge * 0.14, y: 0.08, z: 0.22 }, elbow: -0.16, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: 0.56 + surge * 0.14, y: -0.08, z: -0.22 }, elbow: -0.16, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w * 1.4, waveAmp: 1.0 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w * 1.4 + 0.88, waveAmp: 1.0 },
+      tail: tailWave(time, 9.5, 0.25, -0.2),
+      wingL: { x: 0.18, y: -0.45, z: 0.14 },
+      wingR: { x: 0.18, y: 0.45, z: -0.14 },
+      clothAirflow: [bank * 2.0, 0.4, -10.5 - surge * 3.0],
+      thrusterPulse: 0.35 + surge * 0.65,
+      airHeight: 0.46,
+      octopus,
     });
   }
 
   if (p === 'cobra') {
-    const w = time * 10.0;
+    // INVESTIDA OFÍDICA (Arrancada rápida de serpente):
+    // - Ondas em S rápidas e amplas empurrando para trás rente ao chão (pelvis.x === 0);
+    // - Tronco projetado baixo em ataque aerodinâmico, braços recuados, cabeça cravada no alvo e chocalho vibrando!
+    const w = time * 10.6;
     const s = Math.sin(w);
     const c = Math.cos(w);
+    const waistYaw = c * 0.24;
+    const snake: SnakeGaitParams = {
+      phase: w,
+      waveAmp: 0.96,
+      phaseLag: 1.12,
+      coilAmount: 0,
+      strikePitch: 0,
+      rattleBuzz: Math.sin(time * 48) * 0.14,
+    };
     return makePose({
-      rootOffset: [s * 0.16, 0.02, 0],
-      pelvis: { x: 0.26, y: c * 0.44, z: -s * 0.14 },
-      spine: { x: 0.14, y: -c * 0.28, z: s * 0.1 },
-      chest: { x: 0.1, y: -c * 0.22, z: 0 },
-      head: { x: -0.34, y: c * 0.22, z: 0 },
-      armL: { shoulder: { x: 0.35, y: 0.12, z: 0.34 }, elbow: -0.45, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      armR: { shoulder: { x: 0.35, y: -0.12, z: -0.34 }, elbow: -0.45, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
-      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 1.1 },
-      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w + 0.9, waveAmp: 1.1 },
-      tail: tailWave(time, 10, 0.46),
-      wingL: ZERO_EULER,
-      wingR: ZERO_EULER,
-      clothAirflow: [s * 2.4, 0.2, -7.8],
+      rootOffset: [s * 0.11, 0, 0.06],
+      pelvis: { x: 0, y: waistYaw, z: 0 },
+      spine: { x: 0.24, y: -waistYaw * 0.48, z: -s * 0.08 },
+      chest: { x: 0.16, y: -waistYaw * 0.32, z: s * 0.06 },
+      head: { x: -0.36, y: -waistYaw * 0.12, z: s * 0.02 },
+      armL: { shoulder: { x: 0.42 + s * 0.12, y: 0.14, z: 0.36 }, elbow: -0.36, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      armR: { shoulder: { x: 0.42 - s * 0.12, y: -0.14, z: -0.36 }, elbow: -0.36, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
+      legL: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.96 },
+      legR: { hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0, wavePhase: w, waveAmp: 0.96 },
+      tail: tailWave(time, 10.6, 0.44),
+      wingL: { x: 0.16, y: -0.36, z: 0.14 },
+      wingR: { x: 0.16, y: 0.36, z: -0.14 },
+      clothAirflow: [s * 2.4, 0.2, -8.4],
       stepPulseL: stepContactPulse(w),
+      snake,
     });
   }
 
@@ -1658,6 +2442,45 @@ function evalJump(time: number, ctx: RigContext): RigPose {
       wavePhase: time * 8 + 1.5,
       waveAmp: isSpider ? 0.2 + tuck * 0.85 : 0.25 + tuck * 0.45,
     },
+    ...(lp === 'centopeia'
+      ? {
+          centipede: {
+            phase: time * 9.5,
+            dutyFactor: 0.55,
+            phaseLag: 1.12,
+            sweepAmp: 0.22 + tuck * 0.26,
+            liftAmp: 0.14 + tuck * 0.24,
+            bodyUndulationAmp: 0.02 + tuck * 0.03,
+            rearUpPitch: tuck * 0.42 - crouch * 0.14,
+            sidePhaseOffset: Math.PI,
+          },
+        }
+      : {}),
+    ...(lp === 'cobra'
+      ? {
+          snake: {
+            phase: time * 7.4,
+            waveAmp: 0.2 + (1 - tuck) * 0.52,
+            phaseLag: 1.02,
+            coilAmount: clamp(crouch * 1.15 - tuck * 0.9, 0, 1.2),
+            strikePitch: -tuck * 0.28 + crouch * 0.14,
+            rattleBuzz: Math.sin(time * 44) * (0.08 + tuck * 0.1),
+          },
+        }
+      : {}),
+    ...(lp === 'tentaculos'
+      ? {
+          octopus: {
+            mode: 'surge' as const,
+            phase: time * 7.2,
+            jetStreamline: tuck * 0.8,
+            mantlePulse: tuck - crouch,
+            // Abre guarda-chuva na preparação/descida (+1) e fecha aerodinamicamente na subida (-0.9)!
+            flare: p < 0.24 ? crouch * 0.95 : p < 0.52 ? -tuck * 0.92 : p < 0.76 ? (1 - tuck) * 0.95 : crouch * 0.8,
+            lashIntensity: 0,
+          },
+        }
+      : {}),
     tail: [
       { x: -tuck * 0.28 + crouch * 0.2, y: 0, z: 0 },
       { x: -tuck * 0.22 + crouch * 0.16, y: Math.sin(time * 5) * 0.12, z: 0 },
@@ -1668,7 +2491,7 @@ function evalJump(time: number, ctx: RigContext): RigPose {
     wingL: { x: 0.12, y: -0.25 - wingFlap, z: 0.24 + wingFlap * 0.55 },
     wingR: { x: 0.12, y: 0.25 + wingFlap, z: -0.24 - wingFlap * 0.55 },
     clothAirflow: [0, -airVelY, -2.2 - tuck * 3.8],
-    thrusterPulse: isRocket ? clamp(tuck * 1.3 + crouch * 0.3, 0, 1) : 0,
+    thrusterPulse: isRocket || lp === 'tentaculos' ? clamp(tuck * 1.3 + crouch * 0.3, 0, 1) : 0,
     airHeight: clamp(jumpY / Math.max(0.3, maxH), 0, 1),
     jumpPulse,
     landPulse,
@@ -1866,6 +2689,20 @@ function evalCombat(time: number, ctx: RigContext): RigPose {
       clothAirflow: [0, 0.2, -3.5 - strikePulse * 4],
       strikePulse,
       strikeSource: 'both',
+      ...(lp === 'centopeia'
+        ? {
+            centipede: {
+              phase: time * 10.5,
+              dutyFactor: 0.62,
+              phaseLag: 1.1,
+              sweepAmp: 0.24 + rear * 0.18,
+              liftAmp: 0.12 + rear * 0.14,
+              bodyUndulationAmp: 0.028 + snap * 0.02,
+              rearUpPitch: rear * 0.48 - snap * 0.16,
+              sidePhaseOffset: Math.PI,
+            },
+          }
+        : {}),
     });
   }
 
@@ -1895,14 +2732,38 @@ function evalCombat(time: number, ctx: RigContext): RigPose {
   const hitShake = strikePulse * Math.sin(time * 95) * 0.014;
 
   return makePose({
-    rootOffset: [hitShake, -0.08 - strikePulse * (heavyWeapon ? 0.09 : 0.04) + Math.sin(time * 5) * 0.015, lunge],
-    pelvis: { x: (isQuad ? -0.08 : 0.14) + strikePulse * (heavyWeapon ? 0.24 : 0.1), y: -0.16 + twist * 0.46, z: hitShake * 1.6 },
+    rootOffset: [hitShake, lp === 'cobra' ? 0 : -0.08 - strikePulse * (heavyWeapon ? 0.09 : 0.04) + Math.sin(time * 5) * 0.015, lunge],
+    pelvis: { x: lp === 'cobra' ? 0 : (isQuad ? -0.08 : 0.14) + strikePulse * (heavyWeapon ? 0.24 : 0.1), y: lp === 'cobra' ? twist * 0.2 : -0.16 + twist * 0.46, z: hitShake * 1.6 },
     spine: { x: 0.12 + strikePulse * (heavyWeapon ? 0.26 : 0.12), y: twist * 0.76, z: -twist * 0.14 },
     chest: { x: 0.1 + strikePulse * (heavyWeapon ? 0.22 : 0.1), y: twist * 0.96, z: -twist * 0.16 },
     head: { x: -0.14 + strikePulse * 0.06, y: -twist * 0.88 + 0.1, z: 0 },
     armR: armStrikePose(ctx.meleeRight, rightSwing, leftSwing, time, -1),
     armL: armStrikePose(ctx.meleeLeft, leftSwing, rightSwing, time, 1),
     legL: { hip: { x: -0.34 - lunge * 0.55, y: 0.14, z: 0.12 }, knee: (bird ? -1 : 1) * (0.46 + strikePulse * 0.14), ankle: -0.16, toes: -0.12, wavePhase: time * 6, waveAmp: 0.32 },
+    ...(lp === 'cobra'
+      ? {
+          snake: {
+            phase: time * 5.2,
+            waveAmp: 0.38 + strikePulse * 0.28,
+            phaseLag: 1.0,
+            coilAmount: 0.72 - lunge * 1.8,
+            strikePitch: 0,
+            rattleBuzz: Math.sin(time * 48) * (0.08 + strikePulse * 0.14),
+          },
+        }
+      : {}),
+    ...(lp === 'tentaculos'
+      ? {
+          octopus: {
+            mode: 'lash' as const,
+            phase: time * 7.8,
+            jetStreamline: 0,
+            mantlePulse: strikePulse,
+            flare: 0.2,
+            lashIntensity: 0.85 + strikePulse * 0.35,
+          },
+        }
+      : {}),
     legR: { hip: { x: 0.26 + lunge * 0.5, y: -0.18, z: -0.12 }, knee: (bird ? -1 : 1) * (0.36 + strikePulse * 0.12), ankle: -0.22, toes: -0.22, wavePhase: time * 6 + Math.PI, waveAmp: 0.32 },
     tail: tailWave(time, 6.2, 0.38 + strikePulse * 0.42, 0.08),
     wingL: { x: 0.1, y: -0.34 - Math.max(0, rightSwing) * 0.34, z: 0.26 },
@@ -2022,7 +2883,7 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
     // Fase 3 (0.60..1.0): retrai em guarda venenosa!
     const p = (time % 1.75) / 1.75;
     const raw = impactStrikeCurve(p);
-    const coil = raw < 0 ? Math.min(1, -raw * 3.1) : 1;
+    const coil = raw < 0 ? Math.min(1, -raw * 3.1) : 0;
     const strike = Math.max(0, raw);
     const tailStrikePulse = strike > 0.76 ? clamp((strike - 0.76) / 0.24, 0, 1) : 0;
 
@@ -2036,13 +2897,14 @@ function evalTailAttack(time: number, ctx: RigContext): RigPose {
       armR: { shoulder: { x: -0.58, y: -0.24, z: -0.34 }, elbow: -0.82, wrist: ZERO_EULER, fingers: CLAW_FINGERS },
       legL: { hip: { x: -0.38, y: 0.15, z: 0.14 }, knee: (bird ? -1 : 1) * 0.56, ankle: -0.18, toes: -0.1, wavePhase: time * 4, waveAmp: 0.2 },
       legR: { hip: { x: 0.24, y: -0.15, z: -0.14 }, knee: (bird ? -1 : 1) * 0.42, ankle: -0.22, toes: -0.15, wavePhase: time * 4 + Math.PI, waveAmp: 0.2 },
-      // A cauda de escorpião já nasce arqueada sobre o dorso; no preparo ela tensiona e na estocada projeta um bote veloz!
+      // A cauda de escorpião ampliada já se ergue BEM acima da cabeça;
+      // no preparo recua tensionando o arco alto atrás do dorso, e na estocada chicoteia POR CIMA do crânio projetando o ferrão à frente!
       tail: [
-        { x: -coil * 0.2 + strike * 0.46, y: 0, z: 0 },
-        { x: -coil * 0.16 + strike * 0.4, y: 0, z: 0 },
-        { x: -coil * 0.08 + strike * 0.32, y: 0, z: 0 },
-        { x: coil * 0.04 + strike * 0.26, y: 0, z: 0 },
-        { x: coil * 0.1 + strike * 0.24, y: 0, z: 0 },
+        { x: -coil * 0.22 + strike * 0.24, y: 0, z: 0 },
+        { x: -coil * 0.18 + strike * 0.24, y: 0, z: 0 },
+        { x: -coil * 0.1 + strike * 0.22, y: 0, z: 0 },
+        { x: -coil * 0.04 + strike * 0.2, y: 0, z: 0 },
+        { x: coil * 0.06 + strike * 0.28, y: 0, z: 0 },
       ],
       wingL: { x: 0.1, y: -0.35 - strike * 0.24, z: 0.26 },
       wingR: { x: 0.1, y: 0.35 + strike * 0.24, z: -0.26 },
@@ -2250,8 +3112,14 @@ export interface LegRigBones {
   readonly shin: THREE.Bone;
   readonly foot: THREE.Bone;
   readonly toes: THREE.Bone;
-  /** Ossos irmãos independentes para aranha (4 pernas/lado), centopeia (4 grupos/lado), tentáculos (4/lado) e centauro (2 cadeias)! */
-  readonly multiLegs?: readonly [THREE.Bone, THREE.Bone, THREE.Bone, THREE.Bone];
+  /** Ossos irmãos independentes para aranha (4/lado), centopeia (N=3..7/lado) e centauro (2 cadeias)! */
+  readonly multiLegs?: readonly THREE.Bone[];
+  /** Cadeias hidrostáticas de 3 ossos (prox -> mid -> tip) para cada um dos 4 tentáculos do lado (24 segmentos nos 8 tentáculos!). */
+  readonly tentacleChains?: readonly (readonly [THREE.Bone, THREE.Bone, THREE.Bone])[];
+  /** Posições locais de repouso de cada osso em multiLegs (evita deriva ao acoplar onda S). */
+  readonly multiLegBasePos?: readonly Vec3[];
+  /** Cadeia vertebral sequencial de 8 ossos para cauda_cobra (ondulação horizontal pura no plano XZ). */
+  readonly snakeChain?: readonly THREE.Bone[];
   readonly skeleton: THREE.Skeleton;
   readonly locomotion: LegLocomotion;
   readonly sideSign: 1 | -1;
@@ -2275,6 +3143,9 @@ export interface TorsoRigBones {
   readonly pelvis: THREE.Bone;
   readonly spine: THREE.Bone;
   readonly chest: THREE.Bone;
+  /** Ossos por segmento para centopeia (seg_0 frente .. seg_{N-1} traseira), sincronizados com as pernas! */
+  readonly segments?: readonly THREE.Bone[];
+  readonly segmentBaseZ?: readonly number[];
   readonly skeleton: THREE.Skeleton;
 }
 
@@ -2298,6 +3169,7 @@ export interface CharacterRig {
   readonly context: RigContext;
   readonly availableAnimations: readonly AnimationOption[];
   readonly basePelvisPos: THREE.Vector3;
+  readonly baseChestPos?: THREE.Vector3;
   readonly baseHeadRelChest: THREE.Vector3;
   readonly muzzleLocalL: THREE.Vector3;
   readonly muzzleLocalR: THREE.Vector3;
@@ -2319,9 +3191,33 @@ export function buildSkinnedGeometry(mesh: MeshData, weights: SkinWeightsResult)
   return geo;
 }
 
-/** Cria a cadeia de 3 ossos do tronco (pelvis -> spine -> chest). */
-export function createTorsoBones(bodyPlan: BodyPlan): TorsoRigBones {
-  const horizontal = bodyPlan === 'quadrupede' || bodyPlan === 'aranha' || bodyPlan === 'centopeia';
+/** Cria a cadeia de ossos do tronco (para centopeia: 1 raiz + N segmentos articulados; demais: pelvis -> spine -> chest). */
+export function createTorsoBones(bodyPlan: BodyPlan, segmentCount = 5): TorsoRigBones {
+  if (bodyPlan === 'centopeia') {
+    const segs = clamp(Math.round(segmentCount), 3, 7);
+    const rootBone = new THREE.Bone();
+    rootBone.name = 'centopeia_root';
+    rootBone.position.set(0, 0, 0);
+
+    const segments: THREE.Bone[] = [];
+    const segmentBaseZ: number[] = [];
+    for (let i = 0; i < segs; i += 1) {
+      const z = centipedeSegmentZ(i, segs);
+      const sb = new THREE.Bone();
+      sb.name = `centopeia_seg${i}`;
+      sb.position.set(0, 0.125, z);
+      rootBone.add(sb);
+      segments.push(sb);
+      segmentBaseZ.push(z);
+    }
+    const chest = segments[0]!;
+    const spine = segments[Math.floor((segs - 1) / 2)]!;
+    const pelvis = segments[segs - 1]!;
+    const skeleton = new THREE.Skeleton([rootBone, ...segments]);
+    return { root: rootBone, pelvis, spine, chest, segments, segmentBaseZ, skeleton };
+  }
+
+  const horizontal = bodyPlan === 'quadrupede' || bodyPlan === 'aranha';
   const pelvis = new THREE.Bone();
   pelvis.name = 'pelvis';
   const spine = new THREE.Bone();
@@ -2399,11 +3295,12 @@ export function createArmBones(side: 'esquerda' | 'direita', armMode: ArmMode): 
   return { root: shoulder, shoulder, forearm, hand, thumb, index, middle, ring, pinky, skeleton, sideSign };
 }
 
-/** Cria a cadeia de ossos da perna/pata — usa ossos IRMÃOS independentes para aranha, centopeia, tentáculos e centauro! */
+/** Cria a cadeia de ossos da perna/pata — usa ossos IRMÃOS independentes para aranha, centopeia (1 por segmento!), tentáculos e centauro! */
 export function createLegBones(
   side: 'esquerda' | 'direita',
   locomotion: LegLocomotion,
-  bounds: { minY: number; maxY: number; minZ: number; maxZ: number },
+  _bounds: { minY: number; maxY: number; minZ: number; maxZ: number },
+  segmentCount = 5,
 ): LegRigBones {
   const sideSign: 1 | -1 = side === 'esquerda' ? 1 : -1;
   const suffix = side === 'esquerda' ? 'L' : 'R';
@@ -2412,39 +3309,124 @@ export function createLegBones(
   hip.name = `hip_${suffix}`;
   hip.position.set(0, 0, 0);
 
-  if (locomotion === 'aranha' || locomotion === 'centopeia' || locomotion === 'tentaculos') {
+  if (locomotion === 'centopeia') {
+    const segs = clamp(Math.round(segmentCount), 3, 7);
     const legBones: THREE.Bone[] = [];
-    const spiderZ = [0.14, 0.06, -0.02, -0.1];
-    const zSpan = Math.max(0.2, bounds.maxZ - bounds.minZ);
-    for (let i = 0; i < 4; i += 1) {
+    const basePositions: Vec3[] = [];
+    for (let i = 0; i < segs; i += 1) {
+      const zPos = centipedeSegmentZ(i, segs);
+      const bx = sideSign * 0.01;
+      const by = 0;
       const lb = new THREE.Bone();
-      lb.name = `${locomotion}_leg${i}_${suffix}`;
-      if (locomotion === 'aranha') {
-        lb.position.set(sideSign * 0.03, -0.01, spiderZ[i]!);
-      } else if (locomotion === 'centopeia') {
-        const zPos = bounds.maxZ - ((i + 0.5) / 4) * zSpan;
-        lb.position.set(sideSign * 0.03, -0.01, zPos);
-      } else {
-        const ang = -Math.PI * 0.36 + (i / 3) * (Math.PI * 0.72);
-        lb.position.set(sideSign * Math.cos(ang) * 0.09, -0.06, Math.sin(ang) * 0.09);
-      }
+      lb.name = `centopeia_leg${i}_${suffix}`;
+      lb.position.set(bx, by, zPos);
       hip.add(lb);
       legBones.push(lb);
+      basePositions.push([bx, by, zPos]);
     }
-    const multiLegs: readonly [THREE.Bone, THREE.Bone, THREE.Bone, THREE.Bone] = [
-      legBones[0]!,
-      legBones[1]!,
-      legBones[2]!,
-      legBones[3]!,
-    ];
-    const skeleton = new THREE.Skeleton([hip, ...multiLegs]);
+    const skeleton = new THREE.Skeleton([hip, ...legBones]);
     return {
       root: hip,
       hip,
-      shin: multiLegs[0],
-      foot: multiLegs[1],
-      toes: multiLegs[2],
+      shin: legBones[0]!,
+      foot: legBones[Math.min(1, legBones.length - 1)]!,
+      toes: legBones[Math.min(2, legBones.length - 1)]!,
+      multiLegs: legBones,
+      multiLegBasePos: basePositions,
+      skeleton,
+      locomotion,
+      sideSign,
+    };
+  }
+
+  if (locomotion === 'tentaculos') {
+    // 4 cadeias articuladas de 3 ossos cada (prox -> mid -> tip) por lado = 13 ossos/lado (24 segmentos nos 8 tentáculos)!
+    const specs: readonly { readonly angle: number; readonly reach: number; readonly curlUp: number }[] = [
+      { angle: 0.36, reach: 0.44, curlUp: 0.14 },
+      { angle: 1.05, reach: 0.5, curlUp: 0.11 },
+      { angle: 1.85, reach: 0.49, curlUp: 0.13 },
+      { angle: 2.62, reach: 0.44, curlUp: 0.16 },
+    ];
+    const groundY = -0.78;
+    const samplePt = (spec: (typeof specs)[number], t: number): Vec3 => {
+      const dirX = sideSign * Math.sin(spec.angle);
+      const dirZ = Math.cos(spec.angle);
+      const rDist = 0.03 + t * spec.reach;
+      const dropY =
+        t < 0.72
+          ? -0.03 + (groundY + 0.052) * Math.sin((t / 0.72) * (Math.PI / 2))
+          : groundY + 0.022 + Math.pow((t - 0.72) / 0.28, 1.5) * spec.curlUp;
+      return [dirX * rDist, Math.max(groundY + 0.02, dropY), dirZ * rDist];
+    };
+
+    const allBones: THREE.Bone[] = [hip];
+    const tentacleChains: (readonly [THREE.Bone, THREE.Bone, THREE.Bone])[] = [];
+    const multiLegs: THREE.Bone[] = [];
+
+    for (let k = 0; k < 4; k += 1) {
+      const spec = specs[k]!;
+      const p0 = samplePt(spec, 0.12);
+      const p1 = samplePt(spec, 0.46);
+      const p2 = samplePt(spec, 0.78);
+
+      const prox = new THREE.Bone();
+      prox.name = `tentacle${k}_prox_${suffix}`;
+      prox.position.set(p0[0], p0[1], p0[2]);
+
+      const mid = new THREE.Bone();
+      mid.name = `tentacle${k}_mid_${suffix}`;
+      mid.position.set(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+
+      const tip = new THREE.Bone();
+      tip.name = `tentacle${k}_tip_${suffix}`;
+      tip.position.set(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]);
+
+      hip.add(prox);
+      prox.add(mid);
+      mid.add(tip);
+
+      allBones.push(prox, mid, tip);
+      tentacleChains.push([prox, mid, tip]);
+      multiLegs.push(prox);
+    }
+
+    const skeleton = new THREE.Skeleton(allBones);
+    return {
+      root: hip,
+      hip,
+      shin: tentacleChains[0]![0],
+      foot: tentacleChains[0]![1],
+      toes: tentacleChains[0]![2],
       multiLegs,
+      tentacleChains,
+      skeleton,
+      locomotion,
+      sideSign,
+    };
+  }
+
+  if (locomotion === 'aranha') {
+    const legBones: THREE.Bone[] = [];
+    const basePositions: Vec3[] = [];
+    const spiderZ = [0.14, 0.06, -0.02, -0.1];
+    for (let i = 0; i < 4; i += 1) {
+      const lb = new THREE.Bone();
+      lb.name = `aranha_leg${i}_${suffix}`;
+      const pos: Vec3 = [sideSign * 0.03, -0.01, spiderZ[i]!];
+      lb.position.set(pos[0], pos[1], pos[2]);
+      hip.add(lb);
+      legBones.push(lb);
+      basePositions.push(pos);
+    }
+    const skeleton = new THREE.Skeleton([hip, ...legBones]);
+    return {
+      root: hip,
+      hip,
+      shin: legBones[0]!,
+      foot: legBones[1]!,
+      toes: legBones[2]!,
+      multiLegs: legBones,
+      multiLegBasePos: basePositions,
       skeleton,
       locomotion,
       sideSign,
@@ -2493,6 +3475,37 @@ export function createLegBones(
     };
   }
 
+  if (locomotion === 'cauda_cobra') {
+    // Cadeia vertebral contínua de 8 ossos acompanhando exatamente SNAKE_SPINE_ANCHORS!
+    const anchors = SNAKE_SPINE_ANCHORS;
+    const chain: THREE.Bone[] = [hip];
+    hip.name = `snake_0_${suffix}`;
+    hip.position.set(anchors[0]![0], anchors[0]![1], anchors[0]![2]);
+    let parent = hip;
+    for (let i = 1; i < anchors.length; i += 1) {
+      const b = new THREE.Bone();
+      b.name = `snake_${i}_${suffix}`;
+      const prev = anchors[i - 1]!;
+      const cur = anchors[i]!;
+      b.position.set(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]);
+      parent.add(b);
+      chain.push(b);
+      parent = b;
+    }
+    const skeleton = new THREE.Skeleton(chain);
+    return {
+      root: hip,
+      hip,
+      shin: chain[2]!,
+      foot: chain[4]!,
+      toes: chain[7]!,
+      snakeChain: chain,
+      skeleton,
+      locomotion,
+      sideSign,
+    };
+  }
+
   const shin = new THREE.Bone();
   shin.name = `knee_${suffix}`;
 
@@ -2502,7 +3515,7 @@ export function createLegBones(
   const toes = new THREE.Bone();
   toes.name = `toes_${suffix}`;
 
-  if (locomotion === 'cauda_cobra' || locomotion === 'sereia' || locomotion === 'espiral_energia') {
+  if (locomotion === 'sereia' || locomotion === 'espiral_energia') {
     shin.position.set(0, -0.24, -0.04);
     foot.position.set(0, -0.24, -0.06);
     toes.position.set(0, -0.2, -0.1);
@@ -2532,28 +3545,37 @@ export function createLegBones(
   return { root: hip, hip, shin, foot, toes, skeleton, locomotion, sideSign };
 }
 
-/** Cria a cadeia articulada de 5 vértebras da cauda (tail0..tail4). */
-export function createTailBones(maxLength: number, tipDir: Vec3): TailRigBones {
-  const step = Math.max(0.06, maxLength / 5);
+/** Cria a cadeia articulada de 5 vértebras da cauda (tail0..tail4). Aceita polilinha curva real (ex.: arco alto de escorpião)! */
+export function createTailBones(
+  maxLength: number,
+  tipDir: Vec3,
+  anchors?: readonly [Vec3, Vec3, Vec3, Vec3, Vec3],
+): TailRigBones {
   const b0 = new THREE.Bone();
   b0.name = 'tail_0';
-  b0.position.set(0, 0, 0);
-
   const b1 = new THREE.Bone();
   b1.name = 'tail_1';
-  b1.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
-
   const b2 = new THREE.Bone();
   b2.name = 'tail_2';
-  b2.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
-
   const b3 = new THREE.Bone();
   b3.name = 'tail_3';
-  b3.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
-
   const b4 = new THREE.Bone();
   b4.name = 'tail_4';
-  b4.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
+
+  if (anchors) {
+    b0.position.set(anchors[0][0], anchors[0][1], anchors[0][2]);
+    b1.position.set(anchors[1][0] - anchors[0][0], anchors[1][1] - anchors[0][1], anchors[1][2] - anchors[0][2]);
+    b2.position.set(anchors[2][0] - anchors[1][0], anchors[2][1] - anchors[1][1], anchors[2][2] - anchors[1][2]);
+    b3.position.set(anchors[3][0] - anchors[2][0], anchors[3][1] - anchors[2][1], anchors[3][2] - anchors[2][2]);
+    b4.position.set(anchors[4][0] - anchors[3][0], anchors[4][1] - anchors[3][1], anchors[4][2] - anchors[3][2]);
+  } else {
+    const step = Math.max(0.06, maxLength / 5);
+    b0.position.set(0, 0, 0);
+    b1.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
+    b2.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
+    b3.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
+    b4.position.set(tipDir[0] * step, tipDir[1] * step, tipDir[2] * step);
+  }
 
   b0.add(b1);
   b1.add(b2);
@@ -2588,27 +3610,93 @@ export function applyPoseToRig(rig: CharacterRig, pose: RigPose): void {
   );
   rig.pelvisAnchor.rotation.set(pose.pelvis.x, pose.pelvis.y, pose.pelvis.z);
 
-  rig.torso.spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
-  rig.torso.chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
-  rig.chestAnchor.rotation.set(
-    pose.spine.x + pose.chest.x,
-    pose.spine.y + pose.chest.y,
-    pose.spine.z + pose.chest.z,
-  );
+  const centipedeGait = pose.centipede;
+  const segs = rig.torso.segments;
+  const segBaseZ = rig.torso.segmentBaseZ;
+
+  if (segs && segBaseZ && segs.length > 0 && centipedeGait) {
+    const n = segs.length;
+    for (let i = 0; i < n; i += 1) {
+      const sb = segs[i]!;
+      const wave = evaluateCentipedeBodyWave(
+        i,
+        n,
+        centipedeGait.phase,
+        centipedeGait.bodyUndulationAmp,
+        centipedeGait.phaseLag,
+      );
+      // Elevação progressiva nos segmentos dianteiros durante bote/pulo (rearUpPitch)
+      const frontWeight = n > 1 ? Math.pow(1 - i / (n - 1), 1.4) : 1;
+      const segPitch = -centipedeGait.rearUpPitch * frontWeight;
+      const segLiftY = Math.max(0, centipedeGait.rearUpPitch) * frontWeight * 0.16;
+      const segRoll = -wave.yaw * 0.12;
+      sb.position.set(wave.lateralX, 0.125 + segLiftY, segBaseZ[i]!);
+      sb.rotation.set(segPitch, wave.yaw, segRoll);
+    }
+    const wave0 = evaluateCentipedeBodyWave(
+      0,
+      n,
+      centipedeGait.phase,
+      centipedeGait.bodyUndulationAmp,
+      centipedeGait.phaseLag,
+    );
+    const frontLiftY = Math.max(0, centipedeGait.rearUpPitch) * 0.16;
+    if (rig.baseChestPos) {
+      rig.chestAnchor.position.set(
+        rig.baseChestPos.x + wave0.lateralX,
+        rig.baseChestPos.y + frontLiftY,
+        rig.baseChestPos.z,
+      );
+    }
+    rig.chestAnchor.rotation.set(
+      pose.spine.x + pose.chest.x - centipedeGait.rearUpPitch,
+      wave0.yaw + pose.spine.y + pose.chest.y,
+      pose.spine.z + pose.chest.z - wave0.yaw * 0.12,
+    );
+  } else {
+    if (rig.baseChestPos) {
+      rig.chestAnchor.position.copy(rig.baseChestPos);
+    }
+    rig.torso.spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
+    rig.torso.chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
+    rig.chestAnchor.rotation.set(
+      pose.spine.x + pose.chest.x,
+      pose.spine.y + pose.chest.y,
+      pose.spine.z + pose.chest.z,
+    );
+  }
 
   rig.headAnchor.rotation.set(pose.head.x, pose.head.y, pose.head.z);
 
   if (rig.armL) applyArmPose(rig.armL, pose.armL);
   if (rig.armR) applyArmPose(rig.armR, pose.armR);
 
-  if (rig.legL) applyLegPose(rig.legL, pose.legL);
-  if (rig.legR) applyLegPose(rig.legR, pose.legR);
+  if (rig.legL) applyLegPose(rig.legL, pose.legL, centipedeGait, pose.snake, pose.octopus);
+  if (rig.legR) applyLegPose(rig.legR, pose.legR, centipedeGait, pose.snake, pose.octopus);
 
   if (rig.tail) {
-    for (let i = 0; i < 5; i += 1) {
-      const b = rig.tail.chain[i]!;
-      const e = pose.tail[i]!;
-      b.rotation.set(e.x, e.y, e.z);
+    if (segs && segs.length > 0 && centipedeGait) {
+      const lastWave = evaluateCentipedeBodyWave(
+        segs.length - 1,
+        segs.length,
+        centipedeGait.phase,
+        centipedeGait.bodyUndulationAmp,
+        centipedeGait.phaseLag,
+      );
+      rig.tail.root.position.set(lastWave.lateralX, 0, 0);
+      for (let i = 0; i < 5; i += 1) {
+        const b = rig.tail.chain[i]!;
+        const e = pose.tail[i]!;
+        const contYaw = i === 0 ? lastWave.yaw * 0.85 : Math.sin(centipedeGait.phase - (segs.length + i * 0.7) * centipedeGait.phaseLag) * centipedeGait.bodyUndulationAmp * 2.2;
+        b.rotation.set(e.x, e.y + contYaw, e.z);
+      }
+    } else {
+      rig.tail.root.position.set(0, 0, 0);
+      for (let i = 0; i < 5; i += 1) {
+        const b = rig.tail.chain[i]!;
+        const e = pose.tail[i]!;
+        b.rotation.set(e.x, e.y, e.z);
+      }
     }
   }
 
@@ -2632,58 +3720,100 @@ function applyArmPose(bones: ArmRigBones, pose: ArmPose): void {
   bones.pinky.rotation.set(f.spread * 1.2, 0, -s * f.pinky);
 }
 
-function applyLegPose(bones: LegRigBones, pose: LegPose): void {
+function applyLegPose(
+  bones: LegRigBones,
+  pose: LegPose,
+  centipedeGait?: CentipedeGaitParams,
+  snakeGait?: SnakeGaitParams,
+  octopusGait?: OctopusGaitParams,
+): void {
   const loc = bones.locomotion;
   const s = bones.sideSign;
 
   if (loc === 'aranha' && bones.multiLegs) {
-    // Marcha tetrapodal biológica: pernas (0, 2) e (1, 3) alternam entre apoio firme e passo erguido!
+    // Marcha tetrapodal biológica avançando PARA FRENTE: balanço leva a pata +Z (rotY = -s*sweep), apoio empurra -Z!
     const p = pose.wavePhase;
     const a = pose.waveAmp;
     bones.hip.rotation.set(0, 0, 0);
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < bones.multiLegs.length; i += 1) {
       const ph = p + (i % 2 === 0 ? 0 : Math.PI) + (i >= 2 ? 0.25 : 0);
-      const lift = Math.pow(Math.max(0, Math.cos(ph)), 0.8) * a * 0.36;
-      const sweep = Math.sin(ph) * a * 0.34;
-      const pitchBias = (1.5 - i) * 0.05 * Math.sin(ph) * a;
-      bones.multiLegs[i]!.rotation.set(pitchBias, s * sweep, s * lift);
+      const cyc = evaluateCentipedeLegCycle(ph, 0.58);
+      const lift = cyc.lift * a * 0.32;
+      const sweep = cyc.sweep * a * 0.34;
+      const pitchBias = (1.5 - i) * 0.04 * cyc.sweep * a;
+      bones.multiLegs[i]!.rotation.set(pitchBias, -s * sweep, s * lift);
     }
     return;
   }
 
   if (loc === 'centopeia' && bones.multiLegs) {
-    // Onda metacrônica contínua da frente para trás (i = 0..3) sem arrastar pernas vizinhas!
-    const p = pose.wavePhase;
-    const a = pose.waveAmp;
+    // Onda metacrônica retrógrada real de Scolopendra:
+    // - Cada perna i acoplada em posição lateral (lateralX) e guinada (yaw) ao seu segmento i do tronco;
+    // - Durante BALANÇO (lift > 0), pé varre PARA FRENTE (+Z => rotY = -s * sweep diminuindo de +A para -A);
+    // - Durante APOIO (lift === 0), pé empurra PARA TRÁS (-Z) impulsionando o corpo para frente!
+    const count = bones.multiLegs.length;
+    const phase = centipedeGait ? centipedeGait.phase : pose.wavePhase;
+    const dutyFactor = centipedeGait ? centipedeGait.dutyFactor : 0.68;
+    const phaseLag = centipedeGait ? centipedeGait.phaseLag : 1.15;
+    const baseSweepAmp = centipedeGait ? centipedeGait.sweepAmp : pose.waveAmp * 0.44;
+    const baseLiftAmp = centipedeGait ? centipedeGait.liftAmp : pose.waveAmp * 0.19;
+    const undulAmp = centipedeGait ? centipedeGait.bodyUndulationAmp : 0;
+    const rearUp = centipedeGait ? centipedeGait.rearUpPitch : 0;
+    const sideOffset = centipedeGait ? (s < 0 ? centipedeGait.sidePhaseOffset : 0) : 0;
+
     bones.hip.rotation.set(0, 0, 0);
-    for (let i = 0; i < 4; i += 1) {
-      const ph = p - i * 0.95;
-      const lift = Math.pow(Math.max(0, Math.cos(ph)), 1.1) * a * 0.4;
-      const sweep = Math.sin(ph) * a * 0.42;
-      bones.multiLegs[i]!.rotation.set(0, s * sweep, s * lift);
+    for (let i = 0; i < count; i += 1) {
+      const lb = bones.multiLegs[i]!;
+      const basePos = bones.multiLegBasePos?.[i];
+      const wave = evaluateCentipedeBodyWave(i, count, phase, undulAmp, phaseLag);
+      const legPhase = phase - i * phaseLag + sideOffset;
+      const cyc = evaluateCentipedeLegCycle(legPhase, dutyFactor);
+
+      // Sinergia corpo-perna na onda em S: lado convexo (externo da curva) abre a passada levemente mais!
+      const convexBias = undulAmp > 0.02 ? clamp((s * wave.lateralX) / Math.max(0.04, undulAmp), -1, 1) * 0.14 : 0;
+      const sweep = cyc.sweep * baseSweepAmp * (1 + convexBias);
+      const lift = cyc.lift * baseLiftAmp;
+
+      const frontWeight = count > 1 ? Math.pow(1 - i / (count - 1), 1.4) : 1;
+      const segLiftY = Math.max(0, rearUp) * frontWeight * 0.16;
+      const segPitch = -rearUp * frontWeight * 0.55;
+
+      if (basePos) {
+        lb.position.set(basePos[0] + wave.lateralX, basePos[1] + segLiftY, basePos[2]);
+      }
+      // rotY = wave.yaw - s * sweep garante avanço real (+Z no balanço, -Z no apoio) alinhado ao segmento!
+      lb.rotation.set(segPitch, wave.yaw - s * sweep, s * lift);
     }
     return;
   }
 
-  if (loc === 'tentaculos' && bones.multiLegs) {
-    // 4 tentáculos por lado (= 8 tentáculos independentes!) com ondulação sinuosa própria!
-    const p = pose.wavePhase;
-    const a = pose.waveAmp;
+  if (loc === 'tentaculos' && bones.tentacleChains) {
+    // 4 cadeias hidrostáticas de 3 segmentos por lado (= 24 segmentos nos 8 tentáculos!) com propagação real de curvatura!
+    const gait: OctopusGaitParams = octopusGait ?? {
+      mode: pose.waveAmp > 0.7 ? 'crawl' : 'idle',
+      phase: pose.wavePhase,
+      jetStreamline: 0,
+      mantlePulse: Math.sin(pose.wavePhase),
+      flare: 0,
+      lashIntensity: 0,
+    };
     bones.hip.rotation.set(0, 0, 0);
-    for (let i = 0; i < 4; i += 1) {
-      const ph = p + i * 1.45;
-      bones.multiLegs[i]!.rotation.set(
-        Math.sin(ph) * a * 0.36,
-        Math.cos(ph * 0.85) * a * 0.3,
-        s * (0.08 + Math.sin(ph + 0.8) * a * 0.32),
-      );
+    for (let k = 0; k < bones.tentacleChains.length; k += 1) {
+      const chain = bones.tentacleChains[k]!;
+      const tp = evaluateOctopusTentaclePose(k, s, gait);
+      chain[0].rotation.set(tp.prox.x, tp.prox.y, tp.prox.z);
+      chain[1].rotation.set(tp.mid.x, tp.mid.y, tp.mid.z);
+      chain[2].rotation.set(tp.tip.x, tp.tip.y, tp.tip.z);
     }
     return;
   }
 
-  if (loc === 'centauro' && bones.multiLegs) {
+  if (loc === 'centauro' && bones.multiLegs && bones.multiLegs.length >= 4) {
     // Centauro: pata dianteira (0->1) e pata traseira (2->3) em trote/galope equino fora de fase!
-    const [frontHip, frontKnee, rearHip, rearKnee] = bones.multiLegs;
+    const frontHip = bones.multiLegs[0]!;
+    const frontKnee = bones.multiLegs[1]!;
+    const rearHip = bones.multiLegs[2]!;
+    const rearKnee = bones.multiLegs[3]!;
     const p = pose.wavePhase;
     const a = clamp(pose.waveAmp, 0.2, 1.2);
     const fSin = Math.sin(p);
@@ -2698,7 +3828,28 @@ function applyLegPose(bones: LegRigBones, pose: LegPose): void {
     return;
   }
 
-  if (loc === 'cauda_cobra' || loc === 'sereia' || loc === 'espiral_energia') {
+  if (loc === 'cauda_cobra' && bones.snakeChain && bones.snakeChain.length >= SNAKE_BONE_COUNT) {
+    // Ondulação lateral horizontal pura no plano XZ (rotX === 0 nos segmentos de solo 2..6 -> ZERO penetração no piso!):
+    // Cada vértebra aplica o ângulo diferencial exato θ(i) - θ(i-1) para formar ondas em S reais cabeça -> cauda!
+    const phase = snakeGait ? snakeGait.phase : pose.wavePhase;
+    const waveAmp = snakeGait ? snakeGait.waveAmp : clamp(pose.waveAmp * 0.78, 0.15, 1.0);
+    const phaseLag = snakeGait ? snakeGait.phaseLag : 1.05;
+    const coilAmount = snakeGait ? snakeGait.coilAmount : 0;
+    const strikePitch = snakeGait ? snakeGait.strikePitch : 0;
+    const rattleBuzz = snakeGait ? snakeGait.rattleBuzz : 0;
+    const chain = bones.snakeChain;
+    for (let i = 0; i < chain.length; i += 1) {
+      const b = chain[i]!;
+      const jointYaw = evaluateSnakeSpineJointYaw(i, phase, waveAmp, phaseLag, coilAmount);
+      // Apenas as vértebras superiores (1..2) inclinam verticalmente durante salto/bote aéreo; solo fica plano!
+      const pitch = i === 1 || i === 2 ? strikePitch * 0.5 : 0;
+      const buzz = i === chain.length - 1 ? rattleBuzz : 0;
+      b.rotation.set(pitch, jointYaw + buzz, 0);
+    }
+    return;
+  }
+
+  if (loc === 'sereia' || loc === 'espiral_energia') {
     const p = pose.wavePhase;
     const a = pose.waveAmp;
     bones.hip.rotation.set(Math.sin(p) * a * 0.18, Math.cos(p) * a * 0.3, 0);

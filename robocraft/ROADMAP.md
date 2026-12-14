@@ -17,6 +17,15 @@ Ordem do doc ("Gerador procedural de robôs: primeira especificação").
 13. Personalização, próximas rodadas: decalques e números no peito, padrões de pintura (listras, camuflagem, meio a meio), escolher de que lado fica a arma de assinatura, e salvar robôs favoritos no navegador.
 14. Miniaturas dos cartões pela própria cena WebGL (hoje são feitas em software, com sombra no chão).
 
+## Novos arquétipos planejados
+
+- **Robô Escorpião**: arquétipo aracnídeo blindado completo, com:
+  - Cefalotórax baixo e largo com carapaça segmentada e visor frontal múltiplo;
+  - 8 patas articuladas em arco lateral (4 por lado com rig independente e marcha aracnídea baixa);
+  - Pedipalpos frontais robustos terminando em pinças/quelas mecânicas articuladas;
+  - Cauda segmentada arqueada sobre o dorso com télson/bulbo de energia e ferrão perfurante;
+  - Animações exclusivas: marcha aracnídea estável, corrida defensiva com pinças abertas, esmagamento duplo de pinças e ataque de ferrão sobre a cabeça.
+
 ## Integração com o RetroCraft
 
 O [RetroCraft](https://github.com/raillen/retrocraft) gera personagens; o RoboCraft gera robôs rígidos. O núcleo geométrico, as faixas de orçamento e o visual retrô servem aos dois. A anatomia (corpo, rosto, cabelo, roupa) e a interface em React não.

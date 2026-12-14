@@ -1,85 +1,206 @@
-<!doctype html>
-<html lang="pt-BR">
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="claro">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Monte e personalize robôs modulares de 7 peças, com armas no estilo Medabots." />
-    <title>RoboCraft Studio</title>
-    <link rel="stylesheet" href="./src/viewer/style.css" />
+    <title>RoboCraft Studio — Construtor 3D de Robôs</title>
+    <meta
+      name="description"
+      content="Construtor 3D de robôs modulares com rig completo, física de autocolisão de membros, animações biomecânicas, materiais PBR editáveis e exportação GLB."
+    />
+    <meta property="og:title" content="RoboCraft Studio — Construtor 3D de Robôs" />
+    <meta
+      property="og:description"
+      content="Construtor 3D de robôs modulares com rig completo, física de autocolisão de membros, animações biomecânicas, materiais PBR editáveis e exportação GLB."
+    />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f6858'/%3E%3Crect x='9' y='9' width='14' height='11' rx='3' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Ccircle cx='13' cy='14.5' r='1.4' fill='%23ffffff'/%3E%3Ccircle cx='19' cy='14.5' r='1.4' fill='%23ffffff'/%3E%3Cpath d='M16 5v4M12 20v5M20 20v5' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/viewer/style.css" />
   </head>
   <body>
-    <main id="cena" aria-label="Robô em 3D. Arraste para girar, role para aproximar."></main>
+    <div id="app" class="app">
+      <!-- Barra superior estilo VehicleCraft Studio -->
+      <header class="topbar" role="banner">
+        <div class="topbar-left">
+          <div class="brand-lockup">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <div class="brand-text">
+              <strong class="brand-title">RoboCraft <span>Studio</span></strong>
+              <span class="brand-sub">v3.0</span>
+            </div>
+          </div>
 
-    <div class="hud hud-tl">
-      <div class="float-card brand">
-        <div class="brand-mark" id="marca-icone" aria-hidden="true"></div>
-        <div class="brand-text">
-          <div class="brand-name"><strong>RoboCraft</strong> <span>Studio</span></div>
-          <span id="versao" class="brand-version">ALPHA</span>
+          <div class="topbar-stats" aria-label="Resumo da malha 3D">
+            <span class="stat-item"><strong id="stat-tris" class="mono">0</strong> tris</span>
+            <span class="stat-sep" aria-hidden="true"></span>
+            <span class="stat-item"><strong id="stat-parts" class="mono">6</strong> peças</span>
+            <span class="stat-sep hide-sm" aria-hidden="true"></span>
+            <span class="stat-item hide-sm"><strong id="stat-plan">Humanoide</strong></span>
+            <span class="stat-sep hide-md" aria-hidden="true"></span>
+            <span class="stat-item hide-md"><strong id="stat-load" class="mono">0/0</strong> carga</span>
+          </div>
         </div>
-        <button type="button" id="marca-ajuda" class="icon-btn brand-help" aria-label="Sobre e atalhos" title="Sobre e atalhos"></button>
-      </div>
-      <div class="float-card metrics-bar" id="metricas" aria-live="polite"></div>
-    </div>
 
-    <div class="hud hud-tr">
-      <div class="float-card pill-group" role="group" aria-label="Histórico">
-        <button type="button" id="btn-desfazer" class="icon-btn" aria-label="Desfazer (Ctrl+Z)" title="Desfazer (Ctrl+Z)"></button>
-        <button type="button" id="btn-refazer" class="icon-btn" aria-label="Refazer (Ctrl+Shift+Z)" title="Refazer (Ctrl+Shift+Z)"></button>
-      </div>
-      <div class="menu-wrap shader-wrap" id="seletor-shader">
-        <button type="button" id="btn-shader" class="float-card shader-btn" aria-haspopup="menu" aria-expanded="false"></button>
-        <div id="menu-shader" class="menu menu-down float-card" role="menu" hidden></div>
-      </div>
-      <div class="float-card pill-group">
-        <button type="button" id="btn-som" class="icon-btn" data-action="toggle-audio" aria-label="Silenciar efeitos sonoros (M)" title="Silenciar efeitos sonoros (M)"></button>
-        <button type="button" id="btn-tema" class="icon-btn"></button>
-      </div>
-    </div>
+        <div class="topbar-right">
+          <div class="search-box" role="search">
+            <span class="search-icon" id="search-icon" aria-hidden="true"></span>
+            <input
+              id="global-search"
+              type="search"
+              autocomplete="off"
+              placeholder="Pesquisar modelos, peças, armas..."
+              aria-label="Pesquisar modelos, peças, armas e opções"
+            />
+            <kbd class="search-kbd" aria-hidden="true">Ctrl+K</kbd>
+            <div class="search-dropdown" id="search-results" role="listbox" hidden></div>
+          </div>
 
-    <div class="hud hud-bl">
-      <div class="float-card toolbar" id="barra-camera" role="toolbar" aria-label="Câmera e camadas"></div>
-    </div>
-
-    <div class="hud hud-br">
-      <div class="menu-wrap">
-        <button type="button" id="btn-acao" class="float-card dock-btn" aria-haspopup="menu" aria-expanded="false" title="Testar animações de ação (Espaço)"></button>
-        <div id="menu-acao" class="menu float-card" role="menu" hidden></div>
-      </div>
-      <button type="button" id="btn-aleatorio" class="float-card dock-btn" title="Robô aleatório (R)"></button>
-      <div class="menu-wrap">
-        <button type="button" id="btn-arquivo" class="float-card dock-btn primary" aria-haspopup="menu" aria-expanded="false"></button>
-        <div id="menu-arquivo" class="menu float-card" role="menu" hidden></div>
-      </div>
-    </div>
-
-    <aside id="personalizacao" class="float-card panel" aria-label="Personalização"></aside>
-
-    <input type="file" id="arquivo-receita" accept="application/json,.json" hidden />
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
-
-    <dialog id="sobre" class="modal" aria-labelledby="sobre-titulo">
-      <header>
-        <h2 id="sobre-titulo">RoboCraft Studio</h2>
-        <button type="button" id="sobre-fechar" class="icon-btn" aria-label="Fechar"></button>
+          <button id="btn-reset-top" class="hdr-btn" type="button" title="Restaurar robô padrão">
+            <span class="hdr-btn-ico" data-ico="reset"></span>
+            <span class="hdr-btn-lbl">Restaurar</span>
+          </button>
+          <button id="btn-help" class="hdr-btn icon-only" type="button" title="Atalhos e ajuda (?)" aria-label="Ajuda"></button>
+          <button id="btn-theme" class="hdr-btn icon-only" type="button" title="Alternar tema claro / escuro" aria-label="Tema"></button>
+          <button id="btn-export-top" class="hdr-cta" type="button" title="Exportar modelo 3D em formato GLB">
+            <span class="hdr-btn-ico" data-ico="download"></span>
+            <span>Exportar 3D</span>
+          </button>
+        </div>
       </header>
-      <p>Robôs de 7 peças gerados por código: a mesma seed sempre dá o mesmo robô. Cada peça vem de uma família (vespa, besouro, lobo…) e traz a própria arma no estilo Medabots.</p>
-      <p>Tudo o que você muda aqui (peças, cores, acabamento, proporções) fica na receita. Baixe a receita para abrir o mesmo robô depois, ou o modelo .glb para usar em outro programa.</p>
-      <h3>Atalhos</h3>
-      <dl class="shortcuts">
-        <dt><kbd>Espaço</kbd></dt><dd>Alternar animação de teste</dd>
-        <dt><kbd>B</kbd></dt><dd>Mostrar / ocultar esqueleto (Rig)</dd>
-        <dt><kbd>R</kbd></dt><dd>Robô aleatório</dd>
-        <dt><kbd>S</kbd></dt><dd>Alternar shader</dd>
-        <dt><kbd>M</kbd></dt><dd>Ativar / silenciar efeitos sonoros</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Refazer</dd>
-        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Vista de frente, de lado e isométrica</dd>
-        <dt><kbd>T</kbd></dt><dd>Girar o robô</dd>
-        <dt><kbd>?</kbd></dt><dd>Esta janela</dd>
-      </dl>
-    </dialog>
 
-    <script type="module" src="./src/viewer/main.ts"></script>
+      <!-- Área principal: Viewport 3D + Painel de Personalização -->
+      <div class="workspace">
+        <main class="stage" aria-label="Visualização 3D do robô">
+          <div id="viewport" class="viewport"></div>
+
+          <!-- Barra flutuante central no topo do viewport (estilo VehicleCraft) -->
+          <div class="stage-top-bar" role="toolbar" aria-label="Ferramentas rápidas da cena">
+            <div class="vbar-group">
+              <button id="btn-undo" class="vbtn" type="button" title="Desfazer (Ctrl+Z)" aria-label="Desfazer"></button>
+              <button id="btn-redo" class="vbtn" type="button" title="Refazer (Ctrl+Y)" aria-label="Refazer"></button>
+            </div>
+            <span class="vbar-sep" aria-hidden="true"></span>
+            <button id="btn-zen" class="vbtn text" type="button" title="Ocultar ou mostrar painel lateral" aria-pressed="false"></button>
+            <span class="vbar-sep" aria-hidden="true"></span>
+            <div class="popover-anchor">
+              <button
+                id="btn-shader"
+                class="vbtn text"
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                title="Trocar shader em tempo real"
+              ></button>
+              <div class="popover down" id="shader-menu" role="menu" hidden></div>
+            </div>
+            <button id="btn-sound" class="vbtn" type="button" title="Ligar/desligar som procedural" aria-label="Som" aria-pressed="true"></button>
+            <button id="btn-rig-top" class="vbtn" type="button" title="Mostrar ou ocultar esqueleto (Rig)" aria-label="Esqueleto" aria-pressed="false"></button>
+          </div>
+
+          <!-- Bússola de câmera N / E / S / W no canto superior direito do viewport -->
+          <div class="camera-compass" id="camera-compass" role="group" aria-label="Orientação da câmera">
+            <button type="button" class="compass-dir n" data-view="frente" title="Vista Frontal (N / Tecla 1)">N</button>
+            <button type="button" class="compass-dir e" data-view="lado" title="Vista Direita (E / Tecla 2)">E</button>
+            <button type="button" class="compass-dir s" data-view="tras" title="Vista Traseira (S / Tecla 4)">S</button>
+            <button type="button" class="compass-dir w" data-view="ladoEsq" title="Vista Esquerda (W / Tecla 5)">W</button>
+            <button type="button" class="compass-center" data-view="iso" title="Vista Isométrica (Tecla 3)" aria-label="Vista Isométrica"></button>
+          </div>
+
+          <!-- Barra inferior esquerda: Zoom, Enquadrar, Girar, Visuais, LOD -->
+          <div class="hud-bottom-left">
+            <div class="vbar" role="toolbar" aria-label="Controles de câmera e exibição">
+              <button class="vbtn" data-act="zoomOut" type="button" title="Afastar (-)" aria-label="Afastar"></button>
+              <button class="vbtn" data-act="zoomIn" type="button" title="Aproximar (+)" aria-label="Aproximar"></button>
+              <button class="vbtn" data-act="frame" type="button" title="Enquadrar robô (F)" aria-label="Enquadrar"></button>
+              <button class="vbtn" data-act="spin" type="button" title="Girar automaticamente (G)" aria-label="Girar" aria-pressed="false"></button>
+              <span class="vbar-sep" aria-hidden="true"></span>
+              <button class="vbtn" data-act="outline" type="button" title="Contorno cartoon (O)" aria-label="Contorno" aria-pressed="false"></button>
+              <button class="vbtn" data-act="points" type="button" title="Pontos de encaixe" aria-label="Pontos de encaixe" aria-pressed="false"></button>
+              <button class="vbtn" data-act="boxes" type="button" title="Envelopes de encaixe" aria-label="Envelopes" aria-pressed="false"></button>
+              <span class="vbar-sep hide-xs" aria-hidden="true"></span>
+              <div class="lod-group hide-xs" id="lod-group" role="group" aria-label="Detalhe da malha"></div>
+            </div>
+          </div>
+
+          <!-- Barra inferior direita: Ação ▾, Aleatório, Arquivo ▾ -->
+          <div class="hud-bottom-right">
+            <div class="popover-anchor">
+              <button id="btn-action" class="dock-btn" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+              <div class="popover up" id="action-menu" role="menu" hidden></div>
+            </div>
+            <button id="btn-random" class="dock-btn" type="button" title="Gerar robô aleatório (R)"></button>
+            <div class="popover-anchor">
+              <button id="btn-file" class="dock-btn primary" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+              <div class="popover up" id="file-menu" role="menu" hidden></div>
+            </div>
+          </div>
+        </main>
+
+        <!-- Painel lateral direito de Personalização -->
+        <aside class="panel" id="side-panel" aria-label="Personalização do robô">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="panel-badge" id="panel-badge" aria-hidden="true"></span>
+              <div class="panel-title-wrap">
+                <span class="panel-kicker">Personalização</span>
+                <input
+                  id="robot-name"
+                  class="name-input"
+                  type="text"
+                  maxlength="42"
+                  aria-label="Nome do robô"
+                  placeholder="Nome do robô"
+                />
+              </div>
+            </div>
+            <button id="btn-reset-all" class="btn ghost sm" type="button" title="Restaurar modelo padrão">Restaurar</button>
+          </div>
+
+          <nav class="tab-bar" id="tab-bar" role="tablist" aria-label="Categorias de personalização"></nav>
+          <div class="panel-body" id="panel-body"></div>
+        </aside>
+      </div>
+    </div>
+
+    <input id="file-input" type="file" accept=".json,application/json" hidden />
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Modal de ajuda -->
+    <div id="help-backdrop" class="modal-backdrop" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="modal-head">
+          <h2 id="help-title">RoboCraft Studio — Guia Rápido</h2>
+          <button id="help-close" class="vbtn" type="button" aria-label="Fechar"></button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-lead">
+            Monte robôs 3D combinando planos corporais, locomoções, anatomia de cabeça, armas, caudas, asas, pintura PBR e animações biomecânicas com física de autocolisão.
+          </p>
+          <div class="shortcut-grid">
+            <div><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Pesquisar qualquer peça ou modelo</span></div>
+            <div><kbd>R</kbd><span>Gerar robô aleatório</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd><span>Desfazer / Refazer</span></div>
+            <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd><span>Frente / Lado / Isométrica</span></div>
+            <div><kbd>F</kbd><span>Enquadrar robô na câmera</span></div>
+            <div><kbd>G</kbd><span>Girar automaticamente</span></div>
+            <div><kbd>O</kbd><span>Alternar contorno</span></div>
+            <div><kbd>S</kbd><span>Alternar shader de renderização</span></div>
+          </div>
+          <p class="modal-tip">Arraste no viewport para orbitar, role para zoom e clique direito para mover a câmera.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal de ficha técnica -->
+    <div id="info-backdrop" class="modal-backdrop" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="info-title">
+        <div class="modal-head">
+          <h2 id="info-title">Ficha técnica do robô</h2>
+          <button id="info-close" class="vbtn" type="button" aria-label="Fechar"></button>
+        </div>
+        <div class="modal-body" id="info-body"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/viewer/main.ts"></script>
   </body>
 </html>

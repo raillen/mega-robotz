@@ -1,5 +1,6 @@
-// Painel "Personalização": 6 slots de peças substituíveis (Medabots) + sub-personalização profunda
-// de cabeça, tronco/ombros estreitáveis, cauda pélvica, asas dorsais, braços-arma, pés animais e planos corporais.
+// Painel "Personalização" estilo VehicleCraft Studio:
+// 6 abas claras (Modelos, Corpo, Cabeça, Armas, Pintura, Animação), cards visuais SVG em 3 colunas,
+// sliders padronizados, color dots rápidos, editor PBR completo e controles de rig/anticolisão.
 
 import {
   PALETTE_MODES,
@@ -109,8 +110,20 @@ import {
 } from './rig.ts';
 import { familyThumb, partThumb, presetThumb } from './thumbs.ts';
 import type { RigStats } from './viewport.ts';
+import {
+  armModeArt,
+  backPodArt,
+  bodyPlanArt,
+  finishArt,
+  footArt,
+  handArt,
+  headPartArt,
+  locomotionArt,
+  tailArt,
+  wingArt,
+} from './visual-cards.ts';
 
-export type TabId = 'modelos' | 'pecas' | 'subpecas' | 'corpo' | 'cores' | 'animacao';
+export type TabId = 'modelos' | 'corpo' | 'cabeca' | 'armas' | 'pintura' | 'animacao';
 type ModelFilterId = 'todos' | 'animais' | 'multipiernas' | 'combate' | 'classicos';
 
 const MODEL_FILTERS: readonly { id: ModelFilterId; label: string }[] = [
@@ -137,20 +150,11 @@ const PRESET_FILTER: Readonly<Record<string, Exclude<ModelFilterId, 'todos' | 'c
 
 const TABS: readonly { id: TabId; label: string; icon: Parameters<typeof icon>[0] }[] = [
   { id: 'modelos', label: 'Modelos', icon: 'layers' },
-  { id: 'pecas', label: 'Peças', icon: 'wrench' },
-  { id: 'subpecas', label: 'Subpeças', icon: 'sparkle' },
   { id: 'corpo', label: 'Corpo', icon: 'body' },
-  { id: 'cores', label: 'Cores', icon: 'palette' },
+  { id: 'cabeca', label: 'Cabeça', icon: 'head' },
+  { id: 'armas', label: 'Armas', icon: 'sword' },
+  { id: 'pintura', label: 'Pintura', icon: 'palette' },
   { id: 'animacao', label: 'Animação', icon: 'play' },
-];
-
-/** Estritamente os 6 slots substituíveis (pernas em par). Cauda/asas/mochila são subpeças do tronco, NÃO um 7º slot! */
-const PART_GROUPS: readonly { slot: LootSlotId; label: string }[] = [
-  { slot: 'cabeca', label: 'Cabeça' },
-  { slot: 'tronco', label: 'Tronco' },
-  { slot: 'bracoDireito', label: 'Braço direito' },
-  { slot: 'bracoEsquerdo', label: 'Braço esquerdo' },
-  { slot: 'pernaDireita', label: 'Pernas' },
 ];
 
 export const SLOT_LABELS: Readonly<Record<SlotId, string>> = {
@@ -171,23 +175,41 @@ export const RARITY_LABELS: Readonly<Record<Rarity, string>> = {
   lendaria: 'Lendária',
 };
 
-const REGION_LABELS: Readonly<Record<MaterialRegion, { nome: string; dica: string }>> = {
-  placa: { nome: 'Placa', dica: 'Cor principal da armadura' },
-  acento: { nome: 'Acento', dica: 'Faixas, chifres e detalhes' },
-  junta: { nome: 'Junta', dica: 'Articulações e armação' },
-  emissivo: { nome: 'Brilho', dica: 'Olhos, núcleo e luzes' },
+const REGION_LABELS: Readonly<Record<MaterialRegion, { nome: string; dica: string; dots: readonly string[] }>> = {
+  placa: {
+    nome: 'Placa principal',
+    dica: 'Armadura e carapaça',
+    dots: ['#e2e8f0', '#ef4444', '#f59e0b', '#0f6858', '#2563eb', '#7c3aed', '#1e293b', '#f8fafc'],
+  },
+  acento: {
+    nome: 'Acento & detalhes',
+    dica: 'Faixas, chifres e armas',
+    dots: ['#facc15', '#fb923c', '#84cc16', '#14b8a6', '#38bdf8', '#ec4899', '#cbd5e1', '#111827'],
+  },
+  junta: {
+    nome: 'Juntas & armação',
+    dica: 'Articulações mecânicas',
+    dots: ['#334155', '#1f2937', '#475569', '#64748b', '#78716c', '#0f172a', '#94a3b8', '#44403c'],
+  },
+  emissivo: {
+    nome: 'Brilho emissivo',
+    dica: 'Olhos, núcleo e energia',
+    dots: ['#38bdf8', '#22c55e', '#facc15', '#f97316', '#ef4444', '#a855f7', '#06b6d4', '#ffffff'],
+  },
 };
 
 const MODE_LABELS: Readonly<Record<PaletteMode, string>> = { por_peca: 'Por peça', unica: 'Cor única' };
 const FINISH_LABELS: Readonly<Record<Finish, string>> = { fosco: 'Fosco', acetinado: 'Acetinado', metalico: 'Metálico' };
+const FINISH_ART_KEY: Readonly<Record<Finish, string>> = { fosco: 'fosco', acetinado: 'tinta', metalico: 'metal' };
+
 const PROPORTION_LABELS: Readonly<Record<ProportionKey, string>> = {
-  altura: 'Altura',
-  pernas: 'Pernas',
-  tronco: 'Tronco',
-  bracos: 'Braços',
-  cabeca: 'Cabeça',
-  ombros: 'Ombros',
-  membros: 'Grossura',
+  altura: 'Altura geral',
+  pernas: 'Comprimento das pernas',
+  tronco: 'Altura do tronco',
+  bracos: 'Alcance dos braços',
+  cabeca: 'Tamanho da cabeça',
+  ombros: 'Largura dos ombros',
+  membros: 'Grossura dos membros',
 };
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -205,12 +227,17 @@ function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 function iconButton(name: Parameters<typeof icon>[0], label: string, onClick: () => void, extra = ''): HTMLButtonElement {
-  const button = h('button', { type: 'button', class: `icon-btn ${extra}`.trim(), 'aria-label': label, title: label, html: icon(name, 16) });
+  const button = h('button', {
+    type: 'button',
+    class: `icon-btn ${extra}`.trim(),
+    'aria-label': label,
+    title: label,
+    html: icon(name, 15),
+  });
   button.addEventListener('click', onClick);
   return button;
 }
 
-/** Grupo de botões segmentados com o padrão radiogroup. */
 function segmented<T extends string>(
   label: string,
   options: readonly { value: T; label: string }[],
@@ -222,7 +249,13 @@ function segmented<T extends string>(
     const selected = option.value === value;
     const button = h(
       'button',
-      { type: 'button', role: 'radio', 'aria-checked': String(selected), tabindex: selected ? '0' : '-1', class: selected ? 'on' : '' },
+      {
+        type: 'button',
+        role: 'radio',
+        'aria-checked': String(selected),
+        tabindex: selected ? '0' : '-1',
+        class: selected ? 'on' : '',
+      },
       option.label,
     );
     button.addEventListener('click', () => onPick(option.value));
@@ -240,7 +273,6 @@ function segmented<T extends string>(
   return group;
 }
 
-/** Seletor em grade de chips para listas ricas (modos de braço, pés animais, planos corporais, chifres, caudas). */
 function chipPicker<T extends string>(
   label: string,
   options: readonly { value: T; label: string }[],
@@ -261,10 +293,44 @@ function chipPicker<T extends string>(
   return wrap;
 }
 
+function visualCardGrid<T extends string>(
+  label: string,
+  options: readonly { value: T; label: string; art: string }[],
+  value: T,
+  onPick: (value: T) => void,
+  cols: 2 | 3 = 3,
+): HTMLElement {
+  const grid = h('div', {
+    class: `visual-grid${cols === 2 ? ' cols-2' : ''}`,
+    role: 'radiogroup',
+    'aria-label': label,
+  });
+  for (const opt of options) {
+    const selected = opt.value === value;
+    const card = h(
+      'button',
+      {
+        type: 'button',
+        role: 'radio',
+        'aria-checked': String(selected),
+        class: `visual-card${selected ? ' on' : ''}`,
+        title: opt.label,
+        'data-value': opt.value,
+      },
+      h('span', { class: 'visual-card-art', html: opt.art }),
+      h('span', { class: 'visual-card-label' }, opt.label),
+      selected ? h('span', { class: 'visual-check', html: icon('check', 10) }) : '',
+    );
+    card.addEventListener('click', () => onPick(opt.value));
+    grid.append(card);
+  }
+  return grid;
+}
+
 function swatchStrip(palette: Palette): HTMLElement {
-  const strip = h('span', { class: 'swatches', 'aria-hidden': 'true' });
+  const strip = h('span', { class: 'swatch-strip', 'aria-hidden': 'true' });
   for (const region of ['placa', 'acento', 'junta', 'emissivo'] as const) {
-    const chip = h('span', { class: `sw sw-${region}` });
+    const chip = h('i');
     chip.style.background = palette[region];
     strip.append(chip);
   }
@@ -287,6 +353,12 @@ export interface AnimationControls {
   readonly setWind: (wind: number) => void;
   readonly getShowSkeleton: () => boolean;
   readonly setShowSkeleton: (on: boolean) => void;
+  readonly getSelfCollision: () => boolean;
+  readonly setSelfCollision: (on: boolean) => void;
+  readonly getTurntable: () => boolean;
+  readonly setTurntable: (on: boolean) => void;
+  readonly getSoundEnabled: () => boolean;
+  readonly setSoundEnabled: (on: boolean) => void;
   readonly rigStats: () => RigStats | null;
   readonly getShader?: () => RenderStyle;
   readonly setShader?: (style: RenderStyle) => void;
@@ -295,7 +367,8 @@ export interface AnimationControls {
 
 export interface Panel {
   readonly render: () => void;
-  readonly setTab: (tab: TabId) => void;
+  readonly setTab: (tab: TabId, sectionId?: string) => void;
+  readonly getTab: () => TabId;
 }
 
 export function createPanel(
@@ -306,52 +379,40 @@ export function createPanel(
 ): Panel {
   let tab: TabId = 'modelos';
   let modelFilter: ModelFilterId = 'todos';
+  let activeArmSlot: 'bracoDireito' | 'bracoEsquerdo' = 'bracoDireito';
   const open = new Set<string>([
-    'tronco',
-    'sub-cabeca',
-    'sub-cauda',
-    'plano-corporal',
-    'tronco-ombros',
-    'cores-regioes',
-    'pbr-material',
-    'pbr-imagens',
+    'corpo-plano',
+    'corpo-locomocao',
+    'corpo-cauda',
+    'cabeca-cranio',
+    'cabeca-olhos',
+    'armas-modo',
+    'armas-mao',
+    'pintura-cores',
+    'pintura-pbr',
     'anim-acoes',
-    'anim-rig',
+    'anim-fisica',
   ]);
   let paintTarget: LootSlotId | 'robo' = 'robo';
   let pbrRegion: PbrRegionScope = 'todas';
   let quiet = false;
 
-  const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Seções da personalização' });
-  const body = h('div', { class: 'panel-body', role: 'tabpanel' });
-  const robotName = h('input', { class: 'name-input', 'aria-label': 'Nome do robô', maxlength: '40', spellcheck: 'false' });
-  robotName.addEventListener('change', () => run({ type: 'robo.nome', nome: robotName.value }));
+  const badgeEl = host.querySelector<HTMLElement>('#panel-badge');
+  if (badgeEl) badgeEl.innerHTML = icon('sliders', 17);
 
-  const resetAllBtn = h(
-    'button',
-    { type: 'button', class: 'reset-all-btn', title: 'Restaurar robô ao padrão', html: `${icon('reset', 14)}<span>Restaurar</span>` },
-  );
-  resetAllBtn.addEventListener('click', () => {
+  const tabBar = host.querySelector<HTMLElement>('#tab-bar') ?? h('nav', { class: 'tab-bar', role: 'tablist' });
+  const body = host.querySelector<HTMLElement>('#panel-body') ?? h('div', { class: 'panel-body', role: 'tabpanel' });
+  const robotName =
+    host.querySelector<HTMLInputElement>('#robot-name') ??
+    h('input', { class: 'name-input', 'aria-label': 'Nome do robô', maxlength: '42', spellcheck: 'false' });
+  const resetAllBtn = host.querySelector<HTMLButtonElement>('#btn-reset-all');
+
+  robotName.addEventListener('change', () => run({ type: 'robo.nome', nome: robotName.value }));
+  resetAllBtn?.addEventListener('click', () => {
     run({ type: 'personalizacao.padrao' });
     run({ type: 'proporcao.padrao' });
     toast('Robô restaurado ao padrão.');
   });
-
-  host.append(
-    h(
-      'header',
-      { class: 'panel-head' },
-      h(
-        'div',
-        { class: 'panel-brand' },
-        h('span', { class: 'panel-badge', 'aria-hidden': 'true', html: icon('sliders', 18) }),
-        h('div', { class: 'panel-title-wrap' }, h('h2', {}, 'Personalização'), robotName),
-      ),
-      resetAllBtn,
-    ),
-    tabBar,
-    body,
-  );
 
   const sound = animControls?.sound;
 
@@ -371,7 +432,7 @@ export function createPanel(
       command.type === 'personalizacao.definir'
     ) {
       sound?.playPartSwap();
-    } else if (command.type === 'robo.proximaSeed') {
+    } else if (command.type === 'robo.proximaSeed' || command.type === 'robo.gerarAleatorio') {
       sound?.playRandomize();
     } else {
       sound?.playUiClick();
@@ -391,9 +452,9 @@ export function createPanel(
     defaultValue: number,
     format: (v: number) => string,
     onChange: (v: number) => void,
-    mergeKey: string,
+    dataAttr?: string,
   ): HTMLElement {
-    const output = h('output', { class: 'mono' }, format(value));
+    const output = h('span', { class: 'vc-slider-val' }, format(value));
     const slider = h('input', {
       type: 'range',
       min: String(min),
@@ -401,6 +462,7 @@ export function createPanel(
       step: String(step),
       value: String(value),
       'aria-label': label,
+      ...(dataAttr ? { 'data-slider': dataAttr } : {}),
     });
     slider.addEventListener('input', () => {
       const next = Number(slider.value);
@@ -410,66 +472,161 @@ export function createPanel(
       quiet = false;
     });
     slider.addEventListener('change', render);
-    const reset = iconButton('reset', `Voltar ${label} ao padrão`, () => {
+    const reset = h('button', {
+      type: 'button',
+      class: 'vc-slider-reset',
+      'aria-label': `Restaurar ${label}`,
+      title: `Restaurar ${label}`,
+      html: icon('reset', 12),
+    });
+    if (Math.abs(value - defaultValue) < 1e-5) reset.disabled = true;
+    reset.addEventListener('click', () => {
       onChange(defaultValue);
       render();
     });
-    if (Math.abs(value - defaultValue) < 1e-6) reset.disabled = true;
-    void mergeKey;
-    return h('div', { class: 'slider-row' }, h('span', { class: 'label' }, label), slider, output, reset);
+    return h(
+      'div',
+      { class: 'vc-slider' },
+      h(
+        'div',
+        { class: 'vc-slider-top' },
+        h('span', { class: 'vc-slider-label' }, label),
+        h('span', { class: 'vc-slider-right' }, output, reset),
+      ),
+      slider,
+    );
   }
 
-  function section(id: string, title: string, subtitle: string, content: () => HTMLElement[], actions: HTMLElement[] = []): HTMLElement {
-    const isOpen = open.has(id);
-    const card = h('section', { class: `section-card${isOpen ? ' open' : ''}` });
-    const toggle = h(
-      'button',
-      { type: 'button', class: 'section-toggle', 'aria-expanded': String(isOpen) },
-      h('span', { class: 'section-title' }, h('strong', {}, title), h('small', {}, subtitle)),
-      h('span', { class: 'chev', html: icon('chevron', 16) }),
+  function toggleRow(
+    title: string,
+    subtitle: string,
+    checked: boolean,
+    onToggle: (next: boolean) => void,
+    testId?: string,
+  ): HTMLElement {
+    const sw = h('button', {
+      type: 'button',
+      role: 'switch',
+      'aria-checked': String(checked),
+      'aria-label': title,
+      class: 'switch-btn',
+      ...(testId ? { 'data-toggle': testId } : {}),
+    });
+    sw.addEventListener('click', () => {
+      sound?.playUiClick();
+      onToggle(!checked);
+      render();
+    });
+    return h(
+      'div',
+      { class: 'toggle-row' },
+      h('div', { class: 'toggle-info' }, h('strong', {}, title), h('small', {}, subtitle)),
+      sw,
     );
-    toggle.addEventListener('click', () => {
+  }
+
+  function section(id: string, title: string, subtitle: string, content: () => HTMLElement[]): HTMLElement {
+    const isOpen = open.has(id);
+    const card = h('section', { class: `section${isOpen ? ' open' : ''}`, 'data-section': id });
+    const head = h(
+      'button',
+      { type: 'button', class: 'section-head', 'aria-expanded': String(isOpen) },
+      h('span', { class: 'section-title' }, h('strong', {}, title), h('small', {}, subtitle)),
+      h('span', { class: 'section-chev', html: icon('chevron', 15) }),
+    );
+    head.addEventListener('click', () => {
+      sound?.playUiClick();
       if (open.has(id)) open.delete(id);
       else open.add(id);
       render();
     });
-    card.append(h('div', { class: 'section-head' }, toggle, ...actions));
-    if (isOpen) card.append(h('div', { class: 'section-content' }, ...content()));
+    card.append(head);
+    if (isOpen) card.append(h('div', { class: 'section-body' }, ...content()));
     return card;
   }
 
-  // ---------- 1. Modelos (Estilo VehicleCraft: Categoria + Filtros + 20 cartões 3D + Seed) ----------
+  /** Bloco reutilizável para escolher o modelo 3D base, travar, sortear e definir raridade de um slot. */
+  function basePartPicker(slot: LootSlotId, label: string): HTMLElement[] {
+    const state = studio.state();
+    const robot = studio.robot();
+    const headFamily = state.recipe.pecas.cabeca.familia;
+    const recipe = state.recipe.pecas[slot];
+    const current = findModel(recipe.modelo);
+    const locked = state.travas.has(slot);
+
+    const lockBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: `btn sm${locked ? ' primary' : ''}`,
+        'aria-pressed': String(locked),
+        title: locked ? `Destravar ${label}` : `Travar ${label} ao sortear`,
+      },
+      h('span', { html: icon(locked ? 'lock' : 'unlock', 13) }),
+      locked ? 'Travada' : 'Travar',
+    );
+    lockBtn.addEventListener('click', () => run({ type: 'peca.travar', slot, travada: !locked }));
+
+    const diceBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm ghost', title: `Sortear só ${label}` },
+      h('span', { html: icon('dice', 13) }),
+      'Sortear peça',
+    );
+    diceBtn.addEventListener('click', () => run({ type: 'peca.sortear', slot }));
+
+    const out: HTMLElement[] = [
+      h('div', { class: 'row' }, lockBtn, diceBtn),
+      h(
+        'div',
+        { class: 'field' },
+        h('span', { class: 'label' }, 'Raridade da peça'),
+        segmented(
+          `Raridade ${label}`,
+          RARITIES.map((r) => ({ value: r, label: RARITY_LABELS[r] })),
+          recipe.raridade,
+          (raridade) => run({ type: 'peca.raridade', slot, raridade }),
+        ),
+      ),
+    ];
+
+    if (current && current.categoria !== 'nenhuma') {
+      const spec = WEAPON_SPECS[current.categoria];
+      out.push(h('p', { class: 'hint' }, `${weaponLabel(current)} · Alcance ${spec.range[0]}–${spec.range[1]} · ${spec.gridRule}`));
+    }
+
+    const grid = h('div', { class: 'part-thumb-grid', role: 'radiogroup', 'aria-label': `Modelos de ${label}` });
+    for (const model of modelsFor(slot)) {
+      const selected = model.id === recipe.modelo;
+      const img = h('img', { alt: '', width: '96', height: '96' });
+      partThumb(img, model, state.recipe.chassi, partPalette(robot.appearance, slot, model.familia, headFamily));
+      const card = h(
+        'button',
+        {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selected),
+          class: `part-thumb-card${selected ? ' on' : ''}`,
+          title: `${model.nome} · ${weaponLabel(model)}`,
+        },
+        img,
+        h('span', {}, model.nome),
+        selected ? h('span', { class: 'visual-check', html: icon('check', 10) }) : '',
+      );
+      card.addEventListener('click', () => run({ type: 'peca.trocar', slot, modelo: model.id }));
+      grid.append(card);
+    }
+    out.push(grid);
+    return out;
+  }
+
+  // ---------- 1. MODELOS ----------
   function renderModelos(): HTMLElement[] {
     const state = studio.state();
     const robot = studio.robot();
     const families = state.recipe.pecas;
     const currentPlan = robot.appearance.personalizacao.tronco.plano;
 
-    // Seletor de Categoria / Plano corporal no topo (fiel ao layout de referência)
-    const planSelect = h('select', { class: 'cat-select', 'aria-label': 'Categoria do plano corporal' });
-    for (const plan of BODY_PLANS) {
-      const opt = h('option', { value: plan }, BODY_PLAN_LABELS[plan]);
-      if (plan === currentPlan) opt.setAttribute('selected', 'selected');
-      planSelect.append(opt);
-    }
-    planSelect.value = currentPlan;
-    planSelect.addEventListener('change', () => {
-      patchCustom({ tronco: { plano: planSelect.value as BodyPlan } });
-    });
-    const categoryBox = h(
-      'div',
-      { class: 'cat-block' },
-      h('span', { class: 'block-title' }, 'Categoria'),
-      h(
-        'div',
-        { class: 'cat-select-wrap' },
-        h('span', { class: 'cat-ico', 'aria-hidden': 'true', html: icon('layers', 16) }),
-        planSelect,
-        h('span', { class: 'cat-chev', 'aria-hidden': 'true', html: icon('chevron', 14) }),
-      ),
-    );
-
-    // Catálogo unificado de 20 modelos prontos (11 arquétipos + 9 famílias clássicas)
     const totalCount = ARCHETYPE_PRESETS.length + VISUAL_FAMILIES.length;
     const matchingPresets = ARCHETYPE_PRESETS.filter(
       (p) => modelFilter === 'todos' || PRESET_FILTER[p.id] === modelFilter,
@@ -479,38 +636,45 @@ export function createPanel(
     );
     const visibleCount = matchingPresets.length + matchingFamilies.length;
 
-    const filterRow = h('div', { class: 'filter-chips', role: 'radiogroup', 'aria-label': 'Filtrar modelos prontos' });
+    const filterRow = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': 'Filtrar modelos prontos' });
     for (const f of MODEL_FILTERS) {
       const active = f.id === modelFilter;
       const btn = h(
         'button',
-        { type: 'button', role: 'radio', 'aria-checked': String(active), class: `filter-chip${active ? ' on' : ''}` },
+        { type: 'button', role: 'radio', 'aria-checked': String(active), class: `chip${active ? ' on' : ''}` },
         f.label,
       );
       btn.addEventListener('click', () => {
+        sound?.playUiClick();
         modelFilter = f.id;
         render();
       });
       filterRow.append(btn);
     }
 
-    const modelGrid = h('div', { class: 'model-grid', role: 'radiogroup', 'aria-label': 'Modelos prontos' });
-
+    const presetGrid = h('div', { class: 'preset-grid', role: 'radiogroup', 'aria-label': 'Modelos prontos' });
     for (const preset of matchingPresets) {
       const selected = state.recipe.nome === preset.nome;
-      const img = h('img', { alt: '', width: '132', height: '132' });
+      const img = h('img', { class: 'preset-thumb', alt: '', width: '160', height: '120' });
       presetThumb(img, preset);
       const card = h(
         'button',
-        { type: 'button', class: `model-card${selected ? ' on' : ''}`, role: 'radio', 'aria-checked': String(selected), title: preset.subtitulo },
-        h('span', { class: 'stage' }, img, selected ? h('span', { class: 'badge', html: icon('check', 12) }) : ''),
-        h('span', { class: 'model-info' }, h('strong', { class: 'model-name' }, preset.nome), h('small', { class: 'model-sub' }, preset.subtitulo)),
+        {
+          type: 'button',
+          class: `preset-card${selected ? ' on' : ''}`,
+          role: 'radio',
+          'aria-checked': String(selected),
+          title: preset.subtitulo,
+        },
+        img,
+        selected ? h('span', { class: 'visual-check', html: icon('check', 10) }) : '',
+        h('span', { class: 'preset-meta' }, h('strong', {}, preset.nome), h('small', {}, preset.subtitulo)),
       );
       card.addEventListener('click', () => {
         run({ type: 'personalizacao.preset', id: preset.id });
-        toast(`Modelo: ${preset.nome}`);
+        toast(`Modelo carregado: ${preset.nome}`);
       });
-      modelGrid.append(card);
+      presetGrid.append(card);
     }
 
     for (const familia of matchingFamilies) {
@@ -519,476 +683,436 @@ export function createPanel(
         currentPlan === 'humanoide' &&
         !ARCHETYPE_PRESETS.some((p) => p.nome === state.recipe.nome) &&
         SLOT_IDS.every((slot) => families[slot].familia === familia);
-      const img = h('img', { alt: '', width: '132', height: '132' });
+      const img = h('img', { class: 'preset-thumb', alt: '', width: '160', height: '120' });
       familyThumb(img, familia);
       const card = h(
         'button',
-        { type: 'button', class: `model-card${selected ? ' on' : ''}`, role: 'radio', 'aria-checked': String(selected), title: m.inspiracao },
-        h('span', { class: 'stage' }, img, selected ? h('span', { class: 'badge', html: icon('check', 12) }) : ''),
-        h('span', { class: 'model-info' }, h('strong', { class: 'model-name' }, m.nome), h('small', { class: 'model-sub' }, m.inspiracao)),
+        {
+          type: 'button',
+          class: `preset-card${selected ? ' on' : ''}`,
+          role: 'radio',
+          'aria-checked': String(selected),
+          title: m.inspiracao,
+        },
+        img,
+        selected ? h('span', { class: 'visual-check', html: icon('check', 10) }) : '',
+        h('span', { class: 'preset-meta' }, h('strong', {}, m.nome), h('small', {}, m.inspiracao)),
       );
-      card.addEventListener('click', () => run({ type: 'robo.familia', familia }));
-      modelGrid.append(card);
+      card.addEventListener('click', () => {
+        run({ type: 'robo.familia', familia });
+        toast(`Família clássica: ${m.nome}`);
+      });
+      presetGrid.append(card);
     }
 
-    const modelsBlock = h(
-      'div',
-      { class: 'models-block' },
+    const seed = h('input', {
+      class: 'seed-input',
+      value: state.seed,
+      'aria-label': 'Seed determinística',
+      spellcheck: 'false',
+    });
+    const roll = h('button', { type: 'button', class: 'btn sm' }, 'Gerar');
+    roll.addEventListener('click', () => run({ type: 'robo.gerarAleatorio', seed: seed.value }));
+    seed.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') run({ type: 'robo.gerarAleatorio', seed: seed.value });
+    });
+    const next = h('button', { type: 'button', class: 'btn sm ghost' }, 'Próxima');
+    next.addEventListener('click', () => run({ type: 'robo.gerarAleatorio' }));
+
+    return [
       h(
         'div',
-        { class: 'models-header' },
-        h('span', { class: 'block-title' }, 'Modelos prontos'),
-        h('span', { class: 'models-count mono' }, `${visibleCount} de ${totalCount}`),
+        { class: 'field' },
+        h(
+          'div',
+          { class: 'field-head' },
+          h('span', { class: 'label' }, 'Modelos prontos'),
+          h('span', { class: 'hint mono' }, `${visibleCount} de ${totalCount}`),
+        ),
+        filterRow,
+        presetGrid,
       ),
-      filterRow,
-      modelGrid,
-    );
-
-    const seed = h('input', { class: 'text-input mono', value: state.seed, 'aria-label': 'Seed', spellcheck: 'false' });
-    const roll = h('button', { type: 'button', class: 'btn' }, 'Sortear com esta seed');
-    roll.addEventListener('click', () => run({ type: 'robo.sortear', seed: seed.value }));
-    seed.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') run({ type: 'robo.sortear', seed: seed.value });
-    });
-    const next = h('button', { type: 'button', class: 'btn ghost' }, 'Próxima seed');
-    next.addEventListener('click', () => run({ type: 'robo.proximaSeed' }));
-
-    return [
-      categoryBox,
-      modelsBlock,
-      section('seed', 'Seed determinística', `Atual: #${state.seed}`, () => [
-        h('div', { class: 'row' }, seed),
-        h('div', { class: 'row' }, roll, next),
-        h('p', { class: 'hint' }, 'A mesma seed sempre gera o mesmo robô. Peças travadas na aba Peças ficam no lugar.'),
+      section('modelos-seed', 'Seed determinística', `Código atual #${state.seed}`, () => [
+        h('div', { class: 'seed-row' }, seed, roll, next),
+        h('p', { class: 'hint' }, 'A mesma seed sempre recria o mesmo robô. Peças travadas permanecem fixas ao sortear.'),
       ]),
     ];
   }
 
-  // ---------- 2. Peças (ESTRITAMENTE os 6 slots substituíveis!) ----------
-  function renderPecas(): HTMLElement[] {
-    const state = studio.state();
-    const robot = studio.robot();
-    const custom = robot.appearance.personalizacao;
-    const headFamily = state.recipe.pecas.cabeca.familia;
-
-    return PART_GROUPS.map(({ slot, label }) => {
-      const recipe = state.recipe.pecas[slot];
-      const current = findModel(recipe.modelo);
-      const locked = state.travas.has(slot);
-      const lock = iconButton(
-        locked ? 'lock' : 'unlock',
-        locked ? `Destravar ${label}` : `Travar ${label} (o Aleatório não troca)`,
-        () => run({ type: 'peca.travar', slot, travada: !locked }),
-        locked ? 'on' : '',
-      );
-      lock.setAttribute('aria-pressed', String(locked));
-      const dice = iconButton('dice', `Sortear só ${label}`, () => run({ type: 'peca.sortear', slot }));
-
-      let subText = current ? `${current.nome} · ${weaponLabel(current)}` : recipe.modelo;
-      if (slot === 'tronco' && (custom.tronco.plano !== 'humanoide' || custom.tronco.largura !== 1 || custom.tronco.aberturaOmbros !== 1)) {
-        subText = `${BODY_PLAN_LABELS[custom.tronco.plano]} · Larg. ${Math.round(custom.tronco.largura * 100)}% · Ombros ${Math.round(custom.tronco.aberturaOmbros * 100)}%`;
-      }
-      if (slot === 'bracoDireito' && custom.bracoDireito.modo !== 'padrao') subText = `Arma/Modo: ${ARM_MODE_LABELS[custom.bracoDireito.modo]}`;
-      if (slot === 'bracoEsquerdo' && custom.bracoEsquerdo.modo !== 'padrao') subText = `Arma/Modo: ${ARM_MODE_LABELS[custom.bracoEsquerdo.modo]}`;
-      if (slot === 'pernaDireita' && (custom.pernas.locomocao !== 'padrao' || custom.pernas.pe !== 'padrao')) {
-        subText = `${LEG_LOCOMOTION_LABELS[custom.pernas.locomocao]} · Pé ${FOOT_TYPE_LABELS[custom.pernas.pe]}`;
-      }
-
-      return section(
-        slot,
-        label,
-        subText,
-        () => {
-          const content: HTMLElement[] = [];
-
-          // Sub-controles embutidos de braço-arma / mão
-          if (slot === 'bracoDireito' || slot === 'bracoEsquerdo') {
-            const armCfg = slot === 'bracoDireito' ? custom.bracoDireito : custom.bracoEsquerdo;
-            const otherKey = slot === 'bracoDireito' ? 'bracoEsquerdo' : 'bracoDireito';
-            content.push(
-              h(
-                'div',
-                { class: 'field' },
-                h('span', { class: 'label' }, 'Modo do braço (substituir por arma ou membro animal)'),
-                chipPicker<ArmMode>(
-                  `Modo ${label}`,
-                  ARM_MODES.map((m) => ({ value: m, label: ARM_MODE_LABELS[m] })),
-                  armCfg.modo,
-                  (modo) => patchCustom({ [slot]: { modo } }),
-                ),
-              ),
-            );
-            if (armCfg.modo === 'padrao' || armCfg.modo === 'membro') {
-              content.push(
-                h(
-                  'div',
-                  { class: 'field' },
-                  h('span', { class: 'label' }, 'Tipo de mão'),
-                  chipPicker<HandType>(
-                    `Mão ${label}`,
-                    HAND_TYPES.map((t) => ({ value: t, label: HAND_TYPE_LABELS[t] })),
-                    armCfg.mao,
-                    (mao) => patchCustom({ [slot]: { mao } }),
-                  ),
-                ),
-              );
-            }
-            content.push(
-              makeSlider(
-                'Comprimento',
-                armCfg.comprimento,
-                0.65,
-                1.6,
-                0.02,
-                1,
-                (v) => `${Math.round(v * 100)}%`,
-                (v) => patchCustom({ [slot]: { comprimento: v } }, `arm-len:${slot}`),
-                `arm-len:${slot}`,
-              ),
-              makeSlider(
-                'Grossura',
-                armCfg.grossura,
-                0.65,
-                1.45,
-                0.02,
-                1,
-                (v) => `${Math.round(v * 100)}%`,
-                (v) => patchCustom({ [slot]: { grossura: v } }, `arm-th:${slot}`),
-                `arm-th:${slot}`,
-              ),
-            );
-            const mirrorBtn = h('button', { type: 'button', class: 'btn ghost' }, 'Espelhar este modo no outro braço');
-            mirrorBtn.addEventListener('click', () => patchCustom({ [otherKey]: { ...armCfg } }));
-            content.push(h('div', { class: 'row' }, mirrorBtn));
-          }
-
-          // Sub-controles embutidos de pernas & pés animais
-          if (slot === 'pernaDireita') {
-            content.push(
-              h(
-                'div',
-                { class: 'field' },
-                h('span', { class: 'label' }, 'Locomoção das pernas (foguetes, tentáculos, cobra, sereia, aranha…)'),
-                chipPicker<LegLocomotion>(
-                  'Locomoção',
-                  LEG_LOCOMOTIONS.map((l) => ({ value: l, label: LEG_LOCOMOTION_LABELS[l] })),
-                  custom.pernas.locomocao,
-                  (locomocao) => patchCustom({ pernas: { locomocao } }),
-                ),
-              ),
-            );
-            if (custom.pernas.locomocao === 'centopeia' || custom.tronco.plano === 'centopeia') {
-              content.push(
-                makeSlider(
-                  'Segmentos',
-                  custom.tronco.segmentosColuna,
-                  3,
-                  7,
-                  1,
-                  5,
-                  (v) => `${Math.round(v)} pares`,
-                  (v) => patchCustom({ tronco: { segmentosColuna: Math.round(v) } }, 'spine-segs-leg'),
-                  'spine-segs-leg',
-                ),
-              );
-            }
-            content.push(
-              h(
-                'div',
-                { class: 'field' },
-                h('span', { class: 'label' }, 'Tipo de pé (galinha, macaco, pata, casco, garra…)'),
-                chipPicker<FootType>(
-                  'Tipo de pé',
-                  FOOT_TYPES.map((f) => ({ value: f, label: FOOT_TYPE_LABELS[f] })),
-                  custom.pernas.pe,
-                  (pe) => patchCustom({ pernas: { pe } }),
-                ),
-              ),
-              h(
-                'div',
-                { class: 'field' },
-                h('span', { class: 'label' }, 'Dedos'),
-                segmented(
-                  'Dedos',
-                  (['2', '3', '4', '5'] as const).map((d) => ({ value: d, label: `${d} dedos` })),
-                  String(custom.pernas.dedos),
-                  (d) => patchCustom({ pernas: { dedos: Number(d) as 2 | 3 | 4 | 5 } }),
-                ),
-              ),
-              makeSlider(
-                'Garras',
-                custom.pernas.tamanhoGarra,
-                0.6,
-                1.6,
-                0.05,
-                1,
-                (v) => `${Math.round(v * 100)}%`,
-                (v) => patchCustom({ pernas: { tamanhoGarra: v } }, 'leg-claw'),
-                'leg-claw',
-              ),
-            );
-          }
-
-          // Atalhos rápidos e controles diretos de tronco/ombros
-          if (slot === 'cabeca') {
-            const jump = h('button', { type: 'button', class: 'btn ghost' }, 'Personalizar crânio, olhos, bico e chifres →');
-            jump.addEventListener('click', () => {
-              open.add('sub-cabeca');
-              setTab('subpecas');
-            });
-            content.push(h('div', { class: 'row' }, jump));
-          }
-          if (slot === 'tronco') {
-            const tr = custom.tronco;
-            content.push(
-              h(
-                'div',
-                { class: 'field' },
-                h('span', { class: 'label' }, 'Plano corporal'),
-                chipPicker<BodyPlan>(
-                  'Plano corporal',
-                  BODY_PLANS.map((p) => ({ value: p, label: BODY_PLAN_LABELS[p] })),
-                  tr.plano,
-                  (plano) => patchCustom({ tronco: { plano } }),
-                ),
-              ),
-              makeSlider('Largura', tr.largura, 0.45, 1.6, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { largura: v } }, 'peca-tr-w'), 'peca-tr-w'),
-              makeSlider('Abert. ombros', tr.aberturaOmbros, 0.42, 1.5, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaOmbros: v } }, 'peca-tr-sh'), 'peca-tr-sh'),
-              makeSlider('Ângulo braços', tr.anguloOmbros, -20, 35, 1, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`, (v) => patchCustom({ tronco: { anguloOmbros: v } }, 'peca-tr-ang'), 'peca-tr-ang'),
-              makeSlider('Alt. ombros', tr.alturaOmbros, -0.12, 0.12, 0.01, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`, (v) => patchCustom({ tronco: { alturaOmbros: v } }, 'peca-tr-hy'), 'peca-tr-hy'),
-            );
-            const jump = h('button', { type: 'button', class: 'btn ghost' }, 'Mais ajustes de tronco e postura →');
-            jump.addEventListener('click', () => {
-              open.add('plano-corporal');
-              open.add('tronco-ombros');
-              setTab('corpo');
-            });
-            content.push(h('div', { class: 'row' }, jump));
-          }
-
-          // Raridade e catálogo de modelos base
-          content.push(
-            h(
-              'div',
-              { class: 'field' },
-              h('span', { class: 'label' }, 'Raridade'),
-              segmented(
-                'Raridade',
-                RARITIES.map((r) => ({ value: r, label: RARITY_LABELS[r] })),
-                recipe.raridade,
-                (raridade) => run({ type: 'peca.raridade', slot, raridade }),
-              ),
-            ),
-          );
-          if (current && current.categoria !== 'nenhuma') {
-            const spec = WEAPON_SPECS[current.categoria];
-            content.push(h('p', { class: 'hint' }, `Alcance ${spec.range[0]} a ${spec.range[1]} · ${spec.gridRule}`));
-          }
-          const grid = h('div', { class: 'card-grid', role: 'radiogroup', 'aria-label': label });
-          for (const model of modelsFor(slot)) {
-            const selected = model.id === recipe.modelo;
-            const img = h('img', { alt: '', width: '132', height: '132' });
-            partThumb(img, model, state.recipe.chassi, partPalette(robot.appearance, slot, model.familia, headFamily));
-            const card = h(
-              'button',
-              { type: 'button', class: `pick-card${selected ? ' on' : ''}`, role: 'radio', 'aria-checked': String(selected), title: `${model.nome} (${model.id})` },
-              h('span', { class: 'stage' }, img, selected ? h('span', { class: 'badge', html: icon('check', 12) }) : ''),
-              h('span', { class: 'pick-name' }, model.nome),
-              h('span', { class: 'pick-sub' }, weaponLabel(model)),
-            );
-            card.addEventListener('click', () => run({ type: 'peca.trocar', slot, modelo: model.id }));
-            grid.append(card);
-          }
-          content.push(grid);
-          return content;
-        },
-        [lock, dice],
-      );
-    });
-  }
-
-  // ---------- 3. Subpeças (Cabeça profunda + Cauda na Pelve + Asas no Dorso + Pod nas Costas) ----------
-  function renderSubpecas(): HTMLElement[] {
-    const custom = studio.robot().appearance.personalizacao;
-    const hd = custom.cabeca;
-
-    const headSummary = `${SKULL_SHAPE_LABELS[hd.cranio]} · ${hd.olhosQtd === 'padrao' ? 'olhos padrão' : `${hd.olhosQtd} olho(s)`}`;
-    const tailSummary = `${TAIL_TYPE_LABELS[custom.cauda.tipo]} · Pelve/Garupa`;
-    const wingSummary = `${WING_TYPE_LABELS[custom.asas.tipo]} · Dorso alto`;
-    const backSummary = `${BACK_POD_LABELS[custom.dorso.tipo]} · Costas`;
-
-    return [
-      section('sub-cabeca', 'Cabeça · Crânio, Olhos, Boca, Chifres', headSummary, () => [
-        makeSlider('Escala X', hd.escalaX, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaX: v } }, 'hd-sx'), 'hd-sx'),
-        makeSlider('Escala Y', hd.escalaY, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaY: v } }, 'hd-sy'), 'hd-sy'),
-        makeSlider('Escala Z', hd.escalaZ, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaZ: v } }, 'hd-sz'), 'hd-sz'),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Forma do crânio'),
-          chipPicker<SkullShape>('Crânio', SKULL_SHAPES.map((s) => ({ value: s, label: SKULL_SHAPE_LABELS[s] })), hd.cranio, (cranio) => patchCustom({ cabeca: { cranio } })),
-        ),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Quantidade de olhos (0 a 8)'),
-          chipPicker<EyeCountOption>(
-            'Qtd. de olhos',
-            EYE_COUNTS.map((c) => ({ value: c, label: c === 'padrao' ? 'Padrão' : c })),
-            hd.olhosQtd,
-            (olhosQtd) => patchCustom({ cabeca: { olhosQtd } }),
-          ),
-        ),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Tipo de olho'),
-          chipPicker<EyeShape>('Forma dos olhos', EYE_SHAPES.map((s) => ({ value: s, label: EYE_SHAPE_LABELS[s] })), hd.olhosForma, (olhosForma) => patchCustom({ cabeca: { olhosForma } })),
-        ),
-        makeSlider('Tam. olho', hd.olhosTamanho, 0.55, 1.65, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { olhosTamanho: v } }, 'hd-es'), 'hd-es'),
-        makeSlider('Separação', hd.olhosAbertura, 0.55, 1.5, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { olhosAbertura: v } }, 'hd-ep'), 'hd-ep'),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Boca / Bico / Quelíceras'),
-          chipPicker<MouthType>('Boca', MOUTH_TYPES.map((m) => ({ value: m, label: MOUTH_TYPE_LABELS[m] })), hd.boca, (boca) => patchCustom({ cabeca: { boca } })),
-        ),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Chifres / Galhada'),
-          chipPicker<HornType>('Chifres', HORN_TYPES.map((k) => ({ value: k, label: HORN_TYPE_LABELS[k] })), hd.chifre, (chifre) => patchCustom({ cabeca: { chifre } })),
-        ),
-        makeSlider('Tam. chifre', hd.chifreTamanho, 0.5, 1.8, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { chifreTamanho: v } }, 'hd-hs'), 'hd-hs'),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Orelhas / Antenas'),
-          chipPicker<EarType>('Orelhas', EAR_TYPES.map((e) => ({ value: e, label: EAR_TYPE_LABELS[e] })), hd.orelha, (orelha) => patchCustom({ cabeca: { orelha } })),
-        ),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Crista / Juba / Coroa'),
-          chipPicker<CrestType>('Crista', CREST_TYPES.map((c) => ({ value: c, label: CREST_TYPE_LABELS[c] })), hd.crista, (crista) => patchCustom({ cabeca: { crista } })),
-        ),
-      ]),
-
-      section('sub-cauda', 'Cauda (Pelve / Garupa)', tailSummary, () => [
-        h('p', { class: 'hint' }, 'Ancorada na pelve/garupa (socket_tail) — nunca montada nas costas como mochila.'),
-        chipPicker<TailType>('Tipo de cauda', TAIL_TYPES.map((t) => ({ value: t, label: TAIL_TYPE_LABELS[t] })), custom.cauda.tipo, (tipo) => patchCustom({ cauda: { tipo } })),
-        makeSlider('Comprimento', custom.cauda.comprimento, 0.5, 1.8, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cauda: { comprimento: v } }, 'tail-len'), 'tail-len'),
-        makeSlider('Curvatura', custom.cauda.curva, -1, 1, 0.05, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`, (v) => patchCustom({ cauda: { curva: v } }, 'tail-cur'), 'tail-cur'),
-      ]),
-
-      section('sub-asas', 'Asas (Dorso alto)', wingSummary, () => [
-        chipPicker<WingType>('Tipo de asa', WING_TYPES.map((w) => ({ value: w, label: WING_TYPE_LABELS[w] })), custom.asas.tipo, (tipo) => patchCustom({ asas: { tipo } })),
-        makeSlider('Envergadura', custom.asas.envergadura, 0.6, 1.8, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ asas: { envergadura: v } }, 'wing-span'), 'wing-span'),
-      ]),
-
-      section('sub-dorso', 'Mochila / Pod (Costas)', backSummary, () => [
-        chipPicker<BackPodType>('Equipamento dorsal', BACK_POD_TYPES.map((b) => ({ value: b, label: BACK_POD_LABELS[b] })), custom.dorso.tipo, (tipo) => patchCustom({ dorso: { tipo } })),
-      ]),
-    ];
-  }
-
-  // ---------- 4. Corpo (Plano corporal + Tronco/Ombros estreitáveis + Proporções + Armação) ----------
+  // ---------- 2. CORPO (Plano, Locomoção, Pés, Cauda, Asas, Dorso, Proporções & Peças 3D) ----------
   function renderCorpo(): HTMLElement[] {
     const state = studio.state();
-    const appearance = studio.robot().appearance;
+    const robot = studio.robot();
+    const appearance = robot.appearance;
     const custom = appearance.personalizacao;
     const tr = custom.tronco;
 
+    const planContent = (): HTMLElement[] => {
+      const items: HTMLElement[] = [
+        visualCardGrid<BodyPlan>(
+          'Plano corporal',
+          BODY_PLANS.map((p) => ({ value: p, label: BODY_PLAN_LABELS[p], art: bodyPlanArt(p) })),
+          tr.plano,
+          (plano) => patchCustom({ tronco: { plano } }),
+        ),
+      ];
+      if (tr.plano === 'centopeia' || custom.pernas.locomocao === 'centopeia') {
+        items.push(
+          makeSlider(
+            'Segmentos da coluna',
+            tr.segmentosColuna,
+            3,
+            7,
+            1,
+            5,
+            (v) => `${Math.round(v)} pares`,
+            (v) => patchCustom({ tronco: { segmentosColuna: Math.round(v) } }, 'spine-segs'),
+          ),
+        );
+      }
+      return items;
+    };
+
+    const locoContent = (): HTMLElement[] => [
+      visualCardGrid<LegLocomotion>(
+        'Locomoção das pernas',
+        LEG_LOCOMOTIONS.map((l) => ({ value: l, label: LEG_LOCOMOTION_LABELS[l], art: locomotionArt(l) })),
+        custom.pernas.locomocao,
+        (locomocao) => patchCustom({ pernas: { locomocao } }),
+      ),
+      h('span', { class: 'label' }, 'Tipo de pé / pata'),
+      visualCardGrid<FootType>(
+        'Tipo de pé',
+        FOOT_TYPES.map((f) => ({ value: f, label: FOOT_TYPE_LABELS[f], art: footArt(f) })),
+        custom.pernas.pe,
+        (pe) => patchCustom({ pernas: { pe } }),
+      ),
+      h(
+        'div',
+        { class: 'field' },
+        h('span', { class: 'label' }, 'Quantidade de dedos nos pés'),
+        segmented(
+          'Dedos',
+          (['2', '3', '4', '5'] as const).map((d) => ({ value: d, label: `${d} dedos` })),
+          String(custom.pernas.dedos),
+          (d) => patchCustom({ pernas: { dedos: Number(d) as 2 | 3 | 4 | 5 } }),
+        ),
+      ),
+      makeSlider(
+        'Tamanho das garras',
+        custom.pernas.tamanhoGarra,
+        0.6,
+        1.6,
+        0.05,
+        1,
+        (v) => `${Math.round(v * 100)}%`,
+        (v) => patchCustom({ pernas: { tamanhoGarra: v } }, 'leg-claw'),
+      ),
+    ];
+
     const propRows = PROPORTION_KEYS.map((key) => {
       const [min, max] = PROPORTION_RANGE[key];
-      const value = appearance.proporcoes[key];
       return makeSlider(
         PROPORTION_LABELS[key],
-        value,
+        appearance.proporcoes[key],
         min,
         max,
         0.01,
         1,
         (v) => `${Math.round(v * 100)}%`,
         (v) => run({ type: 'proporcao.definir', chave: key, valor: v }, { mergeKey: `proporcao:${key}` }),
-        `proporcao:${key}`,
       );
     });
-    const randomize = h('button', { type: 'button', class: 'btn' }, h('span', { html: icon('dice', 16) }), 'Proporções aleatórias');
-    randomize.addEventListener('click', () => run({ type: 'proporcao.sortear' }));
-    const resetProps = h('button', { type: 'button', class: 'btn ghost' }, 'Tudo em 100%');
+
+    const randomizeProps = h('button', { type: 'button', class: 'btn sm' }, h('span', { html: icon('dice', 14) }), 'Sortear proporções');
+    randomizeProps.addEventListener('click', () => run({ type: 'proporcao.sortear' }));
+    const resetProps = h('button', { type: 'button', class: 'btn sm ghost' }, 'Tudo em 100%');
     resetProps.addEventListener('click', () => run({ type: 'proporcao.padrao' }));
 
-    const resetCustom = h('button', { type: 'button', class: 'btn ghost' }, 'Resetar plano e subpeças');
-    resetCustom.addEventListener('click', () => run({ type: 'personalizacao.padrao' }));
-
-    const rarity = RARITIES.find((r) => SLOT_IDS.every((slot) => state.recipe.pecas[slot].raridade === r));
-
-    const planContent: HTMLElement[] = [
-      chipPicker<BodyPlan>(
-        'Plano corporal',
-        BODY_PLANS.map((p) => ({ value: p, label: BODY_PLAN_LABELS[p] })),
-        tr.plano,
-        (plano) => patchCustom({ tronco: { plano } }),
-      ),
-      h('p', { class: 'hint' }, 'O tronco declara a topologia: humanoide, ave, quadrúpede, aranha (8 pernas), centopeia ou centauro.'),
-    ];
-    if (tr.plano === 'centopeia' || custom.pernas.locomocao === 'centopeia') {
-      planContent.push(
-        makeSlider(
-          'Segmentos',
-          tr.segmentosColuna,
-          3,
-          7,
-          1,
-          5,
-          (v) => `${Math.round(v)} seg`,
-          (v) => patchCustom({ tronco: { segmentosColuna: Math.round(v) } }, 'spine-segs'),
-          'spine-segs',
-        ),
-      );
-    }
-
     return [
-      section('plano-corporal', 'Plano corporal', BODY_PLAN_LABELS[tr.plano], () => planContent),
+      section('corpo-plano', 'Plano corporal', BODY_PLAN_LABELS[tr.plano], planContent),
       section(
-        'tronco-ombros',
-        'Tronco & Ombros',
-        `Largura ${Math.round(tr.largura * 100)}% · Ombros ${Math.round(tr.aberturaOmbros * 100)}%`,
+        'corpo-locomocao',
+        'Locomoção & Pés',
+        `${LEG_LOCOMOTION_LABELS[custom.pernas.locomocao]} · ${FOOT_TYPE_LABELS[custom.pernas.pe]}`,
+        locoContent,
+      ),
+      section(
+        'corpo-cauda',
+        'Cauda pélvica',
+        `${TAIL_TYPE_LABELS[custom.cauda.tipo]} · ${Math.round(custom.cauda.comprimento * 100)}%`,
         () => [
-          makeSlider('Largura', tr.largura, 0.45, 1.6, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { largura: v } }, 'tr-w'), 'tr-w'),
-          makeSlider('Abert. ombros', tr.aberturaOmbros, 0.42, 1.5, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaOmbros: v } }, 'tr-sh'), 'tr-sh'),
-          makeSlider('Ângulo ombro', tr.anguloOmbros, -20, 35, 1, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`, (v) => patchCustom({ tronco: { anguloOmbros: v } }, 'tr-ang'), 'tr-ang'),
-          makeSlider('Altura ombro', tr.alturaOmbros, -0.12, 0.12, 0.01, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`, (v) => patchCustom({ tronco: { alturaOmbros: v } }, 'tr-hy'), 'tr-hy'),
-          makeSlider('Profundidade', tr.profundidade, 0.55, 1.65, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { profundidade: v } }, 'tr-d'), 'tr-d'),
-          makeSlider('Postura', tr.postura, -10, 45, 1, 0, (v) => `${Math.round(v)}°`, (v) => patchCustom({ tronco: { postura: v } }, 'tr-pos'), 'tr-pos'),
-          makeSlider('Quadris', tr.aberturaQuadris, 0.55, 1.45, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaQuadris: v } }, 'tr-hip'), 'tr-hip'),
-          h('p', { class: 'hint' }, 'Reduza Largura e Abertura dos ombros para encostar os braços bem rente ao tronco estreito.'),
-          h('div', { class: 'row' }, resetCustom),
+          visualCardGrid<TailType>(
+            'Tipo de cauda',
+            TAIL_TYPES.map((t) => ({ value: t, label: TAIL_TYPE_LABELS[t], art: tailArt(t) })),
+            custom.cauda.tipo,
+            (tipo) => patchCustom({ cauda: { tipo } }),
+          ),
+          makeSlider(
+            'Comprimento da cauda',
+            custom.cauda.comprimento,
+            0.5,
+            1.8,
+            0.05,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { comprimento: v } }, 'tail-len'),
+          ),
+          makeSlider(
+            'Curvatura',
+            custom.cauda.curva,
+            -1,
+            1,
+            0.05,
+            0,
+            (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { curva: v } }, 'tail-cur'),
+          ),
         ],
       ),
-      section('armacao', 'Armação', CHASSIS[state.recipe.chassi].label, () => [
-        segmented(
-          'Armação',
-          CHASSIS_IDS.map((id) => ({ value: id, label: CHASSIS[id].label.replace('Armação ', '') })),
-          state.recipe.chassi,
-          (chassi: ChassisId) => run({ type: 'robo.armacao', chassi }),
+      section('corpo-asas', 'Asas dorsais', WING_TYPE_LABELS[custom.asas.tipo], () => [
+        visualCardGrid<WingType>(
+          'Tipo de asa',
+          WING_TYPES.map((w) => ({ value: w, label: WING_TYPE_LABELS[w], art: wingArt(w) })),
+          custom.asas.tipo,
+          (tipo) => patchCustom({ asas: { tipo } }),
+        ),
+        makeSlider(
+          'Envergadura',
+          custom.asas.envergadura,
+          0.6,
+          1.8,
+          0.05,
+          1,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => patchCustom({ asas: { envergadura: v } }, 'wing-span'),
         ),
       ]),
-      section('proporcoes', 'Proporções gerais', 'Escala global de altura e membros', () => [...propRows, h('div', { class: 'row' }, randomize, resetProps)]),
-      section('raridade', 'Raridade do robô', rarity ? RARITY_LABELS[rarity] : 'Misturada', () => [
-        segmented(
-          'Raridade de todas as peças',
-          RARITIES.map((r) => ({ value: r, label: RARITY_LABELS[r] })),
-          rarity ?? ('' as Rarity),
-          (raridade) => run({ type: 'robo.raridade', raridade }),
+      section('corpo-dorso', 'Mochila & Dorso', BACK_POD_LABELS[custom.dorso.tipo], () => [
+        visualCardGrid<BackPodType>(
+          'Equipamento dorsal',
+          BACK_POD_TYPES.map((b) => ({ value: b, label: BACK_POD_LABELS[b], art: backPodArt(b) })),
+          custom.dorso.tipo,
+          (tipo) => patchCustom({ dorso: { tipo } }),
         ),
       ]),
+      section(
+        'corpo-tronco',
+        'Tronco, Ombros & Postura',
+        `Largura ${Math.round(tr.largura * 100)}% · Ombros ${Math.round(tr.aberturaOmbros * 100)}%`,
+        () => [
+          makeSlider('Largura do tronco', tr.largura, 0.45, 1.6, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { largura: v } }, 'tr-w')),
+          makeSlider('Abertura dos ombros', tr.aberturaOmbros, 0.42, 1.5, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaOmbros: v } }, 'tr-sh')),
+          makeSlider('Ângulo dos ombros', tr.anguloOmbros, -20, 35, 1, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`, (v) => patchCustom({ tronco: { anguloOmbros: v } }, 'tr-ang')),
+          makeSlider('Altura dos ombros', tr.alturaOmbros, -0.12, 0.12, 0.01, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`, (v) => patchCustom({ tronco: { alturaOmbros: v } }, 'tr-hy')),
+          makeSlider('Profundidade', tr.profundidade, 0.55, 1.65, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { profundidade: v } }, 'tr-d')),
+          makeSlider('Inclinação da postura', tr.postura, -10, 45, 1, 0, (v) => `${Math.round(v)}°`, (v) => patchCustom({ tronco: { postura: v } }, 'tr-pos')),
+          makeSlider('Abertura dos quadris', tr.aberturaQuadris, 0.55, 1.45, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaQuadris: v } }, 'tr-hip')),
+          h(
+            'div',
+            { class: 'field' },
+            h('span', { class: 'label' }, 'Armação (Chassi)'),
+            segmented(
+              'Armação',
+              CHASSIS_IDS.map((id) => ({ value: id, label: CHASSIS[id].label.replace('Armação ', '') })),
+              state.recipe.chassi,
+              (chassi: ChassisId) => run({ type: 'robo.armacao', chassi }),
+            ),
+          ),
+        ],
+      ),
+      section('corpo-proporcoes', 'Proporções globais', 'Altura, membros e escala', () => [
+        ...propRows,
+        h('div', { class: 'row' }, randomizeProps, resetProps),
+      ]),
+      section(
+        'corpo-peca-tronco',
+        'Modelo 3D do tronco',
+        findModel(state.recipe.pecas.tronco.modelo)?.nome ?? state.recipe.pecas.tronco.modelo,
+        () => basePartPicker('tronco', 'Tronco'),
+      ),
+      section(
+        'corpo-peca-pernas',
+        'Modelo 3D das pernas',
+        findModel(state.recipe.pecas.pernaDireita.modelo)?.nome ?? state.recipe.pecas.pernaDireita.modelo,
+        () => basePartPicker('pernaDireita', 'Pernas'),
+      ),
     ];
   }
 
-  // ---------- 5. Cores + Materiais PBR avançados + Imagens PBR ----------
-  function renderCores(): HTMLElement[] {
+  // ---------- 3. CABEÇA (Crânio, Olhos, Boca, Chifres, Orelhas, Crista & Modelo 3D) ----------
+  function renderCabeca(): HTMLElement[] {
+    const state = studio.state();
+    const hd = studio.robot().appearance.personalizacao.cabeca;
+
+    return [
+      section('cabeca-cranio', 'Crânio & Proporções', SKULL_SHAPE_LABELS[hd.cranio], () => [
+        visualCardGrid<SkullShape>(
+          'Forma do crânio',
+          SKULL_SHAPES.map((s) => ({ value: s, label: SKULL_SHAPE_LABELS[s], art: headPartArt('cranio', s) })),
+          hd.cranio,
+          (cranio) => patchCustom({ cabeca: { cranio } }),
+        ),
+        makeSlider('Largura (X)', hd.escalaX, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaX: v } }, 'hd-sx')),
+        makeSlider('Altura (Y)', hd.escalaY, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaY: v } }, 'hd-sy')),
+        makeSlider('Profundidade (Z)', hd.escalaZ, 0.6, 1.7, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { escalaZ: v } }, 'hd-sz')),
+      ]),
+      section(
+        'cabeca-olhos',
+        'Olhos & Visor',
+        `${EYE_SHAPE_LABELS[hd.olhosForma]} · ${hd.olhosQtd === 'padrao' ? 'Padrão' : `${hd.olhosQtd} olho(s)`}`,
+        () => [
+          visualCardGrid<EyeShape>(
+            'Tipo de olho',
+            EYE_SHAPES.map((s) => ({ value: s, label: EYE_SHAPE_LABELS[s], art: headPartArt('olho', s) })),
+            hd.olhosForma,
+            (olhosForma) => patchCustom({ cabeca: { olhosForma } }),
+          ),
+          h(
+            'div',
+            { class: 'field' },
+            h('span', { class: 'label' }, 'Quantidade de olhos (0 a 8)'),
+            chipPicker<EyeCountOption>(
+              'Quantidade de olhos',
+              EYE_COUNTS.map((c) => ({ value: c, label: c === 'padrao' ? 'Padrão' : c })),
+              hd.olhosQtd,
+              (olhosQtd) => patchCustom({ cabeca: { olhosQtd } }),
+            ),
+          ),
+          makeSlider('Tamanho do olho', hd.olhosTamanho, 0.55, 1.65, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { olhosTamanho: v } }, 'hd-es')),
+          makeSlider('Separação', hd.olhosAbertura, 0.55, 1.5, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { olhosAbertura: v } }, 'hd-ep')),
+        ],
+      ),
+      section('cabeca-boca', 'Boca, Bico & Quelíceras', MOUTH_TYPE_LABELS[hd.boca], () => [
+        visualCardGrid<MouthType>(
+          'Boca / Bico',
+          MOUTH_TYPES.map((m) => ({ value: m, label: MOUTH_TYPE_LABELS[m], art: headPartArt('boca', m) })),
+          hd.boca,
+          (boca) => patchCustom({ cabeca: { boca } }),
+        ),
+      ]),
+      section('cabeca-chifres', 'Chifres & Galhada', HORN_TYPE_LABELS[hd.chifre], () => [
+        visualCardGrid<HornType>(
+          'Chifres',
+          HORN_TYPES.map((k) => ({ value: k, label: HORN_TYPE_LABELS[k], art: headPartArt('chifre', k) })),
+          hd.chifre,
+          (chifre) => patchCustom({ cabeca: { chifre } }),
+        ),
+        makeSlider('Tamanho do chifre', hd.chifreTamanho, 0.5, 1.8, 0.05, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ cabeca: { chifreTamanho: v } }, 'hd-hs')),
+      ]),
+      section('cabeca-orelhas', 'Orelhas & Antenas', EAR_TYPE_LABELS[hd.orelha], () => [
+        visualCardGrid<EarType>(
+          'Orelhas e antenas',
+          EAR_TYPES.map((e) => ({ value: e, label: EAR_TYPE_LABELS[e], art: headPartArt('orelha', e) })),
+          hd.orelha,
+          (orelha) => patchCustom({ cabeca: { orelha } }),
+        ),
+      ]),
+      section('cabeca-crista', 'Crista, Coroa & Espinhos', CREST_TYPE_LABELS[hd.crista], () => [
+        visualCardGrid<CrestType>(
+          'Crista',
+          CREST_TYPES.map((c) => ({ value: c, label: CREST_TYPE_LABELS[c], art: headPartArt('crista', c) })),
+          hd.crista,
+          (crista) => patchCustom({ cabeca: { crista } }),
+        ),
+      ]),
+      section(
+        'cabeca-modelo',
+        'Modelo 3D base da cabeça',
+        findModel(state.recipe.pecas.cabeca.modelo)?.nome ?? state.recipe.pecas.cabeca.modelo,
+        () => basePartPicker('cabeca', 'Cabeça'),
+      ),
+    ];
+  }
+
+  // ---------- 4. ARMAS & BRAÇOS ----------
+  function renderArmas(): HTMLElement[] {
+    const state = studio.state();
+    const custom = studio.robot().appearance.personalizacao;
+    const armCfg = activeArmSlot === 'bracoDireito' ? custom.bracoDireito : custom.bracoEsquerdo;
+    const otherSlot = activeArmSlot === 'bracoDireito' ? 'bracoEsquerdo' : 'bracoDireito';
+    const slotLabel = SLOT_LABELS[activeArmSlot];
+
+    const switcher = segmented<'bracoDireito' | 'bracoEsquerdo'>(
+      'Braço selecionado',
+      [
+        { value: 'bracoDireito', label: `Direito · ${ARM_MODE_LABELS[custom.bracoDireito.modo]}` },
+        { value: 'bracoEsquerdo', label: `Esquerdo · ${ARM_MODE_LABELS[custom.bracoEsquerdo.modo]}` },
+      ],
+      activeArmSlot,
+      (next) => {
+        sound?.playUiClick();
+        activeArmSlot = next;
+        render();
+      },
+    );
+
+    const mirrorBtn = h('button', { type: 'button', class: 'btn sm ghost' }, 'Espelhar no outro braço');
+    mirrorBtn.addEventListener('click', () => {
+      patchCustom({ [otherSlot]: { ...armCfg } });
+      toast(`Configuração copiada para o ${SLOT_LABELS[otherSlot].toLowerCase()}.`);
+    });
+
+    const sections: HTMLElement[] = [
+      h('div', { class: 'field' }, switcher),
+      section('armas-modo', `Modo & Arma (${slotLabel})`, ARM_MODE_LABELS[armCfg.modo], () => [
+        visualCardGrid<ArmMode>(
+          `Modo ${slotLabel}`,
+          ARM_MODES.map((m) => ({ value: m, label: ARM_MODE_LABELS[m], art: armModeArt(m) })),
+          armCfg.modo,
+          (modo) => patchCustom({ [activeArmSlot]: { modo } }),
+        ),
+        makeSlider(
+          'Comprimento do braço',
+          armCfg.comprimento,
+          0.65,
+          1.6,
+          0.02,
+          1,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => patchCustom({ [activeArmSlot]: { comprimento: v } }, `arm-len:${activeArmSlot}`),
+        ),
+        makeSlider(
+          'Grossura do braço',
+          armCfg.grossura,
+          0.65,
+          1.45,
+          0.02,
+          1,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => patchCustom({ [activeArmSlot]: { grossura: v } }, `arm-th:${activeArmSlot}`),
+        ),
+        h('div', { class: 'row' }, mirrorBtn),
+      ]),
+    ];
+
+    if (armCfg.modo === 'padrao' || armCfg.modo === 'membro') {
+      sections.push(
+        section('armas-mao', `Mão / Garra (${slotLabel})`, HAND_TYPE_LABELS[armCfg.mao], () => [
+          visualCardGrid<HandType>(
+            `Tipo de mão (${slotLabel})`,
+            HAND_TYPES.map((t) => ({ value: t, label: HAND_TYPE_LABELS[t], art: handArt(t) })),
+            armCfg.mao,
+            (mao) => patchCustom({ [activeArmSlot]: { mao } }),
+          ),
+        ]),
+      );
+    }
+
+    sections.push(
+      section(
+        'armas-modelo',
+        `Modelo 3D base (${slotLabel})`,
+        findModel(state.recipe.pecas[activeArmSlot].modelo)?.nome ?? state.recipe.pecas[activeArmSlot].modelo,
+        () => basePartPicker(activeArmSlot, slotLabel),
+      ),
+    );
+
+    return sections;
+  }
+
+  // ---------- 5. PINTURA & MATERIAIS PBR ----------
+  function renderPintura(): HTMLElement[] {
     const robot = studio.robot();
     const appearance = robot.appearance;
     const slotForPreview = paintTarget === 'robo' ? 'tronco' : paintTarget;
@@ -1002,7 +1126,7 @@ export function createPanel(
       const wrap = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': ariaLabel });
       for (const target of ['robo', ...LOOT_SLOT_IDS] as const) {
         const selected = target === paintTarget;
-        const custom =
+        const hasCustom =
           target !== 'robo' &&
           (appearance.coresPorEncaixe[target] !== undefined || slotHasCustomPbr(appearance.pbr, target));
         const chip = h(
@@ -1011,11 +1135,12 @@ export function createPanel(
             type: 'button',
             role: 'radio',
             'aria-checked': String(selected),
-            class: `chip${selected ? ' on' : ''}${custom ? ' custom' : ''}`,
+            class: `chip${selected ? ' on' : ''}`,
           },
-          target === 'robo' ? 'Robô inteiro' : SLOT_LABELS[target],
+          target === 'robo' ? 'Robô inteiro' : `${SLOT_LABELS[target]}${hasCustom ? ' •' : ''}`,
         );
         chip.addEventListener('click', () => {
+          sound?.playUiClick();
           paintTarget = target;
           render();
         });
@@ -1024,32 +1149,81 @@ export function createPanel(
       return wrap;
     };
 
-    const targets = buildTargetChips('Onde pintar');
-
-    const regions = MATERIAL_REGIONS.map((region) => {
-      const input = h('input', { type: 'color', value: shown[region].toLowerCase(), 'aria-label': `Cor de ${REGION_LABELS[region].nome}` });
-      const hex = h('span', { class: 'mono hex' }, shown[region]);
-      input.addEventListener('input', () => {
+    const colorChannels = MATERIAL_REGIONS.map((region) => {
+      const meta = REGION_LABELS[region];
+      const currentHex = shown[region].toUpperCase();
+      const picker = h('input', {
+        type: 'color',
+        value: currentHex.toLowerCase(),
+        'aria-label': `Cor de ${meta.nome}`,
+      });
+      const hexInput = h('input', {
+        type: 'text',
+        class: 'hex-input',
+        value: currentHex,
+        maxlength: '7',
+        'aria-label': `Hexadecimal de ${meta.nome}`,
+      });
+      picker.addEventListener('input', () => {
         quiet = true;
-        hex.textContent = input.value.toUpperCase();
-        run({ type: 'cores.definir', regiao: region, cor: input.value, ...slotArg }, { mergeKey: `cor:${paintTarget}:${region}` });
+        hexInput.value = picker.value.toUpperCase();
+        run({ type: 'cores.definir', regiao: region, cor: picker.value, ...slotArg }, { mergeKey: `cor:${paintTarget}:${region}` });
         quiet = false;
       });
-      input.addEventListener('change', render);
+      picker.addEventListener('change', render);
+      hexInput.addEventListener('change', () => {
+        const clean = hexInput.value.trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+          run({ type: 'cores.definir', regiao: region, cor: clean, ...slotArg });
+        } else {
+          hexInput.value = currentHex;
+        }
+      });
+
       const changed = overrides[region] !== undefined;
-      const reset = iconButton('reset', `Voltar ${REGION_LABELS[region].nome} à cor de fábrica`, () => run({ type: 'cores.limparRegiao', regiao: region, ...slotArg }));
-      if (!changed) reset.disabled = true;
+      const resetBtn = h('button', {
+        type: 'button',
+        class: 'vc-slider-reset',
+        'aria-label': `Voltar ${meta.nome} à cor padrão`,
+        title: 'Voltar à cor padrão',
+        html: icon('reset', 12),
+      });
+      if (!changed) resetBtn.disabled = true;
+      resetBtn.addEventListener('click', () => run({ type: 'cores.limparRegiao', regiao: region, ...slotArg }));
+
+      const dots = h('div', { class: 'dot-strip', role: 'group', 'aria-label': `Cores rápidas de ${meta.nome}` });
+      for (const dotHex of meta.dots) {
+        const isCurrent = dotHex.toLowerCase() === currentHex.toLowerCase();
+        const dot = h('button', {
+          type: 'button',
+          class: `color-dot${isCurrent ? ' on' : ''}`,
+          title: dotHex.toUpperCase(),
+          'aria-label': `${meta.nome} ${dotHex}`,
+        });
+        dot.style.background = dotHex;
+        dot.addEventListener('click', () => run({ type: 'cores.definir', regiao: region, cor: dotHex, ...slotArg }));
+        dots.append(dot);
+      }
+
       return h(
         'div',
-        { class: 'color-row' },
-        h('label', { class: 'swatch-input' }, input),
-        h('span', { class: 'color-text' }, h('strong', {}, REGION_LABELS[region].nome), h('small', {}, REGION_LABELS[region].dica)),
-        hex,
-        reset,
+        { class: 'color-channel' },
+        h(
+          'div',
+          { class: 'color-channel-top' },
+          h('strong', {}, meta.nome),
+          h('div', { class: 'color-channel-controls' }, h('label', { class: 'color-picker-wrap' }, picker), hexInput, resetBtn),
+        ),
+        dots,
       );
     });
 
-    // ----- Material PBR (Rugosidade, Metalidade, Brilho, Relevo, Escala UV + Presets) -----
+    const randomizeColors = h('button', { type: 'button', class: 'btn sm' }, h('span', { html: icon('dice', 14) }), 'Cores aleatórias');
+    randomizeColors.addEventListener('click', () => run({ type: 'cores.sortear' }));
+    const clearColors = h('button', { type: 'button', class: 'btn sm ghost' }, 'Cores de fábrica');
+    clearColors.addEventListener('click', () => run({ type: 'cores.limpar', ...slotArg }));
+
+    // PBR
     const previewRegion: MaterialRegion = pbrRegion === 'todas' ? 'placa' : pbrRegion;
     const effectivePbr = resolveEffectivePbr(
       appearance.pbr,
@@ -1070,7 +1244,7 @@ export function createPanel(
       defaultVal: number,
       format: (v: number) => string,
     ): HTMLElement => {
-      const output = h('output', { class: 'mono' }, format(value));
+      const output = h('span', { class: 'vc-slider-val' }, format(value));
       const slider = h('input', {
         type: 'range',
         min: String(range[0]),
@@ -1092,24 +1266,24 @@ export function createPanel(
       });
       slider.addEventListener('change', render);
       const hasOverride = directLayer?.[field] !== undefined;
-      const reset = iconButton('reset', `Voltar ${label} ao padrão`, () => {
-        run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: field });
+      const reset = h('button', {
+        type: 'button',
+        class: 'vc-slider-reset',
+        'aria-label': `Restaurar ${label}`,
+        title: `Restaurar ${label}`,
+        html: icon('reset', 12),
       });
       if (!hasOverride && Math.abs(value - defaultVal) < 1e-4) reset.disabled = true;
-      return h('div', { class: 'slider-row' }, h('span', { class: 'label' }, label), slider, output, reset);
+      reset.addEventListener('click', () => run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: field }));
+      return h(
+        'div',
+        { class: 'vc-slider' },
+        h('div', { class: 'vc-slider-top' }, h('span', { class: 'vc-slider-label' }, label), h('span', { class: 'vc-slider-right' }, output, reset)),
+        slider,
+      );
     };
 
-    const pbrRegionPicker = chipPicker(
-      'Região do material PBR',
-      PBR_REGION_SCOPES.map((r) => ({ value: r, label: PBR_REGION_SCOPE_LABELS[r] })),
-      pbrRegion,
-      (next) => {
-        pbrRegion = next;
-        render();
-      },
-    );
-
-    const pbrPresetGrid = h('div', { class: 'pbr-preset-grid', role: 'group', 'aria-label': 'Presets rápidos de material PBR' });
+    const pbrPresetGrid = h('div', { class: 'pbr-preset-grid', role: 'group', 'aria-label': 'Presets PBR rápidos' });
     for (const preset of PBR_MATERIAL_PRESETS) {
       const isMatch =
         effectivePbr.customRugosidade &&
@@ -1140,35 +1314,14 @@ export function createPanel(
     const activeShader = animControls?.getShader?.() ?? 'pbr';
     const shaderNotice: HTMLElement[] = [];
     if (activeShader !== 'pbr' && animControls?.setShader) {
-      const switchBtn = h('button', { type: 'button', class: 'btn' }, 'Ativar PBR Estúdio');
+      const switchBtn = h('button', { type: 'button', class: 'btn sm primary' }, 'Usar PBR');
       switchBtn.addEventListener('click', () => {
         animControls.setShader?.('pbr');
         render();
         toast('Shader alterado para PBR Estúdio.');
       });
-      shaderNotice.push(
-        h(
-          'div',
-          { class: 'pbr-banner' },
-          h('span', {}, 'Você está em outro shader. Ative o PBR Estúdio para ver reflexos, rugosidade e mapas completos.'),
-          switchBtn,
-        ),
-      );
+      shaderNotice.push(h('div', { class: 'pbr-banner' }, h('span', {}, 'Ative PBR Estúdio para ver mapas completos.'), switchBtn));
     }
-
-    const clearTargetPbr = h('button', { type: 'button', class: 'btn ghost' }, paintTarget === 'robo' ? 'Restaurar robô' : `Restaurar ${SLOT_LABELS[paintTarget]}`);
-    clearTargetPbr.disabled = !directLayer && !(paintTarget !== 'robo' && slotHasCustomPbr(appearance.pbr, paintTarget));
-    clearTargetPbr.addEventListener('click', () => {
-      run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion });
-      toast(`Material PBR de ${targetLabel} restaurado.`);
-    });
-
-    const clearAllPbr = h('button', { type: 'button', class: 'btn ghost' }, 'Resetar todo PBR');
-    clearAllPbr.disabled = !hasAnyCustomPbr(appearance.pbr);
-    clearAllPbr.addEventListener('click', () => {
-      run({ type: 'pbr.limpar' });
-      toast('Todos os materiais PBR restaurados ao padrão.');
-    });
 
     const activeWeatherPreset =
       PBR_WEATHERING_PRESETS.find(
@@ -1178,15 +1331,11 @@ export function createPanel(
           Math.abs(effectivePbr.amassado - wp.amassado) < 0.04,
       )?.id ?? '';
 
-    const weatheringChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Efeitos rápidos de desgaste na superfície' });
+    const weatheringChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Efeitos de desgaste' });
     for (const wp of PBR_WEATHERING_PRESETS) {
       const btn = h(
         'button',
-        {
-          type: 'button',
-          class: `chip${activeWeatherPreset === wp.id ? ' on' : ''}`,
-          'data-weather-preset': wp.id,
-        },
+        { type: 'button', class: `chip${activeWeatherPreset === wp.id ? ' on' : ''}`, 'data-weather-preset': wp.id },
         wp.label,
       );
       btn.addEventListener('click', () => {
@@ -1196,41 +1345,34 @@ export function createPanel(
           regiao: pbrRegion,
           patch: { desgaste: wp.desgaste, ferrugem: wp.ferrugem, amassado: wp.amassado },
         });
-        toast(`Efeito "${wp.label}" aplicado em ${targetLabel}.`);
+        toast(`Desgaste "${wp.label}" aplicado.`);
       });
       weatheringChips.append(btn);
     }
 
-    const pbrControlsContent = (): HTMLElement[] => [
-      ...shaderNotice,
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Alvo do material'), buildTargetChips('Alvo do material PBR')),
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Região da superfície'), pbrRegionPicker),
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Presets PBR rápidos'), pbrPresetGrid),
-      pbrSlider('rugosidade', 'Rugosidade', effectivePbr.rugosidade, PBR_LIMITS.rugosidade, 0.01, basePbr.rugosidade, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('metalicidade', 'Metalidade', effectivePbr.metalicidade, PBR_LIMITS.metalicidade, 0.01, basePbr.metalicidade, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('brilho', 'Brilho', effectivePbr.brilho, PBR_LIMITS.brilho, 0.01, basePbr.brilho, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('forcaNormal', 'Relevo', effectivePbr.forcaNormal, PBR_LIMITS.forcaNormal, 0.05, basePbr.forcaNormal, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('escalaTextura', 'Escala UV', effectivePbr.escalaTextura, PBR_LIMITS.escalaTextura, 0.05, basePbr.escalaTextura, (v) => `${v.toFixed(2)}×`),
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Desgaste & efeitos na textura'), weatheringChips),
-      pbrSlider('desgaste', 'Desgaste', effectivePbr.desgaste, PBR_LIMITS.desgaste, 0.01, basePbr.desgaste, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('ferrugem', 'Ferrugem', effectivePbr.ferrugem, PBR_LIMITS.ferrugem, 0.01, basePbr.ferrugem, (v) => `${Math.round(v * 100)}%`),
-      pbrSlider('amassado', 'Amassado', effectivePbr.amassado, PBR_LIMITS.amassado, 0.01, basePbr.amassado, (v) => `${Math.round(v * 100)}%`),
-      h('div', { class: 'row' }, clearTargetPbr, clearAllPbr),
-    ];
+    const clearTargetPbr = h('button', { type: 'button', class: 'btn sm ghost' }, paintTarget === 'robo' ? 'Limpar robô' : `Limpar ${SLOT_LABELS[paintTarget]}`);
+    clearTargetPbr.disabled = !directLayer && !(paintTarget !== 'robo' && slotHasCustomPbr(appearance.pbr, paintTarget));
+    clearTargetPbr.addEventListener('click', () => {
+      run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion });
+      toast(`Material PBR de ${targetLabel} restaurado.`);
+    });
 
-    // ----- Imagens PBR (Biblioteca procedural + Upload/Troca livre por canal) -----
+    const clearAllPbr = h('button', { type: 'button', class: 'btn sm ghost' }, 'Resetar todo PBR');
+    clearAllPbr.disabled = !hasAnyCustomPbr(appearance.pbr);
+    clearAllPbr.addEventListener('click', () => {
+      run({ type: 'pbr.limpar' });
+      toast('Todos os materiais PBR restaurados.');
+    });
+
     const customImgCount = PBR_MAP_CHANNELS.filter((ch) => Boolean(effectivePbr.imagens[ch])).length;
-    const textureChips = chipPicker(
+    const textureChips = chipPicker<PbrTexturePresetId>(
       'Biblioteca de texturas PBR procedurais',
       PBR_TEXTURE_PRESETS.map((id) => ({ value: id, label: PBR_TEXTURE_PRESET_LABELS[id] })),
       effectivePbr.texturaPreset,
-      (preset: PbrTexturePresetId) => {
-        if (preset === 'padrao') {
-          run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: 'texturaPreset' });
-        } else {
-          run({ type: 'pbr.definir', ...slotArg, regiao: pbrRegion, patch: { texturaPreset: preset } });
-        }
-        toast(`Textura "${PBR_TEXTURE_PRESET_LABELS[preset]}" aplicada em ${targetLabel}.`);
+      (preset) => {
+        if (preset === 'padrao') run({ type: 'pbr.limpar', ...slotArg, regiao: pbrRegion, campo: 'texturaPreset' });
+        else run({ type: 'pbr.definir', ...slotArg, regiao: pbrRegion, patch: { texturaPreset: preset } });
+        toast(`Textura "${PBR_TEXTURE_PRESET_LABELS[preset]}" aplicada.`);
       },
     );
 
@@ -1247,15 +1389,7 @@ export function createPanel(
         channel,
         effectivePbr,
       );
-
-      const thumb = h('img', {
-        class: 'pbr-map-thumb',
-        src: previewUrl,
-        alt: `Prévia do mapa ${meta.label}`,
-        width: '64',
-        height: '64',
-      });
-
+      const thumb = h('img', { class: 'pbr-map-thumb', src: previewUrl, alt: `Prévia ${meta.label}`, width: '40', height: '40' });
       const fileInput = h('input', {
         type: 'file',
         accept: 'image/png,image/jpeg,image/webp',
@@ -1270,135 +1404,141 @@ export function createPanel(
         try {
           const dataUrl = await loadUploadedPbrImage(file, 512);
           run({ type: 'pbr.imagem', ...slotArg, regiao: pbrRegion, canal: channel, dataUrl });
-          toast(`Imagem "${meta.shortLabel}" aplicada em ${targetLabel}.`);
+          toast(`Mapa "${meta.shortLabel}" aplicado.`);
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Não foi possível carregar essa imagem PBR.');
         }
       });
-
       const swapBtn = h(
         'button',
-        { type: 'button', class: 'btn pbr-map-btn', title: meta.hint, 'data-pbr-swap': channel },
+        { type: 'button', class: 'btn sm pbr-map-btn', title: meta.hint, 'data-pbr-swap': channel },
         h('span', { html: icon('image', 13) }),
         'Trocar',
       );
       swapBtn.addEventListener('click', () => fileInput.click());
-
-      const clearBtn = iconButton(
-        'trash',
-        `Remover imagem personalizada de ${meta.label}`,
-        () => {
-          run({ type: 'pbr.imagem', ...slotArg, regiao: pbrRegion, canal: channel, dataUrl: null });
-          toast(`Mapa "${meta.shortLabel}" voltou ao procedural.`);
-        },
-        'pbr-map-clear',
-      );
+      const clearBtn = iconButton('trash', `Remover imagem de ${meta.label}`, () => {
+        run({ type: 'pbr.imagem', ...slotArg, regiao: pbrRegion, canal: channel, dataUrl: null });
+        toast(`Mapa "${meta.shortLabel}" voltou ao procedural.`);
+      });
       clearBtn.disabled = !directCustom && !hasCustom;
 
-      const card = h(
-        'div',
-        { class: `pbr-map-card${hasCustom ? ' custom' : ''}`, 'data-pbr-channel': channel },
+      mapGrid.append(
         h(
           'div',
-          { class: 'pbr-map-head' },
-          thumb,
+          { class: `pbr-map-card${hasCustom ? ' custom' : ''}`, 'data-pbr-channel': channel },
           h(
             'div',
-            { class: 'pbr-map-meta' },
-            h('strong', {}, meta.label),
-            h('span', { class: `pbr-map-badge${hasCustom ? ' on' : ''}` }, hasCustom ? 'Personalizada' : 'Procedural'),
+            { class: 'pbr-map-head' },
+            thumb,
+            h('div', { class: 'pbr-map-meta' }, h('strong', {}, meta.label), h('span', { class: `pbr-map-badge${hasCustom ? ' on' : ''}` }, hasCustom ? 'Personalizada' : 'Procedural')),
           ),
+          h('div', { class: 'pbr-map-actions' }, swapBtn, clearBtn, fileInput),
         ),
-        h('div', { class: 'pbr-map-actions' }, swapBtn, clearBtn, fileInput),
       );
-      mapGrid.append(card);
     }
-
-    const pbrMaterialSub = `${targetLabel} · Rug ${Math.round(effectivePbr.rugosidade * 100)}% · Met ${Math.round(effectivePbr.metalicidade * 100)}% · Bri ${Math.round(effectivePbr.brilho * 100)}%`;
-    const pbrImagesSub =
-      customImgCount > 0
-        ? `${targetLabel} · ${customImgCount} imagem(ns) personalizada(s)`
-        : `${targetLabel} · ${PBR_TEXTURE_PRESET_LABELS[effectivePbr.texturaPreset]}`;
 
     const paletteCard = (name: string, palette: Palette, onPick: () => void): HTMLElement => {
       const card = h('button', { type: 'button', class: 'palette-card' }, swatchStrip(palette), h('span', {}, name));
       card.addEventListener('click', onPick);
       return card;
     };
-    const factory = h(
-      'div',
-      { class: 'palette-grid' },
-      ...VISUAL_FAMILIES.map((f) => paletteCard(MOTIFS[f].nome, MOTIFS[f].paleta, () => run({ type: 'cores.paleta', paleta: MOTIFS[f].paleta, ...slotArg }))),
-    );
-    const presets = h(
-      'div',
-      { class: 'palette-grid' },
-      ...PRESET_PALETTES.map((p) => paletteCard(p.nome, p.paleta, () => run({ type: 'cores.paleta', paleta: p.paleta, ...slotArg }))),
-    );
 
-    const randomize = h('button', { type: 'button', class: 'btn' }, h('span', { html: icon('dice', 16) }), 'Cores aleatórias');
-    randomize.addEventListener('click', () => run({ type: 'cores.sortear' }));
-    const clear = h('button', { type: 'button', class: 'btn ghost' }, 'Voltar às cores de fábrica');
-    clear.addEventListener('click', () => run({ type: 'cores.limpar', ...slotArg }));
+    const pbrSummary = `Rug ${Math.round(effectivePbr.rugosidade * 100)}% · Met ${Math.round(effectivePbr.metalicidade * 100)}% · Bri ${Math.round(effectivePbr.brilho * 100)}%`;
 
     return [
-      section('pbr-material', 'Material PBR', pbrMaterialSub, pbrControlsContent),
-      section('pbr-imagens', 'Imagens PBR (Mapas)', pbrImagesSub, () => [
-        h('div', { class: 'field' }, h('span', { class: 'label' }, 'Textura procedural da biblioteca'), textureChips),
+      section('pintura-cores', 'Cores & Acabamento', `${targetLabel} · ${FINISH_LABELS[appearance.acabamento]}`, () => [
+        h('div', { class: 'field' }, h('span', { class: 'label' }, 'Onde aplicar'), buildTargetChips('Alvo de pintura')),
+        ...colorChannels,
+        h('div', { class: 'row' }, randomizeColors, clearColors),
         h(
           'div',
           { class: 'field' },
-          h('span', { class: 'label' }, 'Trocar imagens PBR por canal (PNG, JPG, WebP)'),
-          mapGrid,
+          h('span', { class: 'label' }, 'Acabamento'),
+          visualCardGrid<Finish>(
+            'Acabamento de pintura',
+            FINISHES.map((f) => ({ value: f, label: FINISH_LABELS[f], art: finishArt(FINISH_ART_KEY[f]) })),
+            appearance.acabamento,
+            (acabamento) => run({ type: 'acabamento.definir', acabamento }),
+          ),
         ),
-      ]),
-      section('cores-modo', 'Esquema', `${MODE_LABELS[appearance.modoCores]} · ${FINISH_LABELS[appearance.acabamento]}`, () => [
         h(
           'div',
           { class: 'field' },
-          h('span', { class: 'label' }, 'Cores de fábrica'),
+          h('span', { class: 'label' }, 'Esquema de fábrica'),
           segmented(
-            'Cores de fábrica',
+            'Esquema de cores',
             PALETTE_MODES.map((m) => ({ value: m, label: MODE_LABELS[m] })),
             appearance.modoCores,
             (modo) => run({ type: 'cores.modo', modo }),
           ),
         ),
+      ]),
+      section('pintura-pbr', 'Material PBR & Desgaste', pbrSummary, () => [
+        ...shaderNotice,
         h(
           'div',
           { class: 'field' },
-          h('span', { class: 'label' }, 'Acabamento'),
-          segmented(
-            'Acabamento',
-            FINISHES.map((f) => ({ value: f, label: FINISH_LABELS[f] })),
-            appearance.acabamento,
-            (acabamento) => run({ type: 'acabamento.definir', acabamento }),
+          h('span', { class: 'label' }, 'Região da superfície'),
+          chipPicker(
+            'Região PBR',
+            PBR_REGION_SCOPES.map((r) => ({ value: r, label: PBR_REGION_SCOPE_LABELS[r] })),
+            pbrRegion,
+            (next) => {
+              pbrRegion = next;
+              render();
+            },
           ),
         ),
+        h('div', { class: 'field' }, h('span', { class: 'label' }, 'Presets PBR'), pbrPresetGrid),
+        pbrSlider('rugosidade', 'Rugosidade', effectivePbr.rugosidade, PBR_LIMITS.rugosidade, 0.01, basePbr.rugosidade, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('metalicidade', 'Metalidade', effectivePbr.metalicidade, PBR_LIMITS.metalicidade, 0.01, basePbr.metalicidade, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('brilho', 'Brilho', effectivePbr.brilho, PBR_LIMITS.brilho, 0.01, basePbr.brilho, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('forcaNormal', 'Relevo (Normal)', effectivePbr.forcaNormal, PBR_LIMITS.forcaNormal, 0.05, basePbr.forcaNormal, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('escalaTextura', 'Escala UV', effectivePbr.escalaTextura, PBR_LIMITS.escalaTextura, 0.05, basePbr.escalaTextura, (v) => `${v.toFixed(2)}×`),
+        h('div', { class: 'field' }, h('span', { class: 'label' }, 'Desgaste na textura'), weatheringChips),
+        pbrSlider('desgaste', 'Desgaste', effectivePbr.desgaste, PBR_LIMITS.desgaste, 0.01, basePbr.desgaste, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('ferrugem', 'Ferrugem', effectivePbr.ferrugem, PBR_LIMITS.ferrugem, 0.01, basePbr.ferrugem, (v) => `${Math.round(v * 100)}%`),
+        pbrSlider('amassado', 'Amassado', effectivePbr.amassado, PBR_LIMITS.amassado, 0.01, basePbr.amassado, (v) => `${Math.round(v * 100)}%`),
+        h('div', { class: 'row' }, clearTargetPbr, clearAllPbr),
       ]),
-      section('cores-regioes', 'Pintura', targetLabel, () => [targets, ...regions, h('div', { class: 'row' }, randomize, clear)]),
-      section('cores-fabrica', 'Paletas de fábrica', 'As cores de cada família', () => [factory]),
-      section('cores-prontas', 'Paletas prontas', 'Herói, vilão, camuflado e outras', () => [presets]),
+      section(
+        'pintura-mapas',
+        'Imagens PBR (Mapas)',
+        customImgCount > 0 ? `${customImgCount} imagem(ns) customizada(s)` : PBR_TEXTURE_PRESET_LABELS[effectivePbr.texturaPreset],
+        () => [
+          h('div', { class: 'field' }, h('span', { class: 'label' }, 'Biblioteca procedural'), textureChips),
+          h('div', { class: 'field' }, h('span', { class: 'label' }, 'Trocar mapas PBR por canal (PNG, JPG, WebP)'), mapGrid),
+        ],
+      ),
+      section('pintura-paletas', 'Paletas prontas & de fábrica', `${PRESET_PALETTES.length + VISUAL_FAMILIES.length} esquemas`, () => [
+        h('span', { class: 'label' }, 'Paletas prontas'),
+        h('div', { class: 'palette-grid' }, ...PRESET_PALETTES.map((p) => paletteCard(p.nome, p.paleta, () => run({ type: 'cores.paleta', paleta: p.paleta, ...slotArg })))),
+        h('span', { class: 'label' }, 'Paletas de fábrica'),
+        h('div', { class: 'palette-grid' }, ...VISUAL_FAMILIES.map((f) => paletteCard(MOTIFS[f].nome, MOTIFS[f].paleta, () => run({ type: 'cores.paleta', paleta: MOTIFS[f].paleta, ...slotArg })))),
+      ]),
     ];
   }
 
-  // ---------- 6. Animação Contextual, Rig Esquelético & Física de Capa ----------
+  // ---------- 6. ANIMAÇÃO, RIG & FÍSICA DE ANTICOLISÃO ----------
   function renderAnimacao(): HTMLElement[] {
     const activeAnim: AnimationId = animControls?.getAnimation() ?? 'parado';
     const speed = animControls?.getSpeed() ?? 1.0;
     const wind = animControls?.getWind() ?? 1.0;
     const showSkel = animControls?.getShowSkeleton() ?? false;
+    const selfCol = animControls?.getSelfCollision() ?? true;
+    const turntable = animControls?.getTurntable() ?? false;
+    const soundOn = animControls?.getSoundEnabled() ?? true;
     const stats = animControls?.rigStats() ?? null;
     const profile = resolveRobotAnimationProfile(studio.robot());
     const available: readonly AnimationOption[] =
       animControls?.getAvailableAnimations() ?? buildAvailableAnimations(profile);
     const activeMeta = available.find((a) => a.id === activeAnim) ?? available[0] ?? ANIMATION_OPTIONS[0]!;
 
-    const actionGrid = h('div', { class: 'anim-grid', role: 'radiogroup', 'aria-label': 'Animações de teste do robô' });
+    const actionGrid = h('div', { class: 'anim-grid', role: 'radiogroup', 'aria-label': 'Animações de teste' });
     for (const opt of available) {
       const selected = opt.id === activeAnim;
       const rightSlot = selected
-        ? h('span', { class: 'anim-check', html: icon('check', 12) })
+        ? h('span', { class: 'anim-check', html: icon('check', 10) })
         : opt.badge
           ? h('span', { class: 'anim-tag' }, opt.badge)
           : '';
@@ -1421,92 +1561,90 @@ export function createPanel(
       actionGrid.append(card);
     }
 
-    const skelBtn = h(
-      'button',
-      {
-        type: 'button',
-        class: `btn${showSkel ? ' primary' : ''}`,
-        'aria-pressed': String(showSkel),
-      },
-      h('span', { html: icon('bone', 15) }),
-      showSkel ? 'Ocultar esqueleto (Rig)' : 'Mostrar esqueleto (Rig)',
-    );
-    skelBtn.addEventListener('click', () => {
-      animControls?.setShowSkeleton(!showSkel);
-      render();
-    });
-
     const hasCape = stats?.hasCapePhysics ?? false;
-    const capeBtn = h(
-      'button',
-      { type: 'button', class: `btn${hasCape ? ' ghost' : ''}` },
-      h('span', { html: icon('wind', 15) }),
-      hasCape ? 'Capa física ativa' : 'Equipar capa física',
+    const activeAvoidances = stats?.activeAvoidances ?? 0;
+    const deflectionDeg = stats?.totalDeflectionDeg ?? 0;
+
+    const collisionBanner = h(
+      'div',
+      { class: 'collision-live-badge', 'data-collision-status': selfCol ? 'on' : 'off' },
+      h(
+        'span',
+        {},
+        !selfCol
+          ? 'Anticolisão pausada'
+          : activeAvoidances > 0
+            ? `Desviando ${activeAvoidances} contato(s) em tempo real`
+            : 'Monitorando cápsulas · Livre de sobreposição',
+      ),
+      h('span', { class: 'mono' }, selfCol ? `${deflectionDeg.toFixed(1)}°` : 'OFF'),
     );
-    capeBtn.addEventListener('click', () => {
-      if (hasCape) {
-        patchCustom({ dorso: { tipo: 'nenhum' } });
-        toast('Capa removida.');
-      } else {
-        patchCustom({ dorso: { tipo: 'capa' } });
-        toast('Capa física Verlet equipada! Teste em Corrida ou Pulo.');
-      }
-    });
 
     const statGrid = h(
       'div',
       { class: 'rig-stats-grid' },
       h('div', { class: 'rig-stat' }, h('span', {}, 'Ossos no rig'), h('strong', { class: 'mono' }, String(stats?.boneCount ?? 0))),
       h('div', { class: 'rig-stat' }, h('span', {}, 'Dedos (mãos)'), h('strong', { class: 'mono' }, String(stats?.fingerBoneCount ?? 0))),
-      h('div', { class: 'rig-stat' }, h('span', {}, 'Patas / dedos'), h('strong', { class: 'mono' }, String(stats?.pawBoneCount ?? 0))),
+      h('div', { class: 'rig-stat' }, h('span', {}, 'Patas / tentáculos'), h('strong', { class: 'mono' }, String(stats?.pawBoneCount ?? 0))),
       h('div', { class: 'rig-stat' }, h('span', {}, 'Cauda (vértebras)'), h('strong', { class: 'mono' }, String(stats?.tailBoneCount ?? 0))),
     );
 
     const profileSummary = `${stats?.profileLabel ?? profile.profileLabel} · ${available.length} ações`;
-    const contextHint = !profile.hasAnyFirearm
-      ? 'Sem arma de fogo equipada: o disparo fica oculto e o combate usa as armas reais e o corpo do robô. Adicione cauda de escorpião, asas ou armas para liberar novas ações.'
-      : 'Locomoção, combate, disparo e ataques extras (cauda, voo, cabeça, escudo) adaptam-se automaticamente às peças e acessórios equipados.';
 
     return [
-      section('anim-acoes', 'Animações de teste', `${activeMeta.label} · ${profileSummary}`, () => [
+      section('anim-acoes', 'Animações biomecânicas', `${activeMeta.label} · ${profileSummary}`, () => [
         actionGrid,
-        h('p', { class: 'hint' }, contextHint),
-        makeSlider(
-          'Velocidade',
-          speed,
-          0.25,
-          2.0,
-          0.05,
-          1.0,
-          (v) => `${v.toFixed(2)}×`,
-          (v) => animControls?.setSpeed(v),
-          'anim-speed',
-        ),
-        makeSlider(
-          'Vento (capa)',
-          wind,
-          0,
-          2.5,
-          0.1,
-          1.0,
-          (v) => `${Math.round(v * 100)}%`,
-          (v) => animControls?.setWind(v),
-          'anim-wind',
-        ),
+        makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
+        makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
       ]),
       section(
-        'anim-rig',
-        'Rig esquelético & Física',
-        hasCape ? 'Rig ativo · Capa Verlet ativa' : 'Rig ativo · Dedos, patas e cauda',
+        'anim-fisica',
+        'Física, Anticolisão & Rig',
+        selfCol ? 'Anticolisão ativa · Solver de cápsulas' : 'Anticolisão desligada',
         () => [
-          statGrid,
-          h('div', { class: 'row' }, skelBtn),
-          h('div', { class: 'row' }, capeBtn),
-          h(
-            'p',
-            { class: 'hint' },
-            'Cada robô possui esqueleto real com 5 dedos individuais por mão, articulação de tornozelo e dedos nas patas, 5 vértebras na cauda e simulação Verlet de tecido nas capas.',
+          toggleRow(
+            'Anticolisão de membros',
+            'Impede braços, pernas, cauda e asas de atravessarem o corpo',
+            selfCol,
+            (next) => {
+              animControls?.setSelfCollision(next);
+              toast(next ? 'Anticolisão de membros ativada.' : 'Anticolisão de membros desativada.');
+            },
+            'self-collision',
           ),
+          collisionBanner,
+          toggleRow(
+            'Mostrar esqueleto (Rig)',
+            'Exibe ossos, juntas, dedos, tentáculos e vértebras',
+            showSkel,
+            (next) => animControls?.setShowSkeleton(next),
+            'skeleton',
+          ),
+          toggleRow(
+            'Capa física (Verlet)',
+            hasCape ? 'Simulação de tecido ativa nas costas' : 'Equipa uma capa com física de vento',
+            hasCape,
+            (next) => {
+              patchCustom({ dorso: { tipo: next ? 'capa' : 'nenhum' } });
+              toast(next ? 'Capa física Verlet equipada!' : 'Capa removida.');
+            },
+            'cape',
+          ),
+          toggleRow(
+            'Rotação automática',
+            'Gira a plataforma suavemente no viewport',
+            turntable,
+            (next) => animControls?.setTurntable(next),
+            'turntable',
+          ),
+          toggleRow(
+            'Som procedural (Web Audio)',
+            'Passos, disparos, impacto e cliques de interface',
+            soundOn,
+            (next) => animControls?.setSoundEnabled(next),
+            'sound',
+          ),
+          statGrid,
         ],
       ),
     ];
@@ -1525,35 +1663,42 @@ export function createPanel(
           'aria-selected': String(selected),
           tabindex: selected ? '0' : '-1',
           class: selected ? 'on' : '',
-          html: `${icon(t.icon, 15)}<span>${t.label}</span>`,
+          'data-tab': t.id,
+          html: `${icon(t.icon, 16)}<span>${t.label}</span>`,
         });
         button.addEventListener('click', () => setTab(t.id));
         return button;
       }),
     );
+
     const content =
       tab === 'modelos'
         ? renderModelos()
-        : tab === 'pecas'
-          ? renderPecas()
-          : tab === 'subpecas'
-            ? renderSubpecas()
-            : tab === 'corpo'
-              ? renderCorpo()
-              : tab === 'cores'
-                ? renderCores()
+        : tab === 'corpo'
+          ? renderCorpo()
+          : tab === 'cabeca'
+            ? renderCabeca()
+            : tab === 'armas'
+              ? renderArmas()
+              : tab === 'pintura'
+                ? renderPintura()
                 : renderAnimacao();
     body.replaceChildren(...content);
     body.scrollTop = scroll;
   }
 
-  function setTab(next: TabId): void {
+  function setTab(next: TabId, sectionId?: string): void {
     if (next !== tab) {
       body.scrollTop = 0;
       sound?.playTabSwitch();
     }
     tab = next;
+    if (sectionId) open.add(sectionId);
     render();
+    if (sectionId) {
+      const targetEl = body.querySelector<HTMLElement>(`[data-section="${sectionId}"]`);
+      targetEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
   }
 
   tabBar.addEventListener('keydown', (event) => {
@@ -1567,5 +1712,5 @@ export function createPanel(
     }
   });
 
-  return { render, setTab };
+  return { render, setTab, getTab: () => tab };
 }

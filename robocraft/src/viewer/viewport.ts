@@ -63,9 +63,15 @@ import {
   type WingRigBones,
 } from './rig.ts';
 
-export type { RenderStyle, AnimationId, AnimationOption };
+import {
+  createSelfCollisionState,
+  resolveRigSelfCollisions,
+  type SelfCollisionReport,
+} from './self-collision.ts';
+
+export type { RenderStyle, AnimationId, AnimationOption, SelfCollisionReport };
 export { ANIMATION_OPTIONS };
-export type ViewName = 'frente' | 'lado' | 'iso';
+export type ViewName = 'frente' | 'tras' | 'lado' | 'ladoEsq' | 'iso';
 export type Theme = 'claro' | 'escuro';
 
 export interface ViewportOptions {
@@ -85,6 +91,10 @@ export interface RigStats {
   readonly animSpeed: number;
   readonly windStrength: number;
   readonly showSkeleton: boolean;
+  readonly selfCollisionEnabled: boolean;
+  readonly activeAvoidances: number;
+  readonly totalDeflectionDeg: number;
+  readonly collidingPairs: readonly string[];
   readonly activeProjectiles: number;
   readonly profileLabel: string;
   readonly availableAnimations: readonly AnimationOption[];
@@ -110,13 +120,17 @@ export interface Viewport {
   readonly wind: () => number;
   readonly setShowSkeleton: (on: boolean) => void;
   readonly showSkeleton: () => boolean;
+  readonly setSelfCollision: (on: boolean) => void;
+  readonly selfCollision: () => boolean;
   readonly rigStats: () => RigStats;
   readonly fxStats: () => { activeAnimations: number; activeParticles: number; shockwaveActive: boolean; style: RenderStyle };
 }
 
 const VIEW_DIRECTIONS: Readonly<Record<ViewName, readonly [number, number, number]>> = {
   frente: [0, 0.18, 1],
+  tras: [0, 0.18, -1],
   lado: [1, 0.18, 0],
+  ladoEsq: [-1, 0.18, 0],
   iso: [1, 0.95, 1],
 };
 
@@ -590,6 +604,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   let animSpeed = 1.0;
   let windStrength = 1.0;
   let showSkeleton = false;
+  let selfCollisionEnabled = true;
+  let selfCollisionState = createSelfCollisionState();
   let currentRig: CharacterRig | null = null;
   let currentOverlay: SkeletonOverlay | null = null;
   let liveCapes: LiveCapeCloth[] = [];
@@ -747,6 +763,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     slotNodes.clear();
     currentRig = null;
     currentOverlay = null;
+    selfCollisionState = createSelfCollisionState();
     clearProjectiles();
 
     const robot = current;
@@ -772,8 +789,14 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     pelvisAnchor.position.set(torsoPos[0], torsoPos[1], torsoPos[2]);
     robotGroup.add(pelvisAnchor);
 
+    const segmentCount = custom.tronco.segmentosColuna;
     const chestRelY = horizontalPlan ? 0.14 * torsoScale[1] : 0.24 * torsoScale[1];
-    const chestRelZ = horizontalPlan ? 0.16 * torsoScale[2] : 0;
+    const chestRelZ =
+      bodyPlan === 'centopeia'
+        ? (((Math.max(3, Math.min(7, segmentCount)) - 1) * 0.22) / 2) * torsoScale[2]
+        : horizontalPlan
+          ? 0.16 * torsoScale[2]
+          : 0;
     const chestWorld: Vec3 = [torsoPos[0], torsoPos[1] + chestRelY, torsoPos[2] + chestRelZ];
 
     const chestAnchor = new THREE.Group();
@@ -797,7 +820,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     addStaticMesh(frameGroup, robot.frame, 'junta', robot.framePalette.junta, finish, pbrFor('junta', 'tronco'));
     pelvisAnchor.add(frameGroup);
 
-    const torsoBones = createTorsoBones(bodyPlan);
+    const torsoBones = createTorsoBones(bodyPlan, segmentCount);
     let armLBones: ArmRigBones | undefined;
     let armRBones: ArmRigBones | undefined;
     let legLBones: LegRigBones | undefined;
@@ -861,7 +884,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
           if (!mesh) continue;
-          const weights = computeTorsoSkinWeights(mesh.positions, bodyPlan);
+          const weights = computeTorsoSkinWeights(mesh.positions, bodyPlan, segmentCount);
           addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
         }
       } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
@@ -902,7 +925,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         const isLeft = slot === 'pernaEsquerda';
         const allPos = mergeRegionPositions(placed.part.regions);
         const bounds = computePositionsBounds(allPos);
-        const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds);
+        const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds, segmentCount);
         if (isLeft) legLBones = bones;
         else legRBones = bones;
         group.add(bones.root);
@@ -911,7 +934,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
           if (!mesh) continue;
-          const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds);
+          const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds, segmentCount);
           addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot));
         }
       } else if (slot === 'acessorio') {
@@ -990,15 +1013,16 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       parentAnchor.add(group);
 
       if (attach.id === 'tail') {
+        const isScorpionTail = custom.cauda.tipo === 'escorpiao';
         const allPos = mergeRegionPositions(attach.regions);
-        const { maxLength, tipDir } = computeTailSkinWeights(allPos);
-        tailBones = createTailBones(maxLength, tipDir);
+        const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isScorpionTail);
+        tailBones = createTailBones(maxLength, tipDir, anchors);
         group.add(tailBones.root);
         skeletonsToInit.push(tailBones.skeleton);
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
           if (!mesh) continue;
-          const { weights } = computeTailSkinWeights(mesh.positions);
+          const { weights } = computeTailSkinWeights(mesh.positions, isScorpionTail);
           addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
         }
       } else if (attach.id === 'wings') {
@@ -1086,7 +1110,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       ...(legRBones ? { legR: legRBones } : {}),
       ...(tailBones ? { tail: tailBones } : {}),
       ...(wingBones ? { wings: wingBones } : {}),
-      boneCount: 3 + 1 + armBonesCount + legBonesCount + tailBoneCount + wingBonesCount,
+      boneCount: torsoBones.skeleton.bones.length + 1 + armBonesCount + legBonesCount + tailBoneCount + wingBonesCount,
       fingerBoneCount,
       tailBoneCount,
       pawBoneCount,
@@ -1094,6 +1118,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       context: rigCtx,
       availableAnimations,
       basePelvisPos: new THREE.Vector3(torsoPos[0], torsoPos[1], torsoPos[2]),
+      baseChestPos: new THREE.Vector3(0, chestRelY, chestRelZ),
       baseHeadRelChest: new THREE.Vector3(headRelChest[0], headRelChest[1], headRelChest[2]),
       muzzleLocalL,
       muzzleLocalR,
@@ -1114,6 +1139,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     applyPoseToRig(currentRig, initialPose);
     applyAnimationsToNodes();
     robotGroup.updateMatrixWorld(true);
+    resolveRigSelfCollisions(currentRig, selfCollisionState, 0.05, selfCollisionEnabled);
     if (showSkeleton) currentOverlay.update();
   }
 
@@ -1231,7 +1257,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
     if (spinning) robotGroup.rotation.y += dt * 0.6;
 
-    // 1. Atualiza rig esquelético + física de capa + VFX de ações (disparo, combate, pulo)
+    // 1. Atualiza rig esquelético + física de autocolisão de membros + física de capa + VFX de ações
     if (currentRig && current) {
       const pose = evaluateAnimationPose(activeAnimation, animTime, currentRig.context);
       applyPoseToRig(currentRig, pose);
@@ -1242,6 +1268,9 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       shadowMat.opacity = Math.max(0.22, 1 - pose.airHeight * 0.65);
 
       robotGroup.updateMatrixWorld(true);
+
+      // Física de detecção e desvio de autocolisão entre membros (braços, pernas, tronco, cabeça, cauda, asas)
+      resolveRigSelfCollisions(currentRig, selfCollisionState, dt, selfCollisionEnabled);
 
       // Física Verlet em tempo real nas capas (reage à gravidade + movimento do peito + fluxo de ar da corrida/pulo/vento!)
       if (liveCapes.length > 0) {
@@ -1684,7 +1713,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       }
     },
     showSkeleton: () => showSkeleton,
+    setSelfCollision(on) {
+      selfCollisionEnabled = on;
+    },
+    selfCollision: () => selfCollisionEnabled,
     rigStats() {
+      const rep = selfCollisionState.lastReport;
       return {
         boneCount: currentRig?.boneCount ?? 0,
         fingerBoneCount: currentRig?.fingerBoneCount ?? 0,
@@ -1695,6 +1729,10 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         animSpeed,
         windStrength,
         showSkeleton,
+        selfCollisionEnabled,
+        activeAvoidances: rep.activeAvoidances,
+        totalDeflectionDeg: rep.totalDeflectionDeg,
+        collidingPairs: rep.collidingPairs,
         activeProjectiles: projectiles.filter((p) => p.active).length,
         profileLabel: currentRig?.context.profileLabel ?? 'Bípede Humanoide',
         availableAnimations: currentRig?.availableAnimations ?? ANIMATION_OPTIONS,

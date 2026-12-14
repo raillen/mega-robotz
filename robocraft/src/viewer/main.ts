@@ -1,14 +1,30 @@
-// RoboCraft Studio: liga o estado do estúdio (headless) à cena, aos 5 shaders e ao painel.
-// Layout do VehicleCraft: cena em tela cheia, cartões flutuantes nos cantos e painel de personalização à direita.
+// RoboCraft Studio v3: conecta estado headless, cena 3D, física de autocolisão,
+// barra superior estilo VehicleCraft Studio, busca global (Ctrl+K), bússola N/E/S/W e painel visual.
 
 import { exportRobotGlb } from '../export/glb.ts';
 import { robotThumbnailRgba } from '../export/thumbnail.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
 import type { SlotId, Vec3, VisualFamily } from '../model/contract.ts';
-import { BODY_PLAN_LABELS, type RobotCustomizationInput } from '../model/customization.ts';
+import {
+  ARCHETYPE_PRESETS,
+  ARM_MODES,
+  ARM_MODE_LABELS,
+  BACK_POD_LABELS,
+  BACK_POD_TYPES,
+  BODY_PLANS,
+  BODY_PLAN_LABELS,
+  LEG_LOCOMOTIONS,
+  LEG_LOCOMOTION_LABELS,
+  TAIL_TYPES,
+  TAIL_TYPE_LABELS,
+  WING_TYPES,
+  WING_TYPE_LABELS,
+  type RobotCustomizationInput,
+} from '../model/customization.ts';
+import { MOTIFS } from '../model/motifs.ts';
 import type { PbrLayerOverride, PbrMapChannel, PbrRegionScope } from '../model/pbr-material.ts';
-import { serializeRecipe, parseRecipe } from '../studio/recipe-io.ts';
+import { parseRecipe, serializeRecipe } from '../studio/recipe-io.ts';
 import { createStudio } from '../studio/studio.ts';
 import { createSoundEngine } from './audio.ts';
 import { icon } from './icons.ts';
@@ -23,16 +39,10 @@ import {
   type ViewName,
 } from './viewport.ts';
 
-const VERSION = '0.3.0';
-
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Elemento #${id} não encontrado.`);
   return node as T;
-}
-
-function fill(id: string, html: string): void {
-  el(id).innerHTML = html;
 }
 
 // ---------- Avisos rápidos (toast) ----------
@@ -40,26 +50,29 @@ let toastTimer = 0;
 function toast(message: string): void {
   const box = el('toast');
   box.textContent = message;
-  box.classList.add('show');
+  box.hidden = false;
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => box.classList.remove('show'), 2600);
+  toastTimer = window.setTimeout(() => {
+    box.hidden = true;
+  }, 2600);
 }
 
 // ---------- Estado ----------
 const studio = createStudio('48213');
 const sound = createSoundEngine();
 let lod: Lod = 0;
+let zenMode = false;
 
-// ---------- Tema (Light mode como padrão) ----------
+// ---------- Tema (Light Mode como padrão) ----------
 const THEME_KEY = 'robocraft.tema';
 const savedTheme = localStorage.getItem(THEME_KEY);
 let theme: Theme = savedTheme === 'escuro' ? 'escuro' : 'claro';
 
-// ---------- Cena ----------
-const viewport = createViewport(el('cena'), sound);
+// ---------- Cena 3D ----------
+const viewportEl = el('viewport');
+const viewport = createViewport(viewportEl, sound);
 if (!viewport) {
-  el('cena').classList.add('sem-webgl');
-  el('cena').innerHTML = `<div class="fallback"><img id="fallback-img" alt="Miniatura do robô" width="360" height="360" /><p>Este navegador não abriu o WebGL. Você ainda pode personalizar o robô: a imagem acompanha as mudanças.</p></div>`;
+  viewportEl.innerHTML = `<div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center"><img id="fallback-img" alt="Miniatura do robô" width="320" height="320" /><p>WebGL indisponível neste navegador. A miniatura 2D acompanha todas as edições.</p></div>`;
 }
 
 function rgbaToCanvas(rgba: Uint8ClampedArray, size: number): HTMLCanvasElement {
@@ -72,71 +85,102 @@ function rgbaToCanvas(rgba: Uint8ClampedArray, size: number): HTMLCanvasElement 
 
 function drawFallback(): void {
   const img = document.getElementById('fallback-img') as HTMLImageElement | null;
-  if (img) img.src = rgbaToCanvas(robotThumbnailRgba(studio.robot(), { size: 360 }), 360).toDataURL('image/png');
+  if (img) img.src = rgbaToCanvas(robotThumbnailRgba(studio.robot(), { size: 320 }), 320).toDataURL('image/png');
 }
 
 function currentRobot(): Robot {
   return lod === 0 ? studio.robot() : buildRobot(studio.state().recipe, { lod });
 }
 
-// ---------- Cartões do topo ----------
-fill('marca-ajuda', icon('help', 16));
-fill('marca-icone', icon('robot', 18));
-fill('btn-desfazer', icon('undo', 18));
-fill('btn-refazer', icon('redo', 18));
-el('versao').textContent = `ALPHA ${VERSION}`;
+// ---------- Ícones iniciais da barra superior e viewport ----------
+const brandMark = document.querySelector<HTMLElement>('.brand-mark');
+if (brandMark) brandMark.innerHTML = icon('robot', 18);
 
+el('search-icon').innerHTML = icon('search', 14);
+for (const span of document.querySelectorAll<HTMLElement>('[data-ico]')) {
+  const name = span.dataset['ico'] as Parameters<typeof icon>[0] | undefined;
+  if (name) span.innerHTML = icon(name, 14);
+}
+el('btn-help').innerHTML = icon('help', 16);
+el('btn-undo').innerHTML = icon('undo', 16);
+el('btn-redo').innerHTML = icon('redo', 16);
+el('btn-rig-top').innerHTML = icon('bone', 16);
+el('help-close').innerHTML = icon('close', 16);
+el('info-close').innerHTML = icon('close', 16);
+
+const ACT_ICONS: Record<string, Parameters<typeof icon>[0]> = {
+  zoomOut: 'zoomOut',
+  zoomIn: 'zoomIn',
+  frame: 'frame',
+  spin: 'rotate',
+  outline: 'outline',
+  points: 'points',
+  boxes: 'box',
+};
+for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+  const act = btn.dataset['act'] ?? '';
+  const ico = ACT_ICONS[act];
+  if (ico) btn.innerHTML = icon(ico, 16);
+}
+
+// ---------- Métricas no cabeçalho ----------
 function renderMetrics(robot: Robot): void {
-  const errors = robot.diagnostics.filter((d) => d.severity === 'erro').length;
-  const warnings = robot.diagnostics.length - errors;
+  el('stat-tris').textContent = robot.triangleCount.toLocaleString('pt-BR');
+  el('stat-parts').textContent = '6';
+  el('stat-plan').textContent = BODY_PLAN_LABELS[robot.appearance.personalizacao.tronco.plano];
   const s = robot.stats;
-  const planLabel = BODY_PLAN_LABELS[robot.appearance.personalizacao.tronco.plano];
-  const issueBadge =
-    errors > 0
-      ? `<span class="metric-sep" aria-hidden="true"></span><span class="metric-item bad">${errors} erro(s)</span>`
-      : warnings > 0
-        ? `<span class="metric-sep" aria-hidden="true"></span><span class="metric-item warn">${warnings} aviso(s)</span>`
-        : '';
-  el('metricas').innerHTML = `
-    <span class="metric-item">${icon('triangle', 14)}<strong class="mono">${robot.triangleCount.toLocaleString('pt-BR')}</strong><span>tris</span></span>
-    <span class="metric-sep" aria-hidden="true"></span>
-    <span class="metric-item">${icon('layers', 14)}<strong class="mono">6</strong><span>peças</span></span>
-    <span class="metric-sep" aria-hidden="true"></span>
-    <span class="metric-item">${icon('body', 14)}<strong>${planLabel}</strong></span>
-    <span class="metric-sep" aria-hidden="true"></span>
-    <span class="metric-item"><strong class="mono ${s.sobrecarga ? 'warn' : ''}">${s.massa}/${s.capacidadeCarga}</strong><span>carga</span></span>${issueBadge}`;
-  const diagText = robot.diagnostics.map((d) => `${d.message} ${d.hint}`).join('\n');
-  el('metricas').title = `Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax}${diagText ? `\n${diagText}` : ''}`;
+  const loadEl = el('stat-load');
+  loadEl.textContent = `${s.massa}/${s.capacidadeCarga}`;
+  loadEl.style.color = s.sobrecarga ? 'var(--danger)' : '';
+  const statsWrap = document.querySelector<HTMLElement>('.topbar-stats');
+  if (statsWrap) {
+    statsWrap.title = `Triângulos: ${robot.triangleCount}/${ROBOT_TRIANGLE_BUDGET} · Energia: ${s.energiaUsada}/${s.energiaMax}`;
+  }
 }
 
 function renderHistory(): void {
-  el<HTMLButtonElement>('btn-desfazer').disabled = !studio.canUndo();
-  el<HTMLButtonElement>('btn-refazer').disabled = !studio.canRedo();
+  el<HTMLButtonElement>('btn-undo').disabled = !studio.canUndo();
+  el<HTMLButtonElement>('btn-redo').disabled = !studio.canRedo();
 }
 
 function applyTheme(): void {
-  document.documentElement.dataset['tema'] = theme;
+  document.documentElement.dataset['theme'] = theme;
   const label = theme === 'escuro' ? 'Usar tema claro' : 'Usar tema escuro';
-  fill('btn-tema', icon(theme === 'escuro' ? 'sun' : 'moon', 18));
-  el('btn-tema').setAttribute('aria-label', label);
-  el('btn-tema').title = label;
+  const btn = el('btn-theme');
+  btn.innerHTML = icon(theme === 'escuro' ? 'sun' : 'moon', 16);
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
   viewport?.setTheme(theme);
 }
 
 function renderAudioButton(): void {
   const muted = sound.isMuted();
-  const btn = el('btn-som');
-  const label = muted ? 'Ativar efeitos sonoros (M)' : 'Silenciar efeitos sonoros (M)';
-  btn.innerHTML = icon(muted ? 'volumeOff' : 'volumeOn', 18);
+  const btn = el('btn-sound');
+  const label = muted ? 'Ativar som procedural (M)' : 'Silenciar som procedural (M)';
+  btn.innerHTML = icon(muted ? 'volumeOff' : 'volumeOn', 16);
   btn.setAttribute('aria-label', label);
   btn.setAttribute('aria-pressed', String(!muted));
   btn.title = label;
-  btn.classList.toggle('on', !muted);
 }
 
-// ---------- Seletor de Shaders (VehicleCraft / RetroCraft) ----------
+function renderZenButton(): void {
+  const btn = el('btn-zen');
+  btn.innerHTML = `${icon(zenMode ? 'eye' : 'eyeOff', 15)}<span class="vbtn-lbl">${zenMode ? 'Mostrar UI' : 'Ocultar UI'}</span>`;
+  btn.setAttribute('aria-pressed', String(zenMode));
+  el('app').classList.toggle('zen', zenMode);
+  window.dispatchEvent(new Event('resize'));
+}
+
+function renderRigButton(): void {
+  const on = viewport?.showSkeleton() ?? false;
+  const btn = el('btn-rig-top');
+  btn.setAttribute('aria-pressed', String(on));
+  btn.classList.toggle('on', on);
+}
+
+// ---------- Seletor de Shader ----------
 const shaderButton = el('btn-shader');
-const shaderMenu = el('menu-shader');
+const shaderMenu = el('shader-menu');
 
 function setShaderMenu(openMenu: boolean): void {
   shaderMenu.hidden = !openMenu;
@@ -147,7 +191,7 @@ function setShaderMenu(openMenu: boolean): void {
 function renderShaderPicker(): void {
   const active = viewport?.options().estilo ?? 'pbr';
   const meta = renderStyleMeta(active);
-  shaderButton.innerHTML = `${icon('sparkle', 15)}<span class="shader-label">${meta.label}</span>${icon('chevron', 14)}`;
+  shaderButton.innerHTML = `${icon('sparkle', 14)}<span class="vbtn-lbl">${meta.label}</span>${icon('chevron', 13)}`;
   shaderButton.title = `Shader: ${meta.label} (S)`;
   shaderButton.setAttribute('aria-label', `Shader atual: ${meta.label}`);
 
@@ -157,13 +201,13 @@ function renderShaderPicker(): void {
     btn.setAttribute('role', 'menuitemradio');
     btn.setAttribute('aria-checked', String(style.id === active));
     btn.dataset['shader'] = style.id;
-    btn.className = style.id === active ? 'on' : '';
+    btn.className = `menu-item${style.id === active ? ' on' : ''}`;
     btn.innerHTML = `
-      <span class="shader-opt">
+      <span class="menu-text">
         <strong>${style.label}</strong>
         <small>${style.description}</small>
       </span>
-      ${style.id === active ? icon('check', 16) : ''}`;
+      ${style.id === active ? icon('check', 15) : ''}`;
     btn.addEventListener('click', () => {
       setShader(style.id);
       setShaderMenu(false);
@@ -178,7 +222,7 @@ function setShader(style: RenderStyle, announce = false): void {
   sound.playUiClick();
   viewport.setOptions({ estilo: style });
   renderShaderPicker();
-  renderToolbar();
+  renderBottomLeftBar();
   if (announce) toast(`Shader: ${renderStyleMeta(style).label}`);
 }
 
@@ -197,80 +241,71 @@ shaderMenu.addEventListener('keydown', (event) => {
   }
 });
 
-// ---------- Barra da câmera ----------
-type ToolId = 'zoom-mais' | 'zoom-menos' | 'enquadrar' | 'frente' | 'lado' | 'iso' | 'girar' | 'contorno' | 'pontos' | 'envelopes';
-const TOOLS: readonly { id: ToolId; icon: Parameters<typeof icon>[0]; label: string; toggle?: boolean; sepAfter?: boolean }[] = [
-  { id: 'zoom-mais', icon: 'zoomIn', label: 'Aproximar' },
-  { id: 'zoom-menos', icon: 'zoomOut', label: 'Afastar' },
-  { id: 'enquadrar', icon: 'frame', label: 'Enquadrar o robô', sepAfter: true },
-  { id: 'frente', icon: 'front', label: 'Vista de frente (1)' },
-  { id: 'lado', icon: 'side', label: 'Vista de lado (2)' },
-  { id: 'iso', icon: 'iso', label: 'Vista isométrica (3)', sepAfter: true },
-  { id: 'girar', icon: 'rotate', label: 'Girar o robô (T)', toggle: true },
-  { id: 'contorno', icon: 'outline', label: 'Contorno nas quinas', toggle: true },
-  { id: 'pontos', icon: 'points', label: 'Pontos de tiro e de impacto', toggle: true },
-  { id: 'envelopes', icon: 'box', label: 'Caixas dos encaixes', toggle: true },
-];
-
-function toolState(id: ToolId): boolean {
-  if (!viewport) return false;
-  const o = viewport.options();
-  if (id === 'girar') return viewport.turntable();
-  if (id === 'contorno') return o.contorno;
-  if (id === 'pontos') return o.pontos;
-  if (id === 'envelopes') return o.envelopes;
-  return false;
-}
-
-function useTool(id: ToolId): void {
-  if (!viewport) return;
-  sound.playUiClick();
-  if (id === 'zoom-mais') viewport.zoom(1.2);
-  else if (id === 'zoom-menos') viewport.zoom(1 / 1.2);
-  else if (id === 'enquadrar') viewport.reframe();
-  else if (id === 'frente' || id === 'lado' || id === 'iso') viewport.setView(id satisfies ViewName);
-  else if (id === 'girar') viewport.setTurntable(!viewport.turntable());
-  else viewport.setOptions({ [id]: !toolState(id) });
-  renderToolbar();
-}
-
-function renderToolbar(): void {
-  const bar = el('barra-camera');
-  const nodes: Node[] = [];
-  for (const tool of TOOLS) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'icon-btn';
-    button.innerHTML = icon(tool.icon, 18);
-    button.title = tool.label;
-    button.setAttribute('aria-label', tool.label);
-    if (tool.toggle) {
-      const on = toolState(tool.id);
-      button.setAttribute('aria-pressed', String(on));
-      button.classList.toggle('on', on);
+// ---------- Barra inferior esquerda (Câmera + Visuais + LOD) ----------
+function renderBottomLeftBar(): void {
+  const opts = viewport?.options();
+  const stateMap: Record<string, boolean> = {
+    spin: viewport?.turntable() ?? false,
+    outline: opts?.contorno ?? false,
+    points: opts?.pontos ?? false,
+    boxes: opts?.envelopes ?? false,
+  };
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+    const act = btn.dataset['act'] ?? '';
+    if (act in stateMap) {
+      const on = Boolean(stateMap[act]);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.classList.toggle('on', on);
     }
-    button.addEventListener('click', () => useTool(tool.id));
-    nodes.push(button);
-    if (tool.sepAfter) nodes.push(Object.assign(document.createElement('span'), { className: 'sep' }));
   }
-  nodes.push(Object.assign(document.createElement('span'), { className: 'sep' }));
-  for (const n of [0, 1, 2] as const) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `lod-btn${lod === n ? ' on' : ''}`;
-    button.textContent = `LOD${n}`;
-    button.title = `Nível de detalhe ${n} (${n === 0 ? 'perto' : n === 1 ? 'médio' : 'longe'})`;
-    button.setAttribute('aria-pressed', String(lod === n));
-    button.addEventListener('click', () => {
+
+  const lodGroup = el('lod-group');
+  const lodButtons = ([0, 1, 2] as const).map((n) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `lod-btn${lod === n ? ' on' : ''}`;
+    btn.textContent = `LOD${n}`;
+    btn.title = `Detalhe ${n} (${n === 0 ? 'máximo' : n === 1 ? 'médio' : 'leve'})`;
+    btn.setAttribute('aria-pressed', String(lod === n));
+    btn.addEventListener('click', () => {
+      sound.playUiClick();
       lod = n;
       refresh();
     });
-    nodes.push(button);
-  }
-  bar.replaceChildren(...nodes);
+    return btn;
+  });
+  lodGroup.replaceChildren(...lodButtons);
 }
 
-// ---------- Doca de ações ----------
+for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+  btn.addEventListener('click', () => {
+    if (!viewport) return;
+    const act = btn.dataset['act'];
+    sound.playUiClick();
+    if (act === 'zoomIn') viewport.zoom(1.22);
+    else if (act === 'zoomOut') viewport.zoom(1 / 1.22);
+    else if (act === 'frame') viewport.reframe();
+    else if (act === 'spin') {
+      viewport.setTurntable(!viewport.turntable());
+      panel.render();
+    } else if (act === 'outline') viewport.setOptions({ contorno: !viewport.options().contorno });
+    else if (act === 'points') viewport.setOptions({ pontos: !viewport.options().pontos });
+    else if (act === 'boxes') viewport.setOptions({ envelopes: !viewport.options().envelopes });
+    renderBottomLeftBar();
+  });
+}
+
+// ---------- Bússola de câmera N / E / S / W ----------
+for (const btn of document.querySelectorAll<HTMLButtonElement>('#camera-compass [data-view]')) {
+  btn.addEventListener('click', () => {
+    const view = btn.dataset['view'] as ViewName | undefined;
+    if (!view || !viewport) return;
+    sound.playUiClick();
+    viewport.setView(view);
+  });
+}
+
+// ---------- Barra inferior direita (Ação, Aleatório, Arquivo) ----------
 function download(name: string, data: BlobPart, type: string): void {
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a');
@@ -291,20 +326,33 @@ function slug(): string {
   return base || 'robo';
 }
 
-fill('btn-aleatorio', `${icon('shuffle', 16)}<span>Aleatório</span>`);
-fill('btn-arquivo', `${icon('folder', 16)}<span>Arquivo</span>${icon('chevron', 14)}`);
-fill(
-  'menu-arquivo',
-  `<button type="button" role="menuitem" data-acao="glb">${icon('download', 16)} Baixar modelo 3D (.glb)</button>
-  <button type="button" role="menuitem" data-acao="png">${icon('download', 16)} Baixar imagem (.png)</button>
-  <button type="button" role="menuitem" data-acao="receita">${icon('download', 16)} Baixar receita (.json)</button>
-  <button type="button" role="menuitem" data-acao="abrir">${icon('upload', 16)} Abrir receita…</button>`,
-);
+function exportGlbNow(): void {
+  sound.playUiClick();
+  download(`${slug()}.glb`, exportRobotGlb(currentRobot()) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
+  toast('Modelo 3D (.glb) exportado!');
+}
 
-const menu = el('menu-arquivo');
-const menuButton = el('btn-arquivo');
-const actionMenu = el('menu-acao');
-const actionButton = el('btn-acao');
+el('btn-random').innerHTML = `${icon('shuffle', 15)}<span>Aleatório</span>`;
+el('btn-file').innerHTML = `${icon('folder', 15)}<span>Arquivo</span>${icon('chevron', 13)}`;
+el('file-menu').innerHTML = `
+  <button type="button" class="menu-item" role="menuitem" data-file-act="glb">${icon('download', 15)} <span>Exportar modelo 3D (.glb)</span></button>
+  <button type="button" class="menu-item" role="menuitem" data-file-act="png">${icon('image', 15)} <span>Baixar imagem (.png)</span></button>
+  <button type="button" class="menu-item" role="menuitem" data-file-act="json">${icon('download', 15)} <span>Salvar receita (.json)</span></button>
+  <button type="button" class="menu-item" role="menuitem" data-file-act="open">${icon('upload', 15)} <span>Abrir receita (.json)…</span></button>
+  <div class="menu-sep"></div>
+  <button type="button" class="menu-item" role="menuitem" data-file-act="info">${icon('layers', 15)} <span>Ficha técnica do robô</span></button>
+`;
+
+const fileMenu = el('file-menu');
+const fileButton = el('btn-file');
+const actionMenu = el('action-menu');
+const actionButton = el('btn-action');
+
+function setFileMenu(openMenu: boolean): void {
+  fileMenu.hidden = !openMenu;
+  fileButton.setAttribute('aria-expanded', String(openMenu));
+  if (openMenu) fileMenu.querySelector<HTMLButtonElement>('button')?.focus();
+}
 
 function setActionMenu(openMenu: boolean): void {
   actionMenu.hidden = !openMenu;
@@ -320,8 +368,7 @@ function renderActionPicker(): void {
   const options = currentAvailableAnimations();
   const active: AnimationId = viewport?.animation() ?? 'parado';
   const meta = options.find((a) => a.id === active) ?? options[0] ?? ANIMATION_OPTIONS[0]!;
-  actionButton.innerHTML = `${icon('play', 15)}<span>${active === 'parado' ? 'Ação' : meta.shortLabel}</span>${icon('chevron', 14)}`;
-  actionButton.classList.toggle('on', active !== 'parado');
+  actionButton.innerHTML = `${icon('play', 14)}<span>${active === 'parado' ? 'Ação' : meta.shortLabel}</span>${icon('chevron', 13)}`;
 
   const items = options.map((opt) => {
     const btn = document.createElement('button');
@@ -329,13 +376,13 @@ function renderActionPicker(): void {
     btn.setAttribute('role', 'menuitemradio');
     btn.setAttribute('aria-checked', String(opt.id === active));
     btn.dataset['anim'] = opt.id;
-    btn.className = opt.id === active ? 'on' : '';
+    btn.className = `menu-item${opt.id === active ? ' on' : ''}`;
     btn.innerHTML = `
-      <span class="shader-opt">
+      <span class="menu-text">
         <strong>${opt.label}</strong>
         <small>${opt.description}</small>
       </span>
-      ${opt.id === active ? icon('check', 16) : ''}`;
+      ${opt.id === active ? icon('check', 15) : ''}`;
     btn.addEventListener('click', () => {
       setAnimationMode(opt.id, true);
       setActionMenu(false);
@@ -366,57 +413,31 @@ function cycleAnimation(): void {
 }
 
 actionButton.addEventListener('click', () => setActionMenu(actionMenu.hidden !== false));
-actionMenu.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    setActionMenu(false);
-    actionButton.focus();
-  }
-});
+fileButton.addEventListener('click', () => setFileMenu(fileMenu.hidden !== false));
 
-function setMenu(openMenu: boolean): void {
-  menu.hidden = !openMenu;
-  menuButton.setAttribute('aria-expanded', String(openMenu));
-  if (openMenu) menu.querySelector<HTMLButtonElement>('button')?.focus();
-}
-menuButton.addEventListener('click', () => setMenu(menu.hidden !== false));
-document.addEventListener('click', (event) => {
-  const targetNode = event.target as Node;
-  if (menu.hidden === false && !menu.contains(targetNode) && !menuButton.contains(targetNode)) setMenu(false);
-  if (shaderMenu.hidden === false && !shaderMenu.contains(targetNode) && !shaderButton.contains(targetNode)) setShaderMenu(false);
-  if (actionMenu.hidden === false && !actionMenu.contains(targetNode) && !actionButton.contains(targetNode)) setActionMenu(false);
-});
-menu.addEventListener('keydown', (event) => {
-  const items = [...menu.querySelectorAll<HTMLButtonElement>('button')];
-  const index = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (event.key === 'Escape') {
-    setMenu(false);
-    menuButton.focus();
-  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
-  }
-});
-for (const item of menu.querySelectorAll<HTMLButtonElement>('button')) {
+for (const item of fileMenu.querySelectorAll<HTMLButtonElement>('[data-file-act]')) {
   item.addEventListener('click', () => {
-    setMenu(false);
-    const action = item.dataset['acao'];
-    if (action === 'glb') {
-      download(`${slug()}.glb`, exportRobotGlb(currentRobot()) as Uint8Array<ArrayBuffer>, 'model/gltf-binary');
-      toast('Modelo 3D baixado.');
-    } else if (action === 'png') {
+    setFileMenu(false);
+    const act = item.dataset['fileAct'];
+    if (act === 'glb') {
+      exportGlbNow();
+    } else if (act === 'png') {
       rgbaToCanvas(robotThumbnailRgba(currentRobot(), { size: 512 }), 512).toBlob((blob) => {
         if (blob) download(`${slug()}.png`, blob, 'image/png');
       });
-      toast('Imagem baixada.');
-    } else if (action === 'receita') {
+      toast('Imagem PNG baixada.');
+    } else if (act === 'json') {
       download(`${slug()}.json`, serializeRecipe(studio.state().recipe), 'application/json');
-      toast('Receita baixada.');
-    } else if (action === 'abrir') {
-      el<HTMLInputElement>('arquivo-receita').click();
+      toast('Receita JSON salva.');
+    } else if (act === 'open') {
+      el<HTMLInputElement>('file-input').click();
+    } else if (act === 'info') {
+      openInfoModal();
     }
   });
 }
-el<HTMLInputElement>('arquivo-receita').addEventListener('change', async (event) => {
+
+el<HTMLInputElement>('file-input').addEventListener('change', async (event) => {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -424,54 +445,324 @@ el<HTMLInputElement>('arquivo-receita').addEventListener('change', async (event)
   const text = await file.text();
   const parsed = parseRecipe(text);
   if (!parsed.recipe) {
-    toast(parsed.errors[0] ?? 'Não consegui abrir essa receita.');
+    toast(parsed.errors[0] ?? 'Não foi possível abrir essa receita.');
     return;
   }
   studio.dispatch({ type: 'receita.carregar', json: text });
   toast(parsed.warnings[0] ?? `Receita "${parsed.recipe.nome}" aberta.`);
 });
 
-el('btn-aleatorio').addEventListener('click', () => {
-  sound.playRandomize();
-  studio.dispatch({ type: 'robo.proximaSeed' });
+// ---------- Busca Global (Ctrl+K) ----------
+interface SearchEntry {
+  readonly title: string;
+  readonly sub: string;
+  readonly category: string;
+  readonly keywords: string;
+  readonly run: () => void;
+}
+
+function buildSearchIndex(): SearchEntry[] {
+  const list: SearchEntry[] = [];
+
+  for (const preset of ARCHETYPE_PRESETS) {
+    list.push({
+      title: preset.nome,
+      sub: preset.subtitulo,
+      category: 'Modelo',
+      keywords: `${preset.nome} ${preset.subtitulo} ${preset.id}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.preset', id: preset.id });
+        panel.setTab('modelos');
+        toast(`Modelo: ${preset.nome}`);
+      },
+    });
+  }
+  for (const fam of Object.keys(MOTIFS) as VisualFamily[]) {
+    const m = MOTIFS[fam];
+    list.push({
+      title: m.nome,
+      sub: m.inspiracao,
+      category: 'Clássico',
+      keywords: `${m.nome} ${m.inspiracao} ${fam}`,
+      run: () => {
+        studio.dispatch({ type: 'robo.familia', familia: fam });
+        panel.setTab('modelos');
+        toast(`Família: ${m.nome}`);
+      },
+    });
+  }
+  for (const plan of BODY_PLANS) {
+    list.push({
+      title: `Plano: ${BODY_PLAN_LABELS[plan]}`,
+      sub: 'Alterar plano corporal do tronco',
+      category: 'Corpo',
+      keywords: `plano corpo ${BODY_PLAN_LABELS[plan]} ${plan}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { tronco: { plano: plan } } });
+        panel.setTab('corpo', 'corpo-plano');
+      },
+    });
+  }
+  for (const loco of LEG_LOCOMOTIONS) {
+    list.push({
+      title: `Locomoção: ${LEG_LOCOMOTION_LABELS[loco]}`,
+      sub: 'Trocar sistema de pernas/locomoção',
+      category: 'Pernas',
+      keywords: `locomocao pernas ${LEG_LOCOMOTION_LABELS[loco]} ${loco}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { pernas: { locomocao: loco } } });
+        panel.setTab('corpo', 'corpo-locomocao');
+      },
+    });
+  }
+  for (const tail of TAIL_TYPES) {
+    if (tail === 'nenhuma') continue;
+    list.push({
+      title: `Cauda: ${TAIL_TYPE_LABELS[tail]}`,
+      sub: 'Equipar cauda pélvica',
+      category: 'Cauda',
+      keywords: `cauda rabo ${TAIL_TYPE_LABELS[tail]} ${tail}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { cauda: { tipo: tail } } });
+        panel.setTab('corpo', 'corpo-cauda');
+      },
+    });
+  }
+  for (const wing of WING_TYPES) {
+    if (wing === 'nenhuma') continue;
+    list.push({
+      title: `Asas: ${WING_TYPE_LABELS[wing]}`,
+      sub: 'Equipar asas dorsais',
+      category: 'Asas',
+      keywords: `asa asas voo ${WING_TYPE_LABELS[wing]} ${wing}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { asas: { tipo: wing } } });
+        panel.setTab('corpo', 'corpo-asas');
+      },
+    });
+  }
+  for (const pod of BACK_POD_TYPES) {
+    if (pod === 'nenhum') continue;
+    list.push({
+      title: `Dorso: ${BACK_POD_LABELS[pod]}`,
+      sub: 'Equipar acessório nas costas',
+      category: 'Dorso',
+      keywords: `dorso mochila capa jetpack ${BACK_POD_LABELS[pod]} ${pod}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { dorso: { tipo: pod } } });
+        panel.setTab('corpo', 'corpo-dorso');
+      },
+    });
+  }
+  for (const mode of ARM_MODES) {
+    if (mode === 'padrao') continue;
+    list.push({
+      title: `Arma: ${ARM_MODE_LABELS[mode]}`,
+      sub: 'Equipar no braço direito',
+      category: 'Armas',
+      keywords: `arma braco combate ${ARM_MODE_LABELS[mode]} ${mode}`,
+      run: () => {
+        studio.dispatch({ type: 'personalizacao.definir', patch: { bracoDireito: { modo: mode } } });
+        panel.setTab('armas', 'armas-modo');
+      },
+    });
+  }
+  list.push(
+    {
+      title: 'Anticolisão de membros',
+      sub: 'Abrir controles de física e rig',
+      category: 'Física',
+      keywords: 'anticolisao colisao membros fisica rig esqueleto',
+      run: () => panel.setTab('animacao', 'anim-fisica'),
+    },
+    {
+      title: 'Material PBR & Desgaste',
+      sub: 'Rugosidade, metalidade, brilho, ferrugem e mapas',
+      category: 'Pintura',
+      keywords: 'pbr rugosidade metalidade brilho ferrugem desgaste textura mapa',
+      run: () => panel.setTab('pintura', 'pintura-pbr'),
+    },
+  );
+  return list;
+}
+
+const searchIndex = buildSearchIndex();
+const searchInput = el<HTMLInputElement>('global-search');
+const searchDropdown = el('search-results');
+
+function normalizeStr(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function renderSearchResults(query: string): void {
+  const q = normalizeStr(query.trim());
+  if (!q) {
+    searchDropdown.hidden = true;
+    return;
+  }
+  const matches = searchIndex.filter((item) => normalizeStr(item.keywords).includes(q)).slice(0, 8);
+  searchDropdown.hidden = false;
+  if (matches.length === 0) {
+    searchDropdown.innerHTML = `<div class="search-empty">Nenhum resultado para "${query.trim()}".</div>`;
+    return;
+  }
+  const nodes = matches.map((m) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'search-item';
+    btn.setAttribute('role', 'option');
+    btn.innerHTML = `<span><strong>${m.title}</strong><small>${m.sub}</small></span><span class="search-cat">${m.category}</span>`;
+    btn.addEventListener('click', () => {
+      sound.playUiClick();
+      m.run();
+      searchInput.value = '';
+      searchDropdown.hidden = true;
+    });
+    return btn;
+  });
+  searchDropdown.replaceChildren(...nodes);
+}
+
+searchInput.addEventListener('input', () => renderSearchResults(searchInput.value));
+searchInput.addEventListener('focus', () => {
+  if (searchInput.value.trim()) renderSearchResults(searchInput.value);
 });
-el('btn-desfazer').addEventListener('click', () => {
+searchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    searchDropdown.hidden = true;
+    searchInput.blur();
+  } else if (event.key === 'Enter') {
+    const first = searchDropdown.querySelector<HTMLButtonElement>('.search-item');
+    if (first) {
+      event.preventDefault();
+      first.click();
+    }
+  }
+});
+
+// ---------- Botões globais ----------
+el('btn-random').addEventListener('click', () => {
+  sound.playRandomize();
+  studio.dispatch({ type: 'robo.gerarAleatorio' });
+});
+el('btn-reset-top').addEventListener('click', () => {
+  sound.playUiClick();
+  studio.dispatch({ type: 'personalizacao.padrao' });
+  studio.dispatch({ type: 'proporcao.padrao' });
+  toast('Robô restaurado ao padrão.');
+});
+el('btn-export-top').addEventListener('click', exportGlbNow);
+el('btn-undo').addEventListener('click', () => {
   sound.playUiClick();
   studio.undo();
 });
-el('btn-refazer').addEventListener('click', () => {
+el('btn-redo').addEventListener('click', () => {
   sound.playUiClick();
   studio.redo();
 });
-el('btn-som').addEventListener('click', () => {
+el('btn-zen').addEventListener('click', () => {
+  sound.playUiClick();
+  zenMode = !zenMode;
+  renderZenButton();
+});
+el('btn-sound').addEventListener('click', () => {
   const muted = sound.toggleMuted();
   renderAudioButton();
-  toast(muted ? 'Efeitos sonoros silenciados.' : 'Efeitos sonoros ativados.');
+  panel.render();
+  toast(muted ? 'Som procedural silenciado.' : 'Som procedural ativado.');
 });
-el('btn-tema').addEventListener('click', () => {
+el('btn-rig-top').addEventListener('click', () => {
+  if (!viewport) return;
+  sound.playUiClick();
+  const next = !viewport.showSkeleton();
+  viewport.setShowSkeleton(next);
+  renderRigButton();
+  panel.render();
+  toast(next ? 'Esqueleto (Rig) visível.' : 'Esqueleto (Rig) oculto.');
+});
+el('btn-theme').addEventListener('click', () => {
   sound.playUiClick();
   theme = theme === 'escuro' ? 'claro' : 'escuro';
   localStorage.setItem(THEME_KEY, theme);
   applyTheme();
 });
 
-// ---------- Sobre e atalhos ----------
-const about = el<HTMLDialogElement>('sobre');
-fill('sobre-fechar', icon('close', 18));
-el('marca-ajuda').addEventListener('click', () => {
+// ---------- Modais ----------
+const helpBackdrop = el('help-backdrop');
+const infoBackdrop = el('info-backdrop');
+
+function openInfoModal(): void {
+  const robot = currentRobot();
+  const stats = viewport?.rigStats();
+  const custom = robot.appearance.personalizacao;
+  el('info-body').innerHTML = `
+    <table class="info-table">
+      <tr><td>Nome</td><td>${robot.recipe.nome}</td></tr>
+      <tr><td>Plano corporal</td><td>${BODY_PLAN_LABELS[custom.tronco.plano]}</td></tr>
+      <tr><td>Locomoção</td><td>${LEG_LOCOMOTION_LABELS[custom.pernas.locomocao]}</td></tr>
+      <tr><td>Cauda</td><td>${TAIL_TYPE_LABELS[custom.cauda.tipo]}</td></tr>
+      <tr><td>Triângulos</td><td class="mono">${robot.triangleCount.toLocaleString('pt-BR')} / ${ROBOT_TRIANGLE_BUDGET.toLocaleString('pt-BR')}</td></tr>
+      <tr><td>Ossos no rig</td><td class="mono">${stats?.boneCount ?? 0}</td></tr>
+      <tr><td>Anticolisão de membros</td><td>${stats?.selfCollisionEnabled ? 'Ativa' : 'Desligada'}</td></tr>
+      <tr><td>Carga</td><td class="mono">${robot.stats.massa} / ${robot.stats.capacidadeCarga}</td></tr>
+      <tr><td>Energia</td><td class="mono">${robot.stats.energiaUsada} / ${robot.stats.energiaMax}</td></tr>
+    </table>`;
+  infoBackdrop.hidden = false;
+}
+
+el('btn-help').addEventListener('click', () => {
   sound.playUiClick();
-  about.showModal();
+  helpBackdrop.hidden = false;
 });
-el('sobre-fechar').addEventListener('click', () => {
-  sound.playUiClick();
-  about.close();
+el('help-close').addEventListener('click', () => {
+  helpBackdrop.hidden = true;
+});
+el('info-close').addEventListener('click', () => {
+  infoBackdrop.hidden = true;
+});
+helpBackdrop.addEventListener('click', (e) => {
+  if (e.target === helpBackdrop) helpBackdrop.hidden = true;
+});
+infoBackdrop.addEventListener('click', (e) => {
+  if (e.target === infoBackdrop) infoBackdrop.hidden = true;
 });
 
+document.addEventListener('click', (event) => {
+  const target = event.target as Node;
+  if (!fileMenu.hidden && !fileMenu.contains(target) && !fileButton.contains(target)) setFileMenu(false);
+  if (!shaderMenu.hidden && !shaderMenu.contains(target) && !shaderButton.contains(target)) setShaderMenu(false);
+  if (!actionMenu.hidden && !actionMenu.contains(target) && !actionButton.contains(target)) setActionMenu(false);
+  if (!searchDropdown.hidden && !searchDropdown.contains(target) && target !== searchInput) searchDropdown.hidden = true;
+});
+
+// ---------- Atalhos de teclado ----------
 document.addEventListener('keydown', (event) => {
-  const target = event.target as HTMLElement;
-  if (target.matches('input, textarea, select') || about.open) return;
   const mod = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
+
+  if (mod && key === 'k') {
+    event.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+    return;
+  }
+
+  if (event.key === 'Escape') {
+    helpBackdrop.hidden = true;
+    infoBackdrop.hidden = true;
+    setFileMenu(false);
+    setShaderMenu(false);
+    setActionMenu(false);
+    searchDropdown.hidden = true;
+    return;
+  }
+
+  const target = event.target as HTMLElement;
+  if (target.matches('input, textarea, select') || !helpBackdrop.hidden || !infoBackdrop.hidden) return;
+
   if (mod && key === 'z') {
     event.preventDefault();
     sound.playUiClick();
@@ -489,31 +780,52 @@ document.addEventListener('keydown', (event) => {
   } else if (key === 'm') {
     const muted = sound.toggleMuted();
     renderAudioButton();
-    toast(muted ? 'Efeitos sonoros silenciados.' : 'Efeitos sonoros ativados.');
+    panel.render();
+    toast(muted ? 'Som procedural silenciado.' : 'Som procedural ativado.');
   } else if (key === 'b') {
     if (viewport) {
       sound.playUiClick();
       const next = !viewport.showSkeleton();
       viewport.setShowSkeleton(next);
+      renderRigButton();
       panel.render();
       toast(next ? 'Esqueleto (Rig) visível.' : 'Esqueleto (Rig) oculto.');
     }
   } else if (key === 'r') {
     sound.playRandomize();
-    studio.dispatch({ type: 'robo.proximaSeed' });
+    studio.dispatch({ type: 'robo.gerarAleatorio' });
   } else if (key === 's') {
     cycleShader();
-  } else if (key === 't') {
-    useTool('girar');
-  } else if (key === '1' || key === '2' || key === '3') {
-    useTool((['frente', 'lado', 'iso'] as const)[Number(key) - 1] ?? 'iso');
+  } else if (key === 'f') {
+    viewport?.reframe();
+  } else if (key === 'g' || key === 't') {
+    if (viewport) {
+      viewport.setTurntable(!viewport.turntable());
+      renderBottomLeftBar();
+      panel.render();
+    }
+  } else if (key === 'o') {
+    if (viewport) {
+      viewport.setOptions({ contorno: !viewport.options().contorno });
+      renderBottomLeftBar();
+    }
+  } else if (key === '1') {
+    viewport?.setView('frente');
+  } else if (key === '2') {
+    viewport?.setView('lado');
+  } else if (key === '3') {
+    viewport?.setView('iso');
+  } else if (key === '4') {
+    viewport?.setView('tras');
+  } else if (key === '5') {
+    viewport?.setView('ladoEsq');
   } else if (event.key === '?') {
-    about.showModal();
+    helpBackdrop.hidden = false;
   }
 });
 
-// ---------- Painel e atualização ----------
-const panel = createPanel(el('personalizacao'), studio, toast, {
+// ---------- Painel lateral ----------
+const panel = createPanel(el('side-panel'), studio, toast, {
   getAnimation: () => viewport?.animation() ?? 'parado',
   setAnimation: (id) => setAnimationMode(id, false),
   getAvailableAnimations: () => currentAvailableAnimations(),
@@ -522,7 +834,22 @@ const panel = createPanel(el('personalizacao'), studio, toast, {
   getWind: () => viewport?.wind() ?? 1.0,
   setWind: (w) => viewport?.setWind(w),
   getShowSkeleton: () => viewport?.showSkeleton() ?? false,
-  setShowSkeleton: (on: boolean) => viewport?.setShowSkeleton(on),
+  setShowSkeleton: (on: boolean) => {
+    viewport?.setShowSkeleton(on);
+    renderRigButton();
+  },
+  getSelfCollision: () => viewport?.selfCollision() ?? true,
+  setSelfCollision: (on: boolean) => viewport?.setSelfCollision(on),
+  getTurntable: () => viewport?.turntable() ?? false,
+  setTurntable: (on: boolean) => {
+    viewport?.setTurntable(on);
+    renderBottomLeftBar();
+  },
+  getSoundEnabled: () => !sound.isMuted(),
+  setSoundEnabled: (on: boolean) => {
+    if (on === sound.isMuted()) sound.toggleMuted();
+    renderAudioButton();
+  },
   rigStats: () => viewport?.rigStats() ?? null,
   getShader: () => viewport?.options().estilo ?? 'pbr',
   setShader: (style) => setShader(style, false),
@@ -534,22 +861,23 @@ function refresh(): void {
   renderMetrics(robot);
   renderHistory();
   renderShaderPicker();
-  renderToolbar();
+  renderBottomLeftBar();
+  renderRigButton();
   if (viewport) viewport.setRobot(robot);
   else drawFallback();
   renderActionPicker();
   panel.render();
 }
 
-// Interface de inspeção para verificação automatizada (câmera, shaders, rig, animações, física de capa e telemetria).
+// Interface de inspeção para testes automatizados
 (window as unknown as Record<string, unknown>).__robocraftDebug = {
   setShader: (style: RenderStyle) => setShader(style),
   setFamily: (familia: VisualFamily) => studio.dispatch({ type: 'robo.familia', familia }),
   applyPreset: (id: string) => studio.dispatch({ type: 'personalizacao.preset', id }),
   setCustom: (patch: RobotCustomizationInput) => studio.dispatch({ type: 'personalizacao.definir', patch }),
-  setTab: (next: TabId) => panel.setTab(next),
+  setTab: (next: TabId, sectionId?: string) => panel.setTab(next, sectionId),
   setPart: (slot: keyof Robot['recipe']['pecas'], modelo: string) => studio.dispatch({ type: 'peca.trocar', slot, modelo }),
-  randomize: () => studio.dispatch({ type: 'robo.proximaSeed' }),
+  randomize: () => studio.dispatch({ type: 'robo.gerarAleatorio' }),
   setView: (view: ViewName) => viewport?.setView(view),
   focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
   reframe: () => viewport?.reframe(),
@@ -559,7 +887,17 @@ function refresh(): void {
   setWind: (w: number) => viewport?.setWind(w),
   setShowSkeleton: (on: boolean) => {
     viewport?.setShowSkeleton(on);
+    renderRigButton();
     panel.render();
+  },
+  setSelfCollision: (on: boolean) => {
+    viewport?.setSelfCollision(on);
+    panel.render();
+  },
+  selfCollision: () => viewport?.selfCollision() ?? true,
+  setZen: (on: boolean) => {
+    zenMode = on;
+    renderZenButton();
   },
   rigStats: () => viewport?.rigStats() ?? null,
   fxStats: () => viewport?.fxStats() ?? null,
@@ -605,4 +943,5 @@ function refresh(): void {
 studio.subscribe(refresh);
 applyTheme();
 renderAudioButton();
+renderZenButton();
 refresh();

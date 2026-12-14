@@ -26,7 +26,23 @@ import {
   ARCHETYPE_PRESETS,
   DEFAULT_CUSTOMIZATION,
   resolveCustomization,
+  type ArmMode,
+  type BackPodType,
+  type BodyPlan,
+  type CrestType,
+  type EarType,
+  type EyeCountOption,
+  type EyeShape,
+  type FootType,
+  type HandType,
+  type HornType,
+  type LegLocomotion,
+  type MouthType,
+  type RobotCustomization,
   type RobotCustomizationInput,
+  type SkullShape,
+  type TailType,
+  type WingType,
 } from '../model/customization.ts';
 import {
   DEFAULT_PBR_CONFIG,
@@ -52,6 +68,7 @@ export interface StudioState {
 export type StudioCommand =
   | { readonly type: 'robo.sortear'; readonly seed?: string }
   | { readonly type: 'robo.proximaSeed' }
+  | { readonly type: 'robo.gerarAleatorio'; readonly seed?: string }
   | { readonly type: 'robo.familia'; readonly familia: VisualFamily }
   | { readonly type: 'robo.nome'; readonly nome: string }
   | { readonly type: 'robo.armacao'; readonly chassi: ChassisId }
@@ -201,6 +218,273 @@ export function hslToHex(h: number, s: number, l: number): string {
   return `#${hex(f(0))}${hex(f(8))}${hex(f(4))}`.toUpperCase();
 }
 
+function rollRandomCustomization(
+  seed: string,
+  current: RobotCustomization,
+  travas: ReadonlySet<SlotId>,
+): { readonly custom: RobotCustomization; readonly archetypeLabel: string } {
+  const rng = createComponentRng(seed, 'estudio', GENERATOR_VERSION, 'aleatorio-custom');
+  const round2 = (v: number): number => Math.round(v * 100) / 100;
+
+  const planPool: readonly BodyPlan[] = [
+    'humanoide',
+    'humanoide',
+    'humanoide',
+    'ave',
+    'quadrupede',
+    'aranha',
+    'centopeia',
+    'centauro',
+    'tanque',
+    'hover',
+  ];
+  const plano: BodyPlan = travas.has('tronco') ? current.tronco.plano : rng.pickOne(planPool);
+
+  let locomocao: LegLocomotion;
+  let pe: FootType;
+  if (travas.has('pernaEsquerda') || travas.has('pernaDireita')) {
+    locomocao = current.pernas.locomocao;
+    pe = current.pernas.pe;
+  } else if (plano === 'humanoide') {
+    locomocao = rng.pickOne<LegLocomotion>([
+      'bipede',
+      'bipede',
+      'foguete',
+      'tentaculos',
+      'cauda_cobra',
+      'sereia',
+      'mola',
+      'monoroda',
+      'ave_reversa',
+    ]);
+    pe =
+      locomocao === 'ave_reversa'
+        ? rng.pickOne<FootType>(['galinha', 'ave_rapina', 'garra'])
+        : rng.pickOne<FootType>(['bota', 'garra', 'macaco', 'pata_fera', 'casco', 'palmateado']);
+  } else if (plano === 'hover') {
+    locomocao = rng.pickOne<LegLocomotion>(['flutuante', 'anel_orbital', 'espiral_energia', 'pods_flutuantes']);
+    pe = 'bota';
+  } else if (plano === 'tanque') {
+    locomocao = rng.pickOne<LegLocomotion>(['esteira', 'rodas']);
+    pe = 'bota';
+  } else if (plano === 'ave') {
+    locomocao = 'ave_reversa';
+    pe = rng.pickOne<FootType>(['galinha', 'ave_rapina', 'palmateado', 'garra']);
+  } else if (plano === 'quadrupede') {
+    locomocao = 'quadrupede';
+    pe = rng.pickOne<FootType>(['pata_fera', 'garra', 'casco']);
+  } else if (plano === 'aranha') {
+    locomocao = 'aranha';
+    pe = 'garra';
+  } else if (plano === 'centopeia') {
+    locomocao = 'centopeia';
+    pe = 'garra';
+  } else {
+    locomocao = 'centauro';
+    pe = rng.pickOne<FootType>(['casco', 'pata_fera', 'garra']);
+  }
+
+  const segmentosColuna =
+    plano === 'centopeia'
+      ? travas.has('tronco')
+        ? current.tronco.segmentosColuna
+        : rng.nextInt(4, 6)
+      : 5;
+
+  const torsoCustom = travas.has('tronco')
+    ? current.tronco
+    : {
+        plano,
+        largura: round2(rng.nextRange(0.84, 1.16)),
+        profundidade: round2(rng.nextRange(0.88, 1.14)),
+        postura: plano === 'ave' ? rng.nextInt(8, 22) : plano === 'humanoide' ? rng.nextInt(-6, 10) : 0,
+        aberturaOmbros: round2(plano === 'centopeia' ? 0.72 : rng.nextRange(0.82, 1.14)),
+        alturaOmbros: round2(rng.nextRange(-0.02, 0.03)),
+        anguloOmbros: rng.nextInt(-6, 10),
+        aberturaQuadris: round2(rng.nextRange(0.86, 1.14)),
+        segmentosColuna,
+      };
+
+  const pickWeaponArm = (): { readonly modo: ArmMode; readonly mao: HandType; readonly comprimento: number; readonly grossura: number } => {
+    const modo = rng.pickOne<ArmMode>([
+      'padrao',
+      'lamina',
+      'serra',
+      'bazooka',
+      'canhao',
+      'martelo',
+      'broca',
+      'escudo',
+      'pinca',
+      'membro',
+    ]);
+    const mao = rng.pickOne<HandType>(['punho', 'luva', 'garra', 'macaco', 'pinca']);
+    return {
+      modo,
+      mao,
+      comprimento: round2(rng.nextRange(0.92, 1.14)),
+      grossura: round2(rng.nextRange(0.9, 1.15)),
+    };
+  };
+
+  let bracoDireito = current.bracoDireito;
+  let bracoEsquerdo = current.bracoEsquerdo;
+  if (!travas.has('bracoDireito') || !travas.has('bracoEsquerdo')) {
+    let pairR = pickWeaponArm();
+    let pairL = rng.nextBoolean(0.45) ? pairR : pickWeaponArm();
+    if (plano === 'quadrupede') {
+      pairR = { modo: 'pata', mao: 'padrao', comprimento: round2(rng.nextRange(0.96, 1.08)), grossura: round2(rng.nextRange(0.96, 1.12)) };
+      pairL = pairR;
+    } else if (plano === 'aranha') {
+      pairR = { modo: 'pedipalpo', mao: 'padrao', comprimento: round2(rng.nextRange(0.82, 0.96)), grossura: round2(rng.nextRange(0.88, 1.02)) };
+      pairL = pairR;
+    } else if (plano === 'centopeia') {
+      const m = rng.pickOne<ArmMode>(['pinca', 'pedipalpo']);
+      pairR = { modo: m, mao: m === 'pinca' ? 'pinca' : 'padrao', comprimento: round2(rng.nextRange(0.84, 0.96)), grossura: round2(rng.nextRange(0.9, 1.05)) };
+      pairL = pairR;
+    } else if (plano === 'ave' && rng.nextBoolean(0.6)) {
+      pairR = { modo: 'asa', mao: 'padrao', comprimento: round2(rng.nextRange(0.96, 1.15)), grossura: 1 };
+      pairL = pairR;
+    }
+    if (!travas.has('bracoDireito')) bracoDireito = pairR;
+    if (!travas.has('bracoEsquerdo')) bracoEsquerdo = pairL;
+  }
+
+  const headCustom = travas.has('cabeca')
+    ? current.cabeca
+    : (() => {
+        const skullPool: readonly SkullShape[] =
+          plano === 'aranha' || plano === 'centopeia'
+            ? ['aracnideo', 'redondo', 'quadrado']
+            : plano === 'ave'
+              ? ['bico', 'redondo']
+              : plano === 'quadrupede'
+                ? ['focinho', 'quadrado']
+                : ['padrao', 'redondo', 'quadrado', 'focinho', 'bico', 'torre'];
+        const cranio = rng.pickOne(skullPool);
+        const olhosQtd =
+          plano === 'aranha'
+            ? rng.pickOne<EyeCountOption>(['6', '8'])
+            : plano === 'centopeia'
+              ? rng.pickOne<EyeCountOption>(['4', '6'])
+              : rng.pickOne<EyeCountOption>(['1', '2', '2', '3', '4']);
+        const olhosForma =
+          plano === 'aranha' || plano === 'centopeia'
+            ? rng.pickOne<EyeShape>(['composto', 'redondo', 'pedunculo'])
+            : rng.pickOne<EyeShape>(['visor', 'redondo', 'fenda', 'composto']);
+        const boca =
+          cranio === 'bico'
+            ? rng.pickOne<MouthType>(['bico_galinha', 'bico_rapina'])
+            : plano === 'aranha' || plano === 'centopeia'
+              ? 'queliceras'
+              : cranio === 'focinho'
+                ? rng.pickOne<MouthType>(['presas', 'mandibula'])
+                : rng.pickOne<MouthType>(['grade', 'mandibula', 'presas', 'nenhuma', 'tromba']);
+        const chifre =
+          plano === 'aranha' || plano === 'centopeia'
+            ? rng.pickOne<HornType>(['nenhum', 'pincas'])
+            : rng.pickOne<HornType>(['nenhum', 'nenhum', 'unico', 'duplo', 'curvo', 'besouro', 'pincas', 'galhada']);
+        const orelha =
+          plano === 'aranha' || plano === 'centopeia'
+            ? rng.pickOne<EarType>(['antena', 'nenhuma'])
+            : rng.pickOne<EarType>(['nenhuma', 'pontuda', 'redonda', 'grande', 'antena']);
+        const crista =
+          plano === 'ave'
+            ? rng.pickOne<CrestType>(['crista_galinha', 'pluma', 'moicano'])
+            : plano === 'aranha' || plano === 'centopeia'
+              ? 'nenhuma'
+              : rng.pickOne<CrestType>(['nenhuma', 'nenhuma', 'moicano', 'juba', 'gola', 'pluma', 'crista_galinha']);
+        return {
+          escalaX: round2(rng.nextRange(0.9, 1.14)),
+          escalaY: round2(rng.nextRange(plano === 'centopeia' || plano === 'aranha' ? 0.78 : 0.9, 1.12)),
+          escalaZ: round2(rng.nextRange(0.92, 1.14)),
+          cranio,
+          olhosQtd,
+          olhosForma,
+          olhosTamanho: round2(rng.nextRange(0.9, 1.2)),
+          olhosAbertura: round2(rng.nextRange(0.9, 1.18)),
+          boca,
+          chifre,
+          chifreTamanho: round2(rng.nextRange(0.9, 1.25)),
+          orelha,
+          crista,
+        };
+      })();
+
+  const isSerpentine = locomocao === 'cauda_cobra' || locomocao === 'sereia';
+  const tailTipo: TailType = isSerpentine
+    ? 'nenhuma'
+    : plano === 'ave'
+      ? rng.pickOne<TailType>(['leque_penas', 'nenhuma'])
+      : plano === 'aranha'
+        ? rng.pickOne<TailType>(['nenhuma', 'nenhuma', 'escorpiao'])
+        : plano === 'centopeia'
+          ? rng.pickOne<TailType>(['lamina', 'escorpiao', 'mecanica'])
+          : rng.nextBoolean(0.62)
+            ? rng.pickOne<TailType>(['felina', 'reptil', 'mecanica', 'escorpiao', 'preensil', 'clava', 'lamina'])
+            : 'nenhuma';
+
+  const wingChance = plano === 'ave' || locomocao === 'foguete' || plano === 'hover' ? 0.55 : plano === 'aranha' || plano === 'centopeia' || plano === 'tanque' ? 0.05 : 0.3;
+  const wingTipo: WingType = rng.nextBoolean(wingChance)
+    ? rng.pickOne<WingType>(['penas', 'membrana', 'inseto', 'elitro', 'jato'])
+    : 'nenhuma';
+
+  const podChance = plano === 'aranha' || plano === 'centopeia' ? 0.08 : 0.55;
+  const podTipo: BackPodType = rng.nextBoolean(podChance)
+    ? rng.pickOne<BackPodType>(['mochila', 'propulsor', 'tanque', 'radar', 'canhao_dorsal', 'capa'])
+    : 'nenhum';
+
+  const pernasCustom =
+    travas.has('pernaEsquerda') || travas.has('pernaDireita')
+      ? current.pernas
+      : {
+          locomocao,
+          pe,
+          dedos: rng.pickOne([2, 3, 4] as const),
+          tamanhoGarra: round2(rng.nextRange(0.9, 1.25)),
+        };
+
+  const labelByLoc: Partial<Record<LegLocomotion, string>> = {
+    cauda_cobra: 'Serpente',
+    sereia: 'Tritão',
+    tentaculos: 'Kraken',
+    foguete: 'Valkíria',
+    mola: 'Saltador',
+    monoroda: 'Ciclone',
+    flutuante: 'Espectro',
+    anel_orbital: 'Orbe',
+    espiral_energia: 'Vórtice',
+    pods_flutuantes: 'Drone',
+    esteira: 'Blindado',
+    rodas: 'Interceptor',
+  };
+  const labelByPlan: Record<BodyPlan, string> = {
+    humanoide: 'Mecha',
+    ave: 'Ave',
+    quadrupede: 'Fera',
+    aranha: 'Aracno',
+    centopeia: 'Miriápode',
+    centauro: 'Centauro',
+    tanque: 'Tanque',
+    hover: 'Hover',
+  };
+  const archetypeLabel = labelByLoc[locomocao] ?? labelByPlan[plano];
+
+  return {
+    archetypeLabel,
+    custom: resolveCustomization({
+      tronco: torsoCustom,
+      cabeca: headCustom,
+      cauda: { tipo: tailTipo, comprimento: round2(rng.nextRange(0.85, 1.25)), curva: round2(rng.nextRange(-0.25, 0.35)) },
+      asas: { tipo: wingTipo, envergadura: round2(rng.nextRange(0.9, 1.25)) },
+      dorso: { tipo: podTipo },
+      bracoDireito,
+      bracoEsquerdo,
+      pernas: pernasCustom,
+    }),
+  };
+}
+
 function apply(state: StudioState, command: StudioCommand): StudioState | string {
   const { recipe } = state;
   switch (command.type) {
@@ -213,6 +497,33 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
     }
     case 'robo.proximaSeed':
       return apply({ ...state, seed: generateNextDeterministicSeed(state.seed, 1) }, { type: 'robo.sortear' });
+    case 'robo.gerarAleatorio': {
+      const seed = command.seed?.trim() || generateNextDeterministicSeed(state.seed, 1);
+      const rng = createComponentRng(seed, 'estudio', GENERATOR_VERSION, 'aleatorio-chassi');
+      const curApp = appearanceOf(recipe);
+      const { custom, archetypeLabel } = rollRandomCustomization(seed, curApp.personalizacao, state.travas);
+      const chassi: ChassisId = custom.tronco.plano === 'humanoide' ? rng.pickOne<ChassisId>(['larga', 'esguia']) : 'larga';
+      const nome = `${archetypeLabel} #${seed.slice(-4)}`;
+      const rolled = rollRobot(seed, chassi, nome);
+      const pecas = { ...rolled.pecas };
+      for (const slot of state.travas) pecas[slot] = recipe.pecas[slot];
+      const nearProp = (key: ProportionKey): number => {
+        const [min, max] = PROPORTION_RANGE[key];
+        const span = max - min;
+        const center = DEFAULT_PROPORTIONS[key];
+        return clampProportion(key, Math.round((center + rng.nextRange(-span * 0.14, span * 0.14)) * 100) / 100);
+      };
+      const proporcoes = {} as Record<ProportionKey, number>;
+      for (const key of PROPORTION_KEYS) proporcoes[key] = nearProp(key);
+      const aparencia: Appearance = {
+        ...curApp,
+        cores: randomPalette(seed),
+        coresPorEncaixe: {},
+        proporcoes,
+        personalizacao: custom,
+      };
+      return { ...state, seed, recipe: { ...rolled, nome, chassi, pecas, aparencia } };
+    }
     case 'robo.familia': {
       const base = familyRecipe(command.familia, state.seed);
       const pecas = { ...base.pecas };

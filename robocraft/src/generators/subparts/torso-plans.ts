@@ -218,7 +218,6 @@ export function buildBodyPlanTorso(sketch: PartSketch, _options: BodyBuildOption
       const count = torso.segmentosColuna;
       const step = 0.22;
       const zStart = ((count - 1) * step) / 2;
-      pushCylinder(r.junta, { center: [0, 0.11, 0], length: count * step + 0.04, radiusBottom: 0.058, radiusTop: 0.058, sides: sides(sketch, 12), axis: 'z' });
       for (let i = 0; i < count; i += 1) {
         const z = zStart - i * step;
         const taper = 1 - Math.abs(i / Math.max(1, count - 1) - 0.35) * 0.22;
@@ -227,6 +226,10 @@ export function buildBodyPlanTorso(sketch: PartSketch, _options: BodyBuildOption
         pushEllipsoid(r.placa, { center: [0, 0.125, z], radii: [w, h, 0.112], exponent: 0.6 });
         // Placa dorsal sobreposta (tergito de centopeia)
         pushEllipsoid(r.acento, { center: [0, 0.185 * taper + 0.02, z - 0.01], radii: [w * 0.94, 0.044, 0.095], dome: true, exponent: 0.58 });
+        // Conector articulado entre este segmento e o próximo (flexiona junto na onda S sem haste rígida atravessando!)
+        if (i + 1 < count) {
+          pushCylinder(r.junta, { center: [0, 0.115, z - step * 0.5], length: step * 0.72, radiusBottom: 0.056 * taper, radiusTop: 0.056 * taper, sides: sides(sketch, 10), axis: 'z' });
+        }
         if (sketch.lod === 0) {
           // Crista dorsal articulada + espiráculos laterais luminosos + anel fole entre segmentos!
           pushFrustum(r.junta, { center: [0, 0.22 * taper + 0.03, z - 0.01], length: 0.068, axis: 'z', bottom: [0.046, 0.026], top: [0.028, 0.018] });
@@ -366,20 +369,30 @@ export function buildPelvicTail(sketch: PartSketch, tail: TailCustom): void {
   }
 
   if (tail.tipo === 'escorpiao') {
-    // Cauda de escorpião: arco contínuo blindado + placas dorsais segmentadas + bulbo de veneno + ferrão curvo!
+    // Cauda de escorpião ampliada (~55%+ maior e bem mais alta):
+    // Sobe por trás do jetpack/asas e arqueia BEM ACIMA da cabeça/chifres com ferrão ameaçador sem nunca atravessar o crânio!
     const pts: Vec3[] = [
       [0, 0, 0.008],
-      [0, 0.04 * len, -0.18 * len],
-      [0, 0.24 * len, -0.3 * len],
-      [0, 0.48 * len, -0.28 * len],
-      [0, 0.64 * len, -0.1 * len],
-      [0, 0.61 * len, 0.08 * len],
+      [0, 0.08 * len, -0.26 * len],
+      [0, 0.36 * len, -0.46 * len],
+      [0, 0.72 * len, -0.48 * len],
+      [0, 1.04 * len, -0.32 * len],
+      [0, 1.18 * len, -0.08 * len],
+      [0, 1.12 * len, 0.14 * len],
     ];
-    const ws = [0.068, 0.058, 0.05, 0.044, 0.04, 0.048];
+    const ws = [0.092, 0.084, 0.076, 0.068, 0.062, 0.058, 0.066];
+
+    // Capuz blindado na raiz pélvica da cauda
     if (sketch.lod === 0) {
+      pushFrustum(r.placa, {
+        center: [0, 0.02, -0.05],
+        length: 0.092,
+        bottom: [0.115, 0.105],
+        top: [0.086, 0.084],
+      });
       pushCurvedLoft(r.placa, {
         points: pts,
-        radii: ws.map((w) => [w * 0.5, w * 0.46] as const),
+        radii: ws.map((w) => [w * 0.52, w * 0.48] as const),
         subdivisions: 4,
         segments: 14,
         exponent: 0.62,
@@ -387,42 +400,61 @@ export function buildPelvicTail(sketch: PartSketch, tail: TailCustom): void {
       for (let i = 1; i < pts.length - 1; i += 1) {
         const p = pts[i]!;
         const wi = ws[i]!;
-        pushJointDrum(sketch, p, wi * 1.24, wi * 0.56, 'x');
+        pushJointDrum(sketch, p, wi * 1.32, wi * 0.58, 'x');
+        // Placa dorsal segmentada do metassoma (carapaça sobreposta)
         pushFrustum(r.acento, {
-          center: [0, p[1] + wi * 0.36, p[2] - wi * 0.18],
-          length: 0.038,
-          bottom: [wi * 0.78, 0.054],
-          top: [wi * 0.42, 0.032],
+          center: [0, p[1] + wi * 0.4, p[2] - wi * 0.22],
+          length: 0.048,
+          bottom: [wi * 0.88, 0.072],
+          top: [wi * 0.48, 0.042],
         });
+        // Aletas/espinhos laterais energéticos nos segmentos superiores
+        if (i >= 2 && i <= 5) {
+          for (const s of [-1, 1]) {
+            pushBox(r.junta, [s * wi * 0.58, p[1] + wi * 0.06, p[2] - wi * 0.06], [0.018, 0.032, 0.052]);
+          }
+        }
       }
     } else {
       for (let i = 0; i + 1 < pts.length; i += 1) {
         const a = pts[i]!;
         const b = pts[i + 1]!;
         pushBeam(i % 2 === 0 ? r.placa : r.acento, a, b, [ws[i]!, ws[i]!], [ws[i + 1]!, ws[i + 1]!]);
-        if (hi && i > 0) pushEllipsoid(r.junta, { center: a, radii: [ws[i]! * 0.56, ws[i]! * 0.56, ws[i]! * 0.56] });
+        if (hi && i > 0) pushEllipsoid(r.junta, { center: a, radii: [ws[i]! * 0.58, ws[i]! * 0.58, ws[i]! * 0.58] });
       }
     }
+
+    // Bulbo de veneno (telson) ampliado + núcleo bioluminescente + ferrão curvo longo!
     const bulb = pts[pts.length - 1]!;
-    pushEllipsoid(r.acento, { center: bulb, radii: [0.038, 0.038, 0.048], exponent: 0.72 });
+    pushEllipsoid(r.acento, { center: bulb, radii: [0.052, 0.05, 0.068], exponent: 0.7 });
     if (sketch.lod === 0) {
+      // Anel blindado na base do telson + glândulas laterais brilhantes
+      pushJointDrum(sketch, [0, bulb[1] + 0.014, bulb[2] - 0.045], 0.076, 0.032, 'x');
+      for (const s of [-1, 1]) {
+        pushEllipsoid(r.emissivo, {
+          center: [s * 0.044, bulb[1], bulb[2] + 0.008],
+          radii: [0.014, 0.02, 0.032],
+        });
+      }
       pushCurvedLoft(r.emissivo, {
         points: [
-          bulb,
-          [0, bulb[1] + 0.005, bulb[2] + 0.075 * len],
-          [0, bulb[1] - 0.052, bulb[2] + 0.15 * len],
+          [0, bulb[1] + 0.004, bulb[2] + 0.028],
+          [0, bulb[1] + 0.018, bulb[2] + 0.125 * len],
+          [0, bulb[1] - 0.028, bulb[2] + 0.215 * len],
+          [0, bulb[1] - 0.115, bulb[2] + 0.255 * len],
         ],
         radii: [
-          [0.015, 0.015],
+          [0.022, 0.022],
+          [0.016, 0.016],
           [0.01, 0.01],
-          [0.002, 0.002],
+          [0.0025, 0.0025],
         ],
         subdivisions: 3,
         segments: 10,
-        exponent: 0.75,
+        exponent: 0.72,
       });
     } else {
-      pushBeam(r.emissivo, bulb, [0, bulb[1] - 0.045, bulb[2] + 0.145 * len], [0.024, 0.024], [0.003, 0.003]);
+      pushBeam(r.emissivo, bulb, [0, bulb[1] - 0.095, bulb[2] + 0.24 * len], [0.034, 0.034], [0.004, 0.004]);
     }
     return;
   }

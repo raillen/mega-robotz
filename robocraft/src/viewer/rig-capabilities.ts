@@ -587,10 +587,10 @@ function locomotionCopy(p: LocomotionProfile): {
     case 'quadrupede':
       return {
         idle: 'Respiração de predador nas 4 patas, foco frontal e cauda alerta',
-        walkLabel: 'Trote Quadrúpede',
-        walkDesc: 'Trote diagonal sincronizado (dianteira D + traseira E) e coluna estável',
+        walkLabel: 'Passo Quadrúpede',
+        walkDesc: 'Passo em sequência lateral de 4 tempos (TE→DE→TD→DD) com transferência de peso',
         runLabel: 'Galope Feral',
-        runDesc: 'Galope em saltos com flexão da coluna, pares sincronizados e cauda estendida',
+        runDesc: 'Galope rotativo com flexão/extensão da coluna, fase aérea e cabeça estabilizada',
         jumpLabel: 'Bote Predatório',
         jumpDesc: 'Agachamento de caça e bote longo projetando as 4 patas',
       };
@@ -606,13 +606,13 @@ function locomotionCopy(p: LocomotionProfile): {
       };
     case 'centopeia':
       return {
-        idle: 'Segmentos ondulando em repouso com forcípulas e antenas ativas',
+        idle: 'Postura rente ao solo com forcípulas atentas e leve respiração nos segmentos',
         walkLabel: 'Onda Metacrônica',
-        walkDesc: 'Onda progressiva pelas múltiplas pernas com coleio lateral do corpo',
-        runLabel: 'Avanço Sinuoso',
-        runDesc: 'Deslizamento rápido em S com alta frequência das pernas segmentadas',
+        walkDesc: 'Tronco estável com onda retrógrada real pelas pernas formando grupos de apoio',
+        runLabel: 'Arrancada Sinuosa',
+        runDesc: 'Corrida veloz em onda S lateral ao longo dos segmentos com cabeça estabilizada',
         jumpLabel: 'Bote Erguido',
-        jumpDesc: 'Ergue a parte dianteira em arco e projeta o corpo para frente',
+        jumpDesc: 'Ergue os segmentos dianteiros em arco e projeta o corpo para frente',
       };
     case 'centauro':
       return {
@@ -666,23 +666,23 @@ function locomotionCopy(p: LocomotionProfile): {
       };
     case 'tentaculos':
       return {
-        idle: 'Tentáculos ondulando em círculo sustentando o manto',
-        walkLabel: 'Rastejo Abissal',
-        walkDesc: 'Ondulação coordenada dos 8 tentáculos puxando o corpo à frente',
-        runLabel: 'Avanço de Tentáculos',
-        runDesc: 'Impulso rápido ondulatório com tentáculos chicoteando para trás',
-        jumpLabel: 'Impulso de Jato',
-        jumpDesc: 'Recolhe os tentáculos num salto elástico e abre ao pousar',
+        idle: 'Flutuação abissal com respiração do manto e pontas exploratórias independentes',
+        walkLabel: 'Rastejo Polipodal',
+        walkDesc: 'Propagação de curvatura pelos 8 tentáculos (base→ponta) com ventosas alternadas puxando o manto',
+        runLabel: 'Propulsão a Jato',
+        runDesc: 'Pulso do sifão em postura de torpedo com todos os 8 tentáculos alinhados para trás',
+        jumpLabel: 'Impulso de Sifão',
+        jumpDesc: 'Abre os tentáculos em guarda-chuva, dispara jato vertical e desce planando',
       };
     case 'cobra':
       return {
-        idle: 'Cauda espiralada sustentando o torso em balanço hipnótico',
-        walkLabel: 'Serpentear',
-        walkDesc: 'Deslizamento lateral contínuo em curva S sem pés',
-        runLabel: 'Avanço Serpentino',
-        runDesc: 'Ondulação rápida rente ao solo em perseguição ágil',
+        idle: 'Corpo serpentino enrolado em S rente ao solo com chocalho alerta',
+        walkLabel: 'Deslize Serpente',
+        walkDesc: 'Ondulação lateral viajante (cabeça → cauda) no plano do solo com cabeça estabilizada',
+        runLabel: 'Investida Ofídica',
+        runDesc: 'Serpenteio rápido e amplo rente ao solo em ataque baixo com chocalho vibrante',
         jumpLabel: 'Bote de Serpente',
-        jumpDesc: 'Enrola a cauda como mola e projeta o torso num bote veloz',
+        jumpDesc: 'Enrola a cauda como mola e desenrola o corpo em bote veloz',
       };
     case 'mola':
       return {

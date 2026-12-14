@@ -393,7 +393,13 @@ function buildEyes(
           // Sobrancelha superior expressiva (acento) moldando o olhar determinado
           pushBeam(sketch.regions.acento, [xIn - side * 0.004, visorY + 0.011, zIn + 0.002], [xOut, visorY + 0.026, zOut + 0.001], [0.013, 0.012], [0.009, 0.01]);
         } else {
-          pushBeam(glow, [xIn, visorY - 0.006, zIn], [xOut, visorY + 0.012, zOut], [0.032, 0.015], [0.016, 0.015]);
+          pushBeam(
+            glow,
+            [xIn, visorY - 0.006, zIn - 0.008],
+            [xOut, visorY + 0.012, zOut - 0.008],
+            [0.032, 0.024],
+            [0.016, 0.022],
+          );
         }
       }
       if (sketch.lod === 0) {
@@ -413,7 +419,7 @@ function buildEyes(
       for (const side of [-1, 1]) {
         const ex = cx + side * skullW * 0.27;
         const ez = faceAt(ex, visorY);
-        pushOpticLens(sketch, [ex, visorY, Math.min(0.192, ez + 0.006)], r * 0.98, 0.022, 'z', 1);
+        pushOpticLens(sketch, [ex, visorY, Math.min(0.188, ez - 0.004)], r * 0.98, 0.028, 'z', 1);
         if (sketch.lod === 0) {
           pushBeam(
             sketch.regions.acento,
@@ -436,7 +442,7 @@ function buildEyes(
           exponent: 0.68,
         });
       }
-      pushOpticLens(sketch, [cx, visorY, Math.min(0.194, frontZ + 0.008)], r, 0.022, 'z', 1);
+      pushOpticLens(sketch, [cx, visorY, Math.min(0.19, frontZ - 0.002)], r, 0.028, 'z', 1);
       return frontZ + 0.022;
     }
   }
