@@ -133,16 +133,32 @@ export function partPalette(appearance: Appearance, slot: SlotId, partFamily: Vi
   return { ...base, ...appearance.cores, ...(appearance.coresPorEncaixe[slot] ?? {}) };
 }
 
+/** Fator sutil de volume lateral/profundidade do tronco conforme o nível de blindagem equipada. */
+export function armorBulkFactor(tier: RobotCustomization['tronco']['blindagem']): number {
+  switch (tier) {
+    case 'leve':
+      return 0.95;
+    case 'reforcada':
+      return 1.06;
+    case 'pesada':
+      return 1.12;
+    case 'padrao':
+    default:
+      return 1.0;
+  }
+}
+
 /** Escala (x, y, z) de uma peça pelas proporções e personalização fina. */
 export function partScale(slot: SlotId, p: Proportions, custom: RobotCustomization = DEFAULT_CUSTOMIZATION): Vec3 {
   const h = p.altura;
+  const armorBulk = armorBulkFactor(custom.tronco.blindagem);
   switch (slot) {
     case 'cabeca':
       return [p.cabeca * custom.cabeca.escalaX, p.cabeca * custom.cabeca.escalaY, p.cabeca * custom.cabeca.escalaZ];
     case 'tronco':
-      return [p.ombros * custom.tronco.largura, p.tronco * h, custom.tronco.profundidade];
+      return [p.ombros * custom.tronco.largura * armorBulk, p.tronco * h, custom.tronco.profundidade * armorBulk];
     case 'acessorio':
-      return [p.ombros * custom.tronco.largura, h, custom.tronco.profundidade];
+      return [p.ombros * custom.tronco.largura * armorBulk, h, custom.tronco.profundidade * armorBulk];
     case 'bracoDireito': {
       const a = custom.bracoDireito;
       return [p.membros * a.grossura, p.bracos * h * a.comprimento, p.membros * a.grossura];

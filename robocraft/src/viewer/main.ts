@@ -36,6 +36,7 @@ import {
   createViewport,
   type AnimationId,
   type AnimationOption,
+  type FocusTarget,
   type Theme,
   type ViewName,
 } from './viewport.ts';
@@ -501,6 +502,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `plano corpo ${BODY_PLAN_LABELS[plan]} ${plan}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { tronco: { plano: plan } } });
+        viewport?.focusPart('tronco');
         panel.setTab('corpo', 'corpo-plano');
       },
     });
@@ -513,6 +515,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `locomocao pernas ${LEG_LOCOMOTION_LABELS[loco]} ${loco}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { pernas: { locomocao: loco } } });
+        viewport?.focusPart('pernas');
         panel.setTab('corpo', 'corpo-locomocao');
       },
     });
@@ -526,6 +529,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `cauda rabo ${TAIL_TYPE_LABELS[tail]} ${tail}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { cauda: { tipo: tail } } });
+        viewport?.focusPart('cauda');
         panel.setTab('corpo', 'corpo-cauda');
       },
     });
@@ -539,6 +543,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `asa asas voo ${WING_TYPE_LABELS[wing]} ${wing}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { asas: { tipo: wing } } });
+        viewport?.focusPart('asas');
         panel.setTab('corpo', 'corpo-asas');
       },
     });
@@ -552,6 +557,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `dorso mochila capa jetpack ${BACK_POD_LABELS[pod]} ${pod}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { dorso: { tipo: pod } } });
+        viewport?.focusPart('dorso');
         panel.setTab('corpo', 'corpo-dorso');
       },
     });
@@ -565,6 +571,7 @@ function buildSearchIndex(): SearchEntry[] {
       keywords: `arma braco combate ${ARM_MODE_LABELS[mode]} ${mode}`,
       run: () => {
         studio.dispatch({ type: 'personalizacao.definir', patch: { bracoDireito: { modo: mode } } });
+        viewport?.focusPart('bracoDireito');
         panel.setTab('armas', 'armas-modo');
       },
     });
@@ -645,17 +652,36 @@ searchInput.addEventListener('keydown', (event) => {
   }
 });
 
+function resetAllToDefault(): void {
+  sound.playUiClick();
+  lod = 0;
+  panel.resetUiState();
+  studio.dispatch({ type: 'robo.restaurar' });
+  if (viewport) {
+    viewport.setOptions({
+      estilo: 'pbr',
+      pontos: false,
+      envelopes: false,
+      contorno: renderStyleMeta('pbr').defaultOutline,
+    });
+    viewport.setAnimation('parado');
+    viewport.setAnimSpeed(1.0);
+    viewport.setWind(1.0);
+    viewport.setTurntable(false);
+    viewport.setSelfCollision(true);
+    viewport.setShowSkeleton(false);
+    viewport.reframe();
+  }
+  refresh();
+  toast('Robô e ajustes restaurados ao padrão.');
+}
+
 // ---------- Botões globais ----------
 el('btn-random').addEventListener('click', () => {
   sound.playRandomize();
   studio.dispatch({ type: 'robo.gerarAleatorio' });
 });
-el('btn-reset-top').addEventListener('click', () => {
-  sound.playUiClick();
-  studio.dispatch({ type: 'personalizacao.padrao' });
-  studio.dispatch({ type: 'proporcao.padrao' });
-  toast('Robô restaurado ao padrão.');
-});
+el('btn-reset-top').addEventListener('click', resetAllToDefault);
 el('btn-export-top').addEventListener('click', exportGlbNow);
 el('btn-undo').addEventListener('click', () => {
   sound.playUiClick();
@@ -870,6 +896,8 @@ const panel = createPanel(el('side-panel'), studio, toast, {
   rigStats: () => viewport?.rigStats() ?? null,
   getShader: () => viewport?.options().estilo ?? 'pbr',
   setShader: (style) => setShader(style, false),
+  focusPart: (target) => viewport?.focusPart(target),
+  onResetAll: resetAllToDefault,
   sound,
 });
 
@@ -895,8 +923,11 @@ function refresh(): void {
   setTab: (next: TabId, sectionId?: string) => panel.setTab(next, sectionId),
   setPart: (slot: keyof Robot['recipe']['pecas'], modelo: string) => studio.dispatch({ type: 'peca.trocar', slot, modelo }),
   randomize: () => studio.dispatch({ type: 'robo.gerarAleatorio' }),
+  resetAll: resetAllToDefault,
   setView: (view: ViewName) => viewport?.setView(view),
   focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
+  focusPart: (target: FocusTarget) => viewport?.focusPart(target),
+  focusState: () => viewport?.focusState() ?? null,
   reframe: () => viewport?.reframe(),
   setAnimation: (id: AnimationId) => setAnimationMode(id, false),
   availableAnimations: () => currentAvailableAnimations().map((a) => ({ id: a.id, label: a.label, badge: a.badge })),

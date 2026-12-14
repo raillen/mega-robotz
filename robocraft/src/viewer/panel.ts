@@ -29,6 +29,8 @@ import {
 } from '../model/contract.ts';
 import {
   ARCHETYPE_PRESETS,
+  ARMOR_TIERS,
+  ARMOR_TIER_LABELS,
   ARM_MODES,
   ARM_MODE_LABELS,
   BACK_POD_LABELS,
@@ -60,6 +62,7 @@ import {
   WING_TYPES,
   WING_TYPE_LABELS,
   type ArmMode,
+  type ArmorTier,
   type BackPodType,
   type BodyPlan,
   type CrestType,
@@ -110,9 +113,10 @@ import {
   type AnimationOption,
 } from './rig.ts';
 import { familyThumb, partThumb, presetThumb } from './thumbs.ts';
-import type { RigStats } from './viewport.ts';
+import type { FocusTarget, RigStats } from './viewport.ts';
 import {
   armModeArt,
+  armorTierArt,
   backPodArt,
   bodyPlanArt,
   finishArt,
@@ -145,8 +149,13 @@ const PRESET_FILTER: Readonly<Record<string, Exclude<ModelFilterId, 'todos' | 'c
   centopeia_blindada: 'multipiernas',
   centauro_aco: 'multipiernas',
   kraken_abissal: 'multipiernas',
+  escorpiao_blindado: 'multipiernas',
   falcao_foguete: 'combate',
   serra_bazooka: 'combate',
+  tanque_blindado: 'combate',
+  corredor_urbano: 'combate',
+  submarino_hidrojato: 'combate',
+  serafim_alado: 'combate',
 };
 
 const TABS: readonly { id: TabId; label: string; icon: Parameters<typeof icon>[0] }[] = [
@@ -363,6 +372,8 @@ export interface AnimationControls {
   readonly rigStats: () => RigStats | null;
   readonly getShader?: () => RenderStyle;
   readonly setShader?: (style: RenderStyle) => void;
+  readonly focusPart?: (target: FocusTarget) => void;
+  readonly onResetAll?: () => void;
   readonly sound?: SoundEngine;
 }
 
@@ -370,6 +381,7 @@ export interface Panel {
   readonly render: () => void;
   readonly setTab: (tab: TabId, sectionId?: string) => void;
   readonly getTab: () => TabId;
+  readonly resetUiState: () => void;
 }
 
 export function createPanel(
@@ -411,12 +423,58 @@ export function createPanel(
 
   robotName.addEventListener('change', () => run({ type: 'robo.nome', nome: robotName.value }));
   resetAllBtn?.addEventListener('click', () => {
-    run({ type: 'personalizacao.padrao' });
-    run({ type: 'proporcao.padrao' });
-    toast('Robô restaurado ao padrão.');
+    if (animControls?.onResetAll) {
+      animControls.onResetAll();
+    } else {
+      resetUiState();
+      run({ type: 'robo.restaurar' });
+      toast('Robô e ajustes restaurados ao padrão.');
+    }
   });
 
   const sound = animControls?.sound;
+
+  function inferFocusTarget(command: StudioCommand): FocusTarget | null {
+    switch (command.type) {
+      case 'personalizacao.definir': {
+        const p = command.patch;
+        if (p.cabeca) return 'cabeca';
+        if (p.bracoDireito) return 'bracoDireito';
+        if (p.bracoEsquerdo) return 'bracoEsquerdo';
+        if (p.pernas) return 'pernas';
+        if (p.cauda) return 'cauda';
+        if (p.asas) return 'asas';
+        if (p.dorso) return 'dorso';
+        if (p.tronco) return 'tronco';
+        return null;
+      }
+      case 'proporcao.definir': {
+        const k = command.chave;
+        if (k === 'cabecaEscala') return 'cabeca';
+        if (k === 'troncoLargura' || k === 'troncoAltura' || k === 'troncoProfundidade') return 'tronco';
+        if (k === 'bracoComprimento' || k === 'bracoGrossura') return activeArmSlot;
+        if (k === 'pernaComprimento' || k === 'pernaGrossura') return 'pernas';
+        return null;
+      }
+      case 'peca.trocar':
+        return command.slot === 'acessorio' ? 'dorso' : command.slot;
+      case 'cores.definir':
+      case 'cores.limpar':
+      case 'pbr.definir':
+      case 'pbr.preset':
+      case 'pbr.imagem':
+      case 'pbr.limpar':
+        if (command.slot) return command.slot === 'acessorio' ? 'dorso' : command.slot;
+        return null;
+      case 'robo.restaurar':
+      case 'robo.gerarAleatorio':
+      case 'personalizacao.preset':
+      case 'robo.familia':
+        return 'robo';
+      default:
+        return null;
+    }
+  }
 
   function run(command: StudioCommand, options?: DispatchOptions): void {
     const result = studio.dispatch(command, options);
@@ -424,6 +482,8 @@ export function createPanel(
       toast(result.message);
       return;
     }
+    const focus = inferFocusTarget(command);
+    if (focus) animControls?.focusPart?.(focus);
     if (options?.mergeKey) {
       sound?.playSliderTick();
     } else if (command.type === 'personalizacao.preset' || command.type === 'pbr.preset') {
@@ -873,6 +933,9 @@ export function createPanel(
         h('span', {}, `Mat. ×${det.fatorMaterial.toFixed(2)}`),
       );
 
+      const fis = peso.fisica;
+      const dmgPct = Math.round(fis.damageReduction * 100);
+
       return [
         h(
           'div',
@@ -888,6 +951,18 @@ export function createPanel(
         h('p', { class: 'hint' }, `${peso.classePesoSpec.resumo}`),
         h(
           'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Blindagem do chassi'),
+          visualCardGrid<ArmorTier>(
+            'Blindagem do chassi',
+            ARMOR_TIERS.map((tier) => ({ value: tier, label: ARMOR_TIER_LABELS[tier], art: armorTierArt(tier) })),
+            tr.blindagem,
+            (blindagem) => patchCustom({ tronco: { blindagem } }),
+            2,
+          ),
+        ),
+        h(
+          'div',
           { class: 'loco-profile-box' },
           h('div', { class: 'loco-profile-row' }, h('span', {}, 'Classe locomotora'), h('strong', {}, `${peso.locomocaoSpec.nome} (${peso.locomocaoSpec.nomeEn})`)),
           h('div', { class: 'loco-profile-row' }, h('span', {}, 'Terreno favorável'), h('strong', {}, peso.locomocaoSpec.terrenoFavoravel)),
@@ -896,6 +971,22 @@ export function createPanel(
             { class: 'loco-profile-row' },
             h('span', {}, 'Vulnerabilidade'),
             h('strong', { class: vulns.length > 0 ? 'vuln-text' : '' }, vulnText),
+          ),
+          h(
+            'div',
+            { class: 'loco-profile-row' },
+            h('span', {}, 'Física na animação'),
+            h(
+              'strong',
+              { class: `mono${peso.sobrecarga ? ' vuln-text' : ''}` },
+              `Vel\u00A0×${fis.animSpeedMultiplier.toFixed(2)} · Salto\u00A0×${fis.jumpHeightMultiplier.toFixed(2)} · Golpe\u00A0×${fis.meleeImpactMultiplier.toFixed(2)}`,
+            ),
+          ),
+          h(
+            'div',
+            { class: 'loco-profile-row' },
+            h('span', {}, 'Mitigação (Tank)'),
+            h('strong', { class: 'mono' }, `-${dmgPct}% dano recebido`),
           ),
         ),
         attrGrid,
@@ -1123,6 +1214,7 @@ export function createPanel(
       (next) => {
         sound?.playUiClick();
         activeArmSlot = next;
+        animControls?.focusPart?.(next);
         render();
       },
     );
@@ -1222,6 +1314,7 @@ export function createPanel(
         chip.addEventListener('click', () => {
           sound?.playUiClick();
           paintTarget = target;
+          animControls?.focusPart?.(target);
           render();
         });
         wrap.append(chip);
@@ -1669,11 +1762,35 @@ export function createPanel(
       h('div', { class: 'rig-stat' }, h('span', {}, 'Cauda (vértebras)'), h('strong', { class: 'mono' }, String(stats?.tailBoneCount ?? 0))),
     );
 
+    const peso = studio.robot().stats.peso;
+    const fis = peso.fisica;
+    const weightAnimBanner = h(
+      'div',
+      { class: 'loco-profile-box' },
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, `Peso (${peso.classePesoSpec.nome})`),
+        h('strong', { class: `mono${peso.sobrecarga ? ' vuln-text' : ''}` }, `${peso.detalhamento.totalKg.toFixed(0)}/${peso.detalhamento.capacidadeCargaKg} kg`),
+      ),
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, 'Modificador de peso'),
+        h(
+          'strong',
+          { class: 'mono' },
+          `Vel\u00A0×${fis.animSpeedMultiplier.toFixed(2)} · Salto\u00A0×${fis.jumpHeightMultiplier.toFixed(2)} · Golpe\u00A0×${fis.meleeImpactMultiplier.toFixed(2)}`,
+        ),
+      ),
+    );
+
     const profileSummary = `${stats?.profileLabel ?? profile.profileLabel} · ${available.length} ações`;
 
     return [
       section('anim-acoes', 'Animações biomecânicas', `${activeMeta.label} · ${profileSummary}`, () => [
         actionGrid,
+        weightAnimBanner,
         makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
         makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
       ]),
@@ -1792,5 +1909,12 @@ export function createPanel(
     }
   });
 
-  return { render, setTab, getTab: () => tab };
+  function resetUiState(): void {
+    paintTarget = 'robo';
+    pbrRegion = 'todas';
+    activeArmSlot = 'bracoDireito';
+    modelFilter = 'todos';
+  }
+
+  return { render, setTab, getTab: () => tab, resetUiState };
 }

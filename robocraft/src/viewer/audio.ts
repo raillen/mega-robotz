@@ -57,9 +57,11 @@ export function classifyFootstepKind(profile: LocomotionProfile): FootstepAudioK
       return 'hoof';
     case 'cobra':
     case 'tentaculos':
+    case 'aquatico':
       return 'slither';
     case 'ave':
     case 'quadrupede':
+    case 'voo_alado':
       return 'light';
     case 'humanoide':
     case 'macaco':
@@ -75,8 +77,8 @@ export function classifyThrusterMode(
   animation: AnimationId,
 ): ThrusterAudioMode {
   if (animation === 'parado') return 'off';
-  if (animation === 'voo' || profile === 'foguete') return 'jet';
-  if (profile === 'flutuante') return 'hover';
+  if (animation === 'voo' || profile === 'foguete' || profile === 'voo_alado') return 'jet';
+  if (profile === 'flutuante' || profile === 'aquatico') return 'hover';
   if (profile === 'tanque') return 'tank';
   if (hasWings && animation === 'pular') return 'jet';
   return 'off';

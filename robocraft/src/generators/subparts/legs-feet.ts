@@ -1343,4 +1343,56 @@ export function buildCustomLeg(
     addPoint(sketch, 'pe', [axisX, groundY, 0], [0, -1, 0]);
     return;
   }
+
+  if (locomotion === 'hidrojato') {
+    // PERNAS AQUÁTICAS HIDROJATO SUBMARINO: carenagem hidrodinâmica + turbina em duto na panturrilha + nadadeiras estabilizadoras + bota palmateada!
+    const groundY = -0.96;
+    pushEllipsoid(r.junta, { center: [axisX, -0.032, 0], radii: [0.05, 0.05, 0.05] });
+    // Coxa hidrodinâmica em gota chanfrada
+    pushFrustum(r.placa, { center: [axisX, -0.22, 0.01], length: 0.34, bottom: [0.132, 0.165], top: [0.122, 0.142] });
+    pushBeam(r.acento, [axisX + 0.068, -0.14, -0.04], [axisX + 0.125, -0.34, -0.14], [0.022, 0.082], [0.009, 0.034]);
+    // Joelho selado com anel de vedação
+    if (sketch.lod === 0) {
+      pushJointDrum(sketch, [axisX, -0.43, 0.015], 0.13, 0.05, 'x');
+    } else {
+      pushEllipsoid(r.junta, { center: [axisX, -0.43, 0.015], radii: [0.058, 0.052, 0.058] });
+    }
+    // Canela + casulo de turbina hidrojato traseira
+    pushFrustum(r.placa, { center: [axisX, -0.66, 0.02], length: 0.38, bottom: [0.118, 0.155], top: [0.132, 0.168] });
+    // Casulo hidrojato (duto cilíndrico traseiro com entrada de água e bocal emissivo)
+    pushCylinder(r.placa, {
+      center: [axisX, -0.63, -0.12],
+      length: 0.3,
+      radiusBottom: 0.068,
+      radiusTop: 0.078,
+      sides: sides(sketch, 16),
+    });
+    pushBand(r.acento, [axisX, -0.52, -0.12], 0.081, 0.024);
+    pushBand(r.emissivo, [axisX, -0.74, -0.12], 0.07, 0.022);
+    pushThrusterBell(sketch, {
+      center: [axisX, -0.82, -0.12],
+      length: 0.14,
+      throatRadius: 0.048,
+      exitRadius: 0.086,
+      axis: 'y',
+      exhaustDir: -1,
+      ribs: 6,
+      glow: true,
+    });
+    if (sketch.lod === 0) {
+      pushVentGrille(sketch, [axisX, -0.58, 0.098], [0.076, 0.12, 0.016], 'z', 4);
+      // Nadadeira hidrodinâmica lateral esculpida
+      pushSculptedFeather(r.acento, [axisX + 0.065, -0.58, -0.02], [axisX + 0.24, -0.78, -0.22], 0.075, 0.018, 0.016, [0.02, 0, -0.02]);
+    } else {
+      pushBeam(r.acento, [axisX + 0.065, -0.58, -0.02], [axisX + 0.22, -0.78, -0.2], [0.018, 0.078], [0.008, 0.032]);
+    }
+    // Bota-nadadeira aquática selada tocando exatamente groundY = -0.96
+    pushFrustum(r.junta, { center: [axisX, groundY + 0.07, 0.02], length: 0.11, bottom: [0.115, 0.145], top: [0.088, 0.112] });
+    pushBox(r.placa, [axisX, groundY + 0.026, 0.07], [0.155, 0.044, 0.26]);
+    pushFrustum(r.acento, { center: [axisX, groundY + 0.022, 0.22], length: 0.036, bottom: [0.195, 0.11], top: [0.145, 0.075] });
+    pushBox(r.junta, [axisX, groundY + 0.007, 0.08], [0.17, 0.014, 0.34]);
+    addPoint(sketch, 'joelho', [axisX, -0.43, 0.015], [1, 0, 0], true);
+    addPoint(sketch, 'pe', [axisX, groundY, 0.05], [0, -1, 0]);
+    return;
+  }
 }

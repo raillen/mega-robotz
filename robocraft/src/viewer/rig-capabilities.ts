@@ -19,9 +19,18 @@ import {
   effectiveFootType,
   effectiveLegLocomotion,
   type ArmMode,
+  type ArmorTier,
+  type BackPodType,
   type BodyPlan,
+  type CrestType,
+  type EarType,
+  type EyeShape,
   type FootType,
+  type HornType,
   type LegLocomotion,
+  type MouthType,
+  type TailType,
+  type WingType,
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
 
@@ -56,7 +65,9 @@ export type LocomotionProfile =
   | 'tanque'
   | 'rodas'
   | 'foguete'
+  | 'voo_alado'
   | 'flutuante'
+  | 'aquatico'
   | 'tentaculos'
   | 'cobra'
   | 'mola';
@@ -77,8 +88,16 @@ export type MeleeWeaponKind =
   | 'pedipalpo';
 
 export type TailAttackKind = 'none' | 'escorpiao' | 'lamina' | 'clava' | 'chicote';
-export type HeadAttackKind = 'none' | 'bicada' | 'mordida' | 'investida_chifre';
+export type HeadAttackKind = 'none' | 'bicada' | 'mordida' | 'investida_chifre' | 'trombada' | 'feixe_visor';
 export type FlightMode = 'none' | 'asas' | 'foguete' | 'flutuante';
+
+export interface RigWeightPhysics {
+  readonly animSpeedMultiplier: number;
+  readonly jumpHeightMultiplier: number;
+  readonly meleeImpactMultiplier: number;
+  readonly loadRatio: number;
+  readonly sobrecarga: boolean;
+}
 
 export interface RigContext {
   readonly bodyPlan: BodyPlan;
@@ -100,6 +119,18 @@ export interface RigContext {
   readonly headAttackKind: HeadAttackKind;
   readonly hasShield: boolean;
   readonly profileLabel: string;
+  /** Elementos reais equipados na cabeça, dorso, asas, cauda e blindagem para condicionar 100% das poses. */
+  readonly headMouth?: MouthType | undefined;
+  readonly headHorn?: HornType | undefined;
+  readonly headEar?: EarType | undefined;
+  readonly headCrest?: CrestType | undefined;
+  readonly headEyeShape?: EyeShape | undefined;
+  readonly wingType?: WingType | undefined;
+  readonly backPodType?: BackPodType | undefined;
+  readonly tailType?: TailType | undefined;
+  readonly armorTier?: ArmorTier | undefined;
+  /** Física derivada do peso do robô (cadência, salto, impacto e sobrecarga). Ausente = multiplicadores neutros (1.0). */
+  readonly weightPhysics?: RigWeightPhysics | undefined;
 }
 
 function classifyRangedArm(mode: ArmMode, classicModel: PartModel | undefined): RangedWeaponKind {
@@ -180,16 +211,20 @@ function resolveLocomotionProfile(
   leftHand: string,
   rightHand: string,
   armLenAvg: number,
+  wingType: WingType,
 ): LocomotionProfile {
   // Locomoções explícitas ou derivadas do plano corporal
   if (locomotion === 'aranha' || bodyPlan === 'aranha') return 'aranha';
   if (locomotion === 'centopeia' || bodyPlan === 'centopeia') return 'centopeia';
   if (locomotion === 'centauro' || bodyPlan === 'centauro') return 'centauro';
   if (locomotion === 'quadrupede' || bodyPlan === 'quadrupede') return 'quadrupede';
-  if (locomotion === 'ave_reversa' || bodyPlan === 'ave' || footType === 'galinha' || footType === 'ave_rapina') return 'ave';
+  if (locomotion === 'ave_reversa' || bodyPlan === 'ave' || footType === 'galinha' || footType === 'ave_rapina') {
+    return wingType !== 'nenhuma' && wingType !== 'padrao' ? 'voo_alado' : 'ave';
+  }
   if (locomotion === 'foguete') return 'foguete';
+  if (locomotion === 'hidrojato' || locomotion === 'sereia') return 'aquatico';
   if (locomotion === 'tentaculos') return 'tentaculos';
-  if (locomotion === 'cauda_cobra' || locomotion === 'sereia') return 'cobra';
+  if (locomotion === 'cauda_cobra') return 'cobra';
   if (locomotion === 'mola') return 'mola';
   if (locomotion === 'esteira' || bodyPlan === 'tanque' || (locomotion === 'padrao' && classicLegLoc === 'esteira')) return 'tanque';
   if (locomotion === 'rodas' || locomotion === 'monoroda' || (locomotion === 'padrao' && classicLegLoc === 'rodas')) return 'rodas';
@@ -209,6 +244,11 @@ function resolveLocomotionProfile(
   if (footType === 'macaco' || ((leftHand === 'macaco' || rightHand === 'macaco') && armLenAvg >= 1.12)) {
     return 'macaco';
   }
+
+  // Voador Alado (humanoide equipado com asas dorsais reais voa planando e batendo asas!)
+  if (wingType !== 'nenhuma' && wingType !== 'padrao') {
+    return 'voo_alado';
+  }
   return 'humanoide';
 }
 
@@ -223,7 +263,9 @@ const PROFILE_LABELS: Readonly<Record<LocomotionProfile, string>> = {
   tanque: 'Blindado / Esteiras',
   rodas: 'Veloz / Rodas',
   foguete: 'Aéreo / Foguetes',
+  voo_alado: 'Voador Alado',
   flutuante: 'Antigravidade / Hover',
+  aquatico: 'Aquático / Hidrojato',
   tentaculos: 'Abissal / Tentáculos',
   cobra: 'Serpentino / Cobra',
   mola: 'Saltador / Molas',
@@ -257,6 +299,7 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     custom.bracoEsquerdo.mao,
     custom.bracoDireito.mao,
     armLenAvg,
+    custom.asas.tipo,
   );
 
   const rangedLeft = classifyRangedArm(leftArmMode, modelL);
@@ -315,13 +358,17 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   }
   const canFly = flightMode !== 'none';
 
-  // Ataque de cabeça (Bicada / Mordida / Investida de Chifre)
+  // Ataque de cabeça (Bicada / Trombada / Mordida / Investida de Chifre / Pulso Óptico de Visor)
   const mouth = custom.cabeca.boca;
   const horn = custom.cabeca.chifre;
+  const eyeShape = custom.cabeca.olhosForma;
+  const eyeCount = custom.cabeca.olhosQtd;
   const motifHead = MOTIFS[headFam];
   let headAttackKind: HeadAttackKind = 'none';
   if (mouth === 'bico_galinha' || mouth === 'bico_rapina' || (mouth === 'padrao' && motifHead.mascara === 'bico')) {
     headAttackKind = 'bicada';
+  } else if (mouth === 'tromba') {
+    headAttackKind = 'trombada';
   } else if (
     mouth === 'presas' ||
     mouth === 'queliceras' ||
@@ -341,12 +388,29 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
   ) {
     headAttackKind = 'investida_chifre';
   }
-  // Se tiver chifre explícito customizado forte (ex.: Dragão, Besouro, Centauro com chifre), prioriza chifre apenas se não tiver bico/presas
+  // Se tiver chifre explícito customizado forte (ex.: Dragão, Besouro, Centauro com chifre), prioriza chifre apenas se não tiver bico/tromba
   if (headAttackKind === 'mordida' && (horn === 'besouro' || horn === 'galhada' || horn === 'unico')) {
     headAttackKind = 'investida_chifre';
   }
+  // Se não tiver ataque físico de cabeça mas tiver visor óptico ou mono-olho ciclope, desbloqueia Pulso Óptico
+  if (headAttackKind === 'none' && (eyeShape === 'visor' || eyeCount === '1')) {
+    headAttackKind = 'feixe_visor';
+  }
 
-  const hasShield = leftArmMode === 'escudo' || rightArmMode === 'escudo' || locomotionProfile === 'tanque';
+  const hasShield =
+    leftArmMode === 'escudo' ||
+    rightArmMode === 'escudo' ||
+    locomotionProfile === 'tanque' ||
+    custom.tronco.blindagem === 'pesada';
+
+  const peso = robot.stats.peso;
+  const weightPhysics: RigWeightPhysics = {
+    animSpeedMultiplier: peso.fisica.animSpeedMultiplier,
+    jumpHeightMultiplier: peso.fisica.jumpHeightMultiplier,
+    meleeImpactMultiplier: peso.fisica.meleeImpactMultiplier,
+    loadRatio: peso.detalhamento.razaoCarga,
+    sobrecarga: peso.sobrecarga,
+  };
 
   return {
     bodyPlan,
@@ -368,6 +432,16 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     headAttackKind,
     hasShield,
     profileLabel: PROFILE_LABELS[locomotionProfile],
+    headMouth: mouth,
+    headHorn: horn,
+    headEar: custom.cabeca.orelha,
+    headCrest: custom.cabeca.crista,
+    headEyeShape: eyeShape,
+    wingType: custom.asas.tipo,
+    backPodType: custom.dorso.tipo,
+    tailType: custom.cauda.tipo,
+    armorTier: custom.tronco.blindagem,
+    weightPhysics,
   };
 }
 
@@ -407,6 +481,27 @@ export function makeRigContext(overrides: Partial<RigContext> = {}): RigContext 
 
 function describeCombat(ctx: RigContext): { label: string; shortLabel: string; description: string } {
   const weapons = new Set<MeleeWeaponKind>([ctx.meleeLeft, ctx.meleeRight]);
+  if (weapons.has('serra') && weapons.has('escudo')) {
+    return {
+      label: 'Serra & Escudo',
+      shortLabel: 'Serra',
+      description: 'Bloqueio com escudo blindado seguido de cortes giratórios da motosserra',
+    };
+  }
+  if (weapons.has('martelo') && weapons.has('escudo')) {
+    return {
+      label: 'Martelo & Escudo',
+      shortLabel: 'Martelo',
+      description: 'Guarda pesada com escudo abrindo espaço para esmagamento sísmico',
+    };
+  }
+  if (weapons.has('broca') && weapons.has('escudo')) {
+    return {
+      label: 'Broca & Escudo',
+      shortLabel: 'Broca',
+      description: 'Avanço protegido por escudo com perfuração rotativa de alta pressão',
+    };
+  }
   if (weapons.has('serra')) {
     return {
       label: 'Corte de Serra',
@@ -654,6 +749,16 @@ function locomotionCopy(p: LocomotionProfile): {
         jumpLabel: 'Impulso Vertical',
         jumpDesc: 'Ignição intensa dos foguetes elevando o robô bem alto',
       };
+    case 'voo_alado':
+      return {
+        idle: 'Pairando no ar com batimento cadenciado das asas dorsais',
+        walkLabel: 'Voo Planado',
+        walkDesc: 'Navegação aérea inclinada à frente com batimentos amplos e pernas aerodinâmicas',
+        runLabel: 'Mergulho Aéreo',
+        runDesc: 'Voo rasante em alta velocidade com asas anguladas e alta evasão',
+        jumpLabel: 'Ascensão Vertical',
+        jumpDesc: 'Bate forte as asas para ganhar altitude súbita no céu',
+      };
     case 'flutuante':
       return {
         idle: 'Levitando em estabilidade antigravitacional',
@@ -663,6 +768,16 @@ function locomotionCopy(p: LocomotionProfile): {
         runDesc: 'Inclinação frontal rápida pairando sobre o terreno',
         jumpLabel: 'Elevação de Campo',
         jumpDesc: 'Pulso de altitude seguido de descida amortecida',
+      };
+    case 'aquatico':
+      return {
+        idle: 'Flutuação submersa estabilizada pelos hidro-estabilizadores',
+        walkLabel: 'Nado Submarino',
+        walkDesc: 'Nado hidrodinâmico com propulsão das turbinas e batida suave das pernas/cauda',
+        runLabel: 'Torpedo Hidrojato',
+        runDesc: 'Arrancada horizontal subaquática em modo torpedo com jatos de água no máximo',
+        jumpLabel: 'Salto de Superfície',
+        jumpDesc: 'Impulso vertical das turbinas hidrojato rompendo a linha d’água',
       };
     case 'tentaculos':
       return {
@@ -793,29 +908,57 @@ export function buildAvailableAnimations(ctx: RigContext): readonly AnimationOpt
     });
   }
 
-  // Ação extra de voo para robôs com asas, foguetes ou flutuante
+  // Ação extra de voo para robôs com asas, foguetes ou flutuante (condicionada ao tipo real de asa/propulsão)
   if (ctx.canFly) {
+    const wt = ctx.wingType;
+    const flightLabel =
+      ctx.flightMode === 'foguete'
+        ? wt === 'jato'
+          ? 'Voo Supersônico'
+          : 'Voo Propulsivo'
+        : ctx.flightMode === 'flutuante'
+          ? 'Pairar Alto'
+          : wt === 'inseto'
+            ? 'Voo Zumbido'
+            : wt === 'elitro'
+              ? 'Voo Élitros'
+              : wt === 'membrana'
+                ? 'Voo Dracônico'
+                : 'Voo com Asas';
+    const flightDesc =
+      ctx.flightMode === 'foguete'
+        ? 'Decolagem com jatos ativos e manobra aérea estabilizada'
+        : ctx.flightMode === 'flutuante'
+          ? 'Levitação elevada com varredura tática do campo'
+          : wt === 'inseto' || wt === 'elitro'
+            ? 'Batimento ultrarrápido de alta frequência sustentando voo estacionário'
+            : wt === 'membrana'
+              ? 'Batidas amplas e pesadas de asas de membrana no ar'
+              : 'Batimento contínuo das asas sustentando o robô no ar';
     list.push({
       id: 'voo',
-      label: ctx.flightMode === 'foguete' ? 'Voo Propulsivo' : ctx.flightMode === 'flutuante' ? 'Pairar Alto' : 'Voo com Asas',
+      label: flightLabel,
       shortLabel: 'Voar',
-      description:
-        ctx.flightMode === 'foguete'
-          ? 'Decolagem com jatos ativos e manobra aérea estabilizada'
-          : ctx.flightMode === 'flutuante'
-            ? 'Levitação elevada com varredura tática do campo'
-            : 'Batimento contínuo das asas sustentando o robô no ar',
+      description: flightDesc,
       badge: 'Aéreo',
     });
   }
 
-  // Ação extra de cabeça (Bicada, Mordida ou Investida de Chifre)
+  // Ação extra de cabeça (Bicada, Trombada, Mordida, Investida de Chifre ou Pulso Óptico)
   if (ctx.headAttackKind === 'bicada') {
     list.push({
       id: 'investida',
       label: 'Bicada Furiosa',
       shortLabel: 'Bicada',
       description: 'Estocadas rápidas do pescoço e bico com equilíbrio de asas',
+      badge: 'Cabeça',
+    });
+  } else if (ctx.headAttackKind === 'trombada') {
+    list.push({
+      id: 'investida',
+      label: 'Golpe de Tromba',
+      shortLabel: 'Tromba',
+      description: 'Chicotada frontal pesada erguendo a cabeça e varrendo com a tromba',
       badge: 'Cabeça',
     });
   } else if (ctx.headAttackKind === 'mordida') {
@@ -834,16 +977,27 @@ export function buildAvailableAnimations(ctx: RigContext): readonly AnimationOpt
       description: 'Cabeça abaixada em aríete com chifres apontados e onda de impacto',
       badge: 'Cabeça',
     });
+  } else if (ctx.headAttackKind === 'feixe_visor') {
+    list.push({
+      id: 'investida',
+      label: 'Pulso de Visor',
+      shortLabel: 'Visor',
+      description: 'Trava óptica do visor/mono-olho com disparo focado de energia frontal',
+      badge: 'Cabeça',
+    });
   }
 
-  // Ação extra de defesa para escudo ou tanque
+  // Ação extra de defesa para escudo, tanque ou blindagem pesada (Tank)
   if (ctx.hasShield) {
+    const hasArmShield = ctx.leftArmMode === 'escudo' || ctx.rightArmMode === 'escudo';
     list.push({
       id: 'defesa',
-      label: 'Guarda Blindada',
+      label: hasArmShield ? 'Guarda de Escudo' : 'Guarda Blindada',
       shortLabel: 'Defesa',
-      description: 'Posição fechada erguendo escudo ou couraça frontal contra impactos',
-      badge: 'Escudo',
+      description: hasArmShield
+        ? 'Ergue o escudo blindado à frente absorvendo impactos diretos'
+        : 'Trava a base e fecha a couraça pesada (Tank) para mitigar dano',
+      badge: hasArmShield ? 'Escudo' : 'Tank',
     });
   }
 

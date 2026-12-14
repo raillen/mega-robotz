@@ -15,7 +15,15 @@ import {
 } from '../core/geometry/mesh.ts';
 import { createComponentRng, hashStringFnv1a } from '../core/random/prng.ts';
 import { modelsFor, type PartModel } from '../model/catalog.ts';
-import { resolveAppearance, partPalette, partScale, scaledSocket, type Appearance, type AppearanceInput } from '../model/appearance.ts';
+import {
+  armorBulkFactor,
+  partPalette,
+  partScale,
+  resolveAppearance,
+  scaledSocket,
+  type Appearance,
+  type AppearanceInput,
+} from '../model/appearance.ts';
 import { CHASSIS, type ChassisSpec } from '../model/chassis.ts';
 import {
   MATERIAL_REGIONS,
@@ -159,6 +167,8 @@ function hipBaseYFor(custom: RobotCustomization): number {
     case 'espiral_energia':
     case 'pods_flutuantes':
       return 0.92;
+    case 'hidrojato':
+      return 0.96;
     case 'foguete':
       return 0.98;
     default:
@@ -199,9 +209,10 @@ function computeTopology(chassis: ChassisSpec, appearance: Appearance): RobotTop
 
   const hipBase = hipBaseYFor(custom);
   const hipY = hipBase * p.pernas * h;
-  const sxT = p.tronco * t.largura * h;
+  const armorBulk = armorBulkFactor(t.blindagem);
+  const sxT = p.tronco * t.largura * armorBulk * h;
   const syT = p.tronco * h;
-  const szT = p.tronco * t.profundidade * h;
+  const szT = p.tronco * t.profundidade * armorBulk * h;
   const tx = bx * sxT;
   const tz = bz * szT;
 

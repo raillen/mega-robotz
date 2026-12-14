@@ -9,6 +9,7 @@ import { GENERATOR_VERSION } from '../generators/part.ts';
 import {
   DEFAULT_APPEARANCE,
   DEFAULT_PROPORTIONS,
+  FINISHES,
   PROPORTION_KEYS,
   PROPORTION_RANGE,
   PRESET_PALETTES,
@@ -24,9 +25,11 @@ import { findModel, modelsFor } from '../model/catalog.ts';
 import { RARITIES, SLOT_IDS, VISUAL_FAMILIES, type ChassisId, type MaterialRegion, type Palette, type Rarity, type SlotId, type VisualFamily } from '../model/contract.ts';
 import {
   ARCHETYPE_PRESETS,
+  ARMOR_TIERS,
   DEFAULT_CUSTOMIZATION,
   resolveCustomization,
   type ArmMode,
+  type ArmorTier,
   type BackPodType,
   type BodyPlan,
   type CrestType,
@@ -47,6 +50,7 @@ import {
 import {
   DEFAULT_PBR_CONFIG,
   PBR_MATERIAL_PRESETS,
+  PBR_TEXTURE_PRESETS,
   cleanPbrLayer,
   isValidPbrImageDataUrl,
   resolvePbrConfig,
@@ -54,6 +58,7 @@ import {
   type PbrLayerOverride,
   type PbrMapChannel,
   type PbrRegionScope,
+  type PbrTexturePresetId,
 } from '../model/pbr-material.ts';
 import { MOTIFS } from '../model/motifs.ts';
 import { parseRecipe } from './recipe-io.ts';
@@ -69,6 +74,7 @@ export type StudioCommand =
   | { readonly type: 'robo.sortear'; readonly seed?: string }
   | { readonly type: 'robo.proximaSeed' }
   | { readonly type: 'robo.gerarAleatorio'; readonly seed?: string }
+  | { readonly type: 'robo.restaurar' }
   | { readonly type: 'robo.familia'; readonly familia: VisualFamily }
   | { readonly type: 'robo.nome'; readonly nome: string }
   | { readonly type: 'robo.armacao'; readonly chassi: ChassisId }
@@ -249,6 +255,8 @@ function rollRandomCustomization(
     locomocao = rng.pickOne<LegLocomotion>([
       'bipede',
       'bipede',
+      'rodas',
+      'hidrojato',
       'foguete',
       'tentaculos',
       'cauda_cobra',
@@ -260,7 +268,9 @@ function rollRandomCustomization(
     pe =
       locomocao === 'ave_reversa'
         ? rng.pickOne<FootType>(['galinha', 'ave_rapina', 'garra'])
-        : rng.pickOne<FootType>(['bota', 'garra', 'macaco', 'pata_fera', 'casco', 'palmateado']);
+        : locomocao === 'hidrojato'
+          ? rng.pickOne<FootType>(['palmateado', 'bota'])
+          : rng.pickOne<FootType>(['bota', 'garra', 'macaco', 'pata_fera', 'casco', 'palmateado']);
   } else if (plano === 'hover') {
     locomocao = rng.pickOne<LegLocomotion>(['flutuante', 'anel_orbital', 'espiral_energia', 'pods_flutuantes']);
     pe = 'bota';
@@ -291,13 +301,22 @@ function rollRandomCustomization(
         : rng.nextInt(4, 6)
       : 5;
 
+  const blindagemPool: readonly ArmorTier[] =
+    plano === 'tanque'
+      ? ['reforcada', 'pesada', 'pesada']
+      : plano === 'ave' || plano === 'hover' || locomocao === 'foguete' || locomocao === 'rodas'
+        ? ['leve', 'leve', 'padrao', 'reforcada']
+        : ARMOR_TIERS;
+  const blindagem: ArmorTier = travas.has('tronco') ? current.tronco.blindagem : rng.pickOne(blindagemPool);
+
   const torsoCustom = travas.has('tronco')
     ? current.tronco
     : {
         plano,
-        largura: round2(rng.nextRange(0.84, 1.16)),
-        profundidade: round2(rng.nextRange(0.88, 1.14)),
-        postura: plano === 'ave' ? rng.nextInt(8, 22) : plano === 'humanoide' ? rng.nextInt(-6, 10) : 0,
+        blindagem,
+        largura: round2(rng.nextRange(0.84, 1.18)),
+        profundidade: round2(rng.nextRange(0.88, 1.16)),
+        postura: plano === 'ave' ? rng.nextInt(8, 22) : plano === 'humanoide' ? rng.nextInt(-6, 12) : 0,
         aberturaOmbros: round2(plano === 'centopeia' ? 0.72 : rng.nextRange(0.82, 1.14)),
         alturaOmbros: round2(rng.nextRange(-0.02, 0.03)),
         anguloOmbros: rng.nextInt(-6, 10),
@@ -317,13 +336,14 @@ function rollRandomCustomization(
       'escudo',
       'pinca',
       'membro',
+      'asa',
     ]);
     const mao = rng.pickOne<HandType>(['punho', 'luva', 'garra', 'macaco', 'pinca']);
     return {
       modo,
       mao,
-      comprimento: round2(rng.nextRange(0.92, 1.14)),
-      grossura: round2(rng.nextRange(0.9, 1.15)),
+      comprimento: round2(rng.nextRange(0.92, 1.16)),
+      grossura: round2(rng.nextRange(0.9, 1.16)),
     };
   };
 
@@ -336,7 +356,8 @@ function rollRandomCustomization(
       pairR = { modo: 'pata', mao: 'padrao', comprimento: round2(rng.nextRange(0.96, 1.08)), grossura: round2(rng.nextRange(0.96, 1.12)) };
       pairL = pairR;
     } else if (plano === 'aranha') {
-      pairR = { modo: 'pedipalpo', mao: 'padrao', comprimento: round2(rng.nextRange(0.82, 0.96)), grossura: round2(rng.nextRange(0.88, 1.02)) };
+      const m = rng.pickOne<ArmMode>(['pedipalpo', 'pinca']);
+      pairR = { modo: m, mao: m === 'pinca' ? 'pinca' : 'padrao', comprimento: round2(rng.nextRange(0.84, 1.02)), grossura: round2(rng.nextRange(0.88, 1.06)) };
       pairL = pairR;
     } else if (plano === 'centopeia') {
       const m = rng.pickOne<ArmMode>(['pinca', 'pedipalpo']);
@@ -360,26 +381,26 @@ function rollRandomCustomization(
               ? ['bico', 'redondo']
               : plano === 'quadrupede'
                 ? ['focinho', 'quadrado']
-                : ['padrao', 'redondo', 'quadrado', 'focinho', 'bico', 'torre'];
+                : ['padrao', 'redondo', 'quadrado', 'focinho', 'bico', 'torre', 'aracnideo'];
         const cranio = rng.pickOne(skullPool);
         const olhosQtd =
           plano === 'aranha'
             ? rng.pickOne<EyeCountOption>(['6', '8'])
             : plano === 'centopeia'
               ? rng.pickOne<EyeCountOption>(['4', '6'])
-              : rng.pickOne<EyeCountOption>(['1', '2', '2', '3', '4']);
+              : rng.pickOne<EyeCountOption>(['0', '1', '2', '2', '3', '4']);
         const olhosForma =
           plano === 'aranha' || plano === 'centopeia'
             ? rng.pickOne<EyeShape>(['composto', 'redondo', 'pedunculo'])
-            : rng.pickOne<EyeShape>(['visor', 'redondo', 'fenda', 'composto']);
+            : rng.pickOne<EyeShape>(['visor', 'redondo', 'fenda', 'composto', 'pedunculo']);
         const boca =
           cranio === 'bico'
             ? rng.pickOne<MouthType>(['bico_galinha', 'bico_rapina'])
             : plano === 'aranha' || plano === 'centopeia'
               ? 'queliceras'
               : cranio === 'focinho'
-                ? rng.pickOne<MouthType>(['presas', 'mandibula'])
-                : rng.pickOne<MouthType>(['grade', 'mandibula', 'presas', 'nenhuma', 'tromba']);
+                ? rng.pickOne<MouthType>(['presas', 'mandibula', 'tromba'])
+                : rng.pickOne<MouthType>(['grade', 'mandibula', 'presas', 'nenhuma', 'tromba', 'bico_rapina']);
         const chifre =
           plano === 'aranha' || plano === 'centopeia'
             ? rng.pickOne<HornType>(['nenhum', 'pincas'])
@@ -417,19 +438,19 @@ function rollRandomCustomization(
     : plano === 'ave'
       ? rng.pickOne<TailType>(['leque_penas', 'nenhuma'])
       : plano === 'aranha'
-        ? rng.pickOne<TailType>(['nenhuma', 'nenhuma', 'escorpiao'])
+        ? rng.pickOne<TailType>(['nenhuma', 'escorpiao'])
         : plano === 'centopeia'
           ? rng.pickOne<TailType>(['lamina', 'escorpiao', 'mecanica'])
-          : rng.nextBoolean(0.62)
-            ? rng.pickOne<TailType>(['felina', 'reptil', 'mecanica', 'escorpiao', 'preensil', 'clava', 'lamina'])
+          : rng.nextBoolean(0.66)
+            ? rng.pickOne<TailType>(['felina', 'reptil', 'mecanica', 'escorpiao', 'preensil', 'clava', 'lamina', 'leque_penas'])
             : 'nenhuma';
 
-  const wingChance = plano === 'ave' || locomocao === 'foguete' || plano === 'hover' ? 0.55 : plano === 'aranha' || plano === 'centopeia' || plano === 'tanque' ? 0.05 : 0.3;
+  const wingChance = plano === 'ave' || locomocao === 'foguete' || plano === 'hover' ? 0.58 : plano === 'aranha' || plano === 'centopeia' || plano === 'tanque' ? 0.08 : 0.34;
   const wingTipo: WingType = rng.nextBoolean(wingChance)
     ? rng.pickOne<WingType>(['penas', 'membrana', 'inseto', 'elitro', 'jato'])
     : 'nenhuma';
 
-  const podChance = plano === 'aranha' || plano === 'centopeia' ? 0.08 : 0.55;
+  const podChance = plano === 'aranha' || plano === 'centopeia' ? 0.12 : 0.62;
   const podTipo: BackPodType = rng.nextBoolean(podChance)
     ? rng.pickOne<BackPodType>(['mochila', 'propulsor', 'tanque', 'radar', 'canhao_dorsal', 'capa'])
     : 'nenhum';
@@ -440,13 +461,14 @@ function rollRandomCustomization(
       : {
           locomocao,
           pe,
-          dedos: rng.pickOne([2, 3, 4] as const),
+          dedos: rng.pickOne([2, 3, 4, 5] as const),
           tamanhoGarra: round2(rng.nextRange(0.9, 1.25)),
         };
 
   const labelByLoc: Partial<Record<LegLocomotion, string>> = {
     cauda_cobra: 'Serpente',
     sereia: 'Tritão',
+    hidrojato: 'Submarino',
     tentaculos: 'Kraken',
     foguete: 'Valkíria',
     mola: 'Saltador',
@@ -475,8 +497,8 @@ function rollRandomCustomization(
     custom: resolveCustomization({
       tronco: torsoCustom,
       cabeca: headCustom,
-      cauda: { tipo: tailTipo, comprimento: round2(rng.nextRange(0.85, 1.25)), curva: round2(rng.nextRange(-0.25, 0.35)) },
-      asas: { tipo: wingTipo, envergadura: round2(rng.nextRange(0.9, 1.25)) },
+      cauda: { tipo: tailTipo, comprimento: round2(rng.nextRange(0.85, 1.3)), curva: round2(rng.nextRange(-0.25, 0.55)) },
+      asas: { tipo: wingTipo, envergadura: round2(rng.nextRange(0.9, 1.35)) },
       dorso: { tipo: podTipo },
       bracoDireito,
       bracoEsquerdo,
@@ -485,9 +507,41 @@ function rollRandomCustomization(
   };
 }
 
-function apply(state: StudioState, command: StudioCommand): StudioState | string {
+function rollRandomPbr(seed: string): PbrConfig {
+  const rng = createComponentRng(seed, 'estudio', GENERATOR_VERSION, 'aleatorio-pbr');
+  const round2 = (v: number): number => Math.round(v * 100) / 100;
+  // 45% das vezes mantém acabamento limpo; 55% explora texturas procedurais PBR e intemperismo sutil
+  if (rng.nextBoolean(0.35)) return DEFAULT_PBR_CONFIG;
+  const texturaPreset = rng.pickOne<PbrTexturePresetId>(PBR_TEXTURE_PRESETS);
+  const weathered = rng.nextBoolean(0.38);
+  const layer = cleanPbrLayer({
+    ...(texturaPreset !== 'padrao' ? { texturaPreset } : {}),
+    ...(rng.nextBoolean(0.5) ? { brilho: round2(rng.nextRange(0.08, 0.85)) } : {}),
+    ...(weathered
+      ? {
+          desgaste: round2(rng.nextRange(0.12, 0.55)),
+          ferrugem: rng.nextBoolean(0.45) ? round2(rng.nextRange(0.08, 0.42)) : 0,
+          amassado: rng.nextBoolean(0.45) ? round2(rng.nextRange(0.08, 0.42)) : 0,
+        }
+      : {}),
+  });
+  return layer ? resolvePbrConfig({ robo: { todas: layer }, porEncaixe: {} }) : DEFAULT_PBR_CONFIG;
+}
+
+function apply(state: StudioState, command: StudioCommand, defaultState: StudioState): StudioState | string {
   const { recipe } = state;
   switch (command.type) {
+    case 'robo.restaurar': {
+      return {
+        seed: defaultState.seed,
+        recipe: {
+          ...defaultState.recipe,
+          pecas: { ...defaultState.recipe.pecas },
+          aparencia: DEFAULT_APPEARANCE,
+        },
+        travas: new Set(),
+      };
+    }
     case 'robo.sortear': {
       const seed = command.seed?.trim() || state.seed;
       const rolled = rollRobot(seed, recipe.chassi, recipe.nome);
@@ -496,7 +550,7 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
       return { ...state, seed, recipe: { ...recipe, pecas } };
     }
     case 'robo.proximaSeed':
-      return apply({ ...state, seed: generateNextDeterministicSeed(state.seed, 1) }, { type: 'robo.sortear' });
+      return apply({ ...state, seed: generateNextDeterministicSeed(state.seed, 1) }, { type: 'robo.sortear' }, defaultState);
     case 'robo.gerarAleatorio': {
       const seed = command.seed?.trim() || generateNextDeterministicSeed(state.seed, 1);
       const rng = createComponentRng(seed, 'estudio', GENERATOR_VERSION, 'aleatorio-chassi');
@@ -515,12 +569,17 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
       };
       const proporcoes = {} as Record<ProportionKey, number>;
       for (const key of PROPORTION_KEYS) proporcoes[key] = nearProp(key);
+      const acabamento: Finish = rng.pickOne(FINISHES);
+      const modoCores: PaletteMode = rng.pickOne<PaletteMode>(['por_peca', 'unica']);
       const aparencia: Appearance = {
         ...curApp,
+        modoCores,
+        acabamento,
         cores: randomPalette(seed),
         coresPorEncaixe: {},
         proporcoes,
         personalizacao: custom,
+        pbr: rollRandomPbr(seed),
       };
       return { ...state, seed, recipe: { ...rolled, nome, chassi, pecas, aparencia } };
     }
@@ -735,11 +794,12 @@ function apply(state: StudioState, command: StudioCommand): StudioState | string
 }
 
 export function createStudio(initialSeed = '48213', initialRecipe?: RobotRecipe): Studio {
-  let state: StudioState = {
+  const defaultState: StudioState = {
     seed: initialSeed,
-    recipe: initialRecipe ?? { ...rollRobot(initialSeed, 'larga', 'Robô 48213'), aparencia: DEFAULT_APPEARANCE },
+    recipe: initialRecipe ?? { ...rollRobot(initialSeed, 'larga', `Robô ${initialSeed}`), aparencia: DEFAULT_APPEARANCE },
     travas: new Set(),
   };
+  let state: StudioState = defaultState;
   let robot = buildRobot(state.recipe);
   const past: { state: StudioState; mergeKey: string | undefined }[] = [];
   const future: StudioState[] = [];
@@ -756,7 +816,7 @@ export function createStudio(initialSeed = '48213', initialRecipe?: RobotRecipe)
     state: () => state,
     robot: () => robot,
     dispatch(command, options = {}) {
-      const next = apply(state, command);
+      const next = apply(state, command, defaultState);
       if (typeof next === 'string') return { ok: false, message: next };
       const merging = options.mergeKey !== undefined && options.mergeKey === lastMergeKey && past.length > 0;
       if (!merging) {

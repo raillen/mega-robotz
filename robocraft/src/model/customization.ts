@@ -130,12 +130,16 @@ export const LEG_LOCOMOTIONS = [
   'mola',
   'esteira',
   'rodas',
+  'hidrojato',
   'flutuante',
   'anel_orbital',
   'espiral_energia',
   'pods_flutuantes',
 ] as const;
 export type LegLocomotion = (typeof LEG_LOCOMOTIONS)[number];
+
+export const ARMOR_TIERS = ['leve', 'padrao', 'reforcada', 'pesada'] as const;
+export type ArmorTier = (typeof ARMOR_TIERS)[number];
 
 export const FOOT_TYPES = [
   'padrao',
@@ -152,6 +156,8 @@ export type FootType = (typeof FOOT_TYPES)[number];
 
 export interface TorsoCustom {
   readonly plano: BodyPlan;
+  /** Nível de blindagem equipada no chassi: altera massa, resistência (Tank), agilidade e animação. */
+  readonly blindagem: ArmorTier;
   /** Largura independente do tronco (0.45..1.6): permite estreitar ("entanguecer") o tronco de verdade. */
   readonly largura: number;
   /** Profundidade Z do tronco (0.55..1.6). */
@@ -240,6 +246,7 @@ export type RobotCustomizationInput = {
 export const DEFAULT_CUSTOMIZATION: RobotCustomization = {
   tronco: {
     plano: 'humanoide',
+    blindagem: 'padrao',
     largura: 1,
     profundidade: 1,
     postura: 0,
@@ -328,6 +335,7 @@ export function resolveCustomization(input?: RobotCustomizationInput | null): Ro
   return {
     tronco: {
       plano: pickEnum(input.tronco?.plano, BODY_PLANS, dt.plano),
+      blindagem: pickEnum(input.tronco?.blindagem, ARMOR_TIERS, dt.blindagem),
       largura: clamp(input.tronco?.largura, 0.45, 1.6, dt.largura),
       profundidade: clamp(input.tronco?.profundidade, 0.55, 1.6, dt.profundidade),
       postura: clamp(input.tronco?.postura, -25, 65, dt.postura),
@@ -500,10 +508,18 @@ export const LEG_LOCOMOTION_LABELS: Readonly<Record<LegLocomotion, string>> = {
   mola: 'Molas (salto)',
   esteira: 'Esteira',
   rodas: 'Rodas',
+  hidrojato: 'Hidrojato (mar)',
   flutuante: 'Saia antigrav',
   anel_orbital: 'Anel orbital',
   espiral_energia: 'Espectro plasma',
   pods_flutuantes: 'Tríade reatores',
+};
+
+export const ARMOR_TIER_LABELS: Readonly<Record<ArmorTier, string>> = {
+  leve: 'Leve (Titânio)',
+  padrao: 'Padrão (Liga)',
+  reforcada: 'Reforçada (Aço)',
+  pesada: 'Pesada (Tank)',
 };
 
 export const FOOT_TYPE_LABELS: Readonly<Record<FootType, string>> = {
@@ -826,6 +842,91 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
       bracoDireito: { modo: 'lamina', mao: 'padrao', comprimento: 1.02, grossura: 0.96 },
       bracoEsquerdo: { modo: 'canhao', mao: 'padrao', comprimento: 0.98, grossura: 0.96 },
       pernas: { locomocao: 'anel_orbital', pe: 'padrao', dedos: 3, tamanhoGarra: 1 },
+    },
+  },
+  {
+    id: 'tanque_blindado',
+    nome: 'Tanque Blindado',
+    subtitulo: 'Tanque · esteiras pesadas, blindagem máxima, bazooka + escudo',
+    familia: 'couraceiro',
+    paleta: { placa: '#4A5548', acento: '#D97706', junta: '#1F2421', emissivo: '#38BDF8' },
+    personalizacao: {
+      tronco: { plano: 'tanque', blindagem: 'pesada', largura: 1.22, profundidade: 1.24, postura: 0, aberturaOmbros: 1.08, aberturaQuadris: 1.1 },
+      cabeca: { escalaX: 1.08, escalaY: 0.94, escalaZ: 1.12, cranio: 'torre', olhosQtd: '1', olhosForma: 'visor', boca: 'grade', chifre: 'nenhum', orelha: 'antena', crista: 'nenhuma' },
+      cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
+      asas: { tipo: 'nenhuma', envergadura: 1 },
+      dorso: { tipo: 'canhao_dorsal' },
+      bracoDireito: { modo: 'bazooka', mao: 'padrao', comprimento: 1.04, grossura: 1.14 },
+      bracoEsquerdo: { modo: 'escudo', mao: 'punho', comprimento: 1.0, grossura: 1.12 },
+      pernas: { locomocao: 'esteira', pe: 'bota', dedos: 3, tamanhoGarra: 1 },
+    },
+  },
+  {
+    id: 'corredor_urbano',
+    nome: 'Corredor Urbano',
+    subtitulo: 'Rodas · velocidade urbana extrema, blindagem leve e propulsor',
+    familia: 'lobo',
+    paleta: { placa: '#F1F5F9', acento: '#0EA5E9', junta: '#1E293B', emissivo: '#22D3EE' },
+    personalizacao: {
+      tronco: { plano: 'humanoide', blindagem: 'leve', largura: 0.8, profundidade: 0.92, postura: 10, aberturaOmbros: 0.8, anguloOmbros: 4, aberturaQuadris: 0.94 },
+      cabeca: { escalaX: 0.96, escalaY: 0.96, escalaZ: 1.15, cranio: 'bico', olhosQtd: '2', olhosForma: 'visor', boca: 'grade', chifre: 'nenhum', orelha: 'antena', crista: 'moicano' },
+      cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
+      asas: { tipo: 'nenhuma', envergadura: 1 },
+      dorso: { tipo: 'propulsor' },
+      bracoDireito: { modo: 'lamina', mao: 'padrao', comprimento: 0.98, grossura: 0.9 },
+      bracoEsquerdo: { modo: 'canhao', mao: 'padrao', comprimento: 0.96, grossura: 0.9 },
+      pernas: { locomocao: 'rodas', pe: 'padrao', dedos: 3, tamanhoGarra: 1 },
+    },
+  },
+  {
+    id: 'submarino_hidrojato',
+    nome: 'Submarino Hidrojato',
+    subtitulo: 'Aquático · turbinas hidrojato, tanque submerso, broca + canhão',
+    familia: 'couraceiro',
+    paleta: { placa: '#0F4C5C', acento: '#F59E0B', junta: '#10212B', emissivo: '#38BDF8' },
+    personalizacao: {
+      tronco: { plano: 'humanoide', blindagem: 'reforcada', largura: 0.96, profundidade: 1.08, postura: 6, aberturaOmbros: 0.92, aberturaQuadris: 0.96 },
+      cabeca: { escalaX: 1.04, escalaY: 1.02, escalaZ: 1.08, cranio: 'redondo', olhosQtd: '1', olhosForma: 'visor', olhosTamanho: 1.25, boca: 'grade', chifre: 'nenhum', orelha: 'antena', crista: 'moicano' },
+      cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
+      asas: { tipo: 'nenhuma', envergadura: 1 },
+      dorso: { tipo: 'tanque' },
+      bracoDireito: { modo: 'broca', mao: 'padrao', comprimento: 1.04, grossura: 1.06 },
+      bracoEsquerdo: { modo: 'canhao', mao: 'padrao', comprimento: 1.0, grossura: 1.02 },
+      pernas: { locomocao: 'hidrojato', pe: 'palmateado', dedos: 3, tamanhoGarra: 1 },
+    },
+  },
+  {
+    id: 'serafim_alado',
+    nome: 'Serafim Alado',
+    subtitulo: 'Voador Alado · voo com asas de penas, lâmina + escudo, evasão máxima',
+    familia: 'falcao',
+    paleta: { placa: '#F8FAFC', acento: '#EAB308', junta: '#334155', emissivo: '#38BDF8' },
+    personalizacao: {
+      tronco: { plano: 'ave', blindagem: 'leve', largura: 0.8, profundidade: 0.94, postura: 6, aberturaOmbros: 0.84, aberturaQuadris: 0.9 },
+      cabeca: { escalaX: 0.96, escalaY: 1.02, escalaZ: 1.08, cranio: 'bico', olhosQtd: '2', olhosForma: 'visor', boca: 'bico_rapina', chifre: 'unico', chifreTamanho: 1.05, orelha: 'pontuda', crista: 'pluma' },
+      cauda: { tipo: 'leque_penas', comprimento: 1.1, curva: 0.2 },
+      asas: { tipo: 'penas', envergadura: 1.52 },
+      dorso: { tipo: 'propulsor' },
+      bracoDireito: { modo: 'lamina', mao: 'punho', comprimento: 1.04, grossura: 0.92 },
+      bracoEsquerdo: { modo: 'escudo', mao: 'punho', comprimento: 0.96, grossura: 0.92 },
+      pernas: { locomocao: 'ave_reversa', pe: 'ave_rapina', dedos: 3, tamanhoGarra: 1.15 },
+    },
+  },
+  {
+    id: 'escorpiao_blindado',
+    nome: 'Escorpião Blindado',
+    subtitulo: 'Multipodal · 8 patas, cauda de ferrão elevada e pinças duplas',
+    familia: 'lucano',
+    paleta: { placa: '#3B1D5A', acento: '#A3E635', junta: '#18181B', emissivo: '#4ADE80' },
+    personalizacao: {
+      tronco: { plano: 'aranha', blindagem: 'reforcada', largura: 1.08, profundidade: 1.16, postura: 0, aberturaOmbros: 0.86, aberturaQuadris: 1.12 },
+      cabeca: { escalaX: 1.04, escalaY: 0.84, escalaZ: 1.08, cranio: 'aracnideo', olhosQtd: '6', olhosForma: 'composto', boca: 'queliceras', chifre: 'pincas', chifreTamanho: 1.15, orelha: 'nenhuma', crista: 'nenhuma' },
+      cauda: { tipo: 'escorpiao', comprimento: 1.32, curva: 0.72 },
+      asas: { tipo: 'nenhuma', envergadura: 1 },
+      dorso: { tipo: 'nenhum' },
+      bracoDireito: { modo: 'pinca', mao: 'pinca', comprimento: 1.14, grossura: 1.1 },
+      bracoEsquerdo: { modo: 'pinca', mao: 'pinca', comprimento: 1.14, grossura: 1.1 },
+      pernas: { locomocao: 'aranha', pe: 'garra', dedos: 2, tamanhoGarra: 1.2 },
     },
   },
 ];

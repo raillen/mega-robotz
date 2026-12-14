@@ -58,6 +58,7 @@ import {
   type ArmRigBones,
   type CharacterRig,
   type LegRigBones,
+  type RigCollisionDimensions,
   type SkinWeightsResult,
   type TailRigBones,
   type WingRigBones,
@@ -66,6 +67,7 @@ import {
 import {
   createSelfCollisionState,
   resolveRigSelfCollisions,
+  weaponCollisionProfile,
   type SelfCollisionReport,
 } from './self-collision.ts';
 
@@ -73,6 +75,18 @@ export type { RenderStyle, AnimationId, AnimationOption, SelfCollisionReport };
 export { ANIMATION_OPTIONS };
 export type ViewName = 'frente' | 'tras' | 'lado' | 'ladoEsq' | 'iso';
 export type Theme = 'claro' | 'escuro';
+export type FocusTarget =
+  | 'cabeca'
+  | 'tronco'
+  | 'bracoDireito'
+  | 'bracoEsquerdo'
+  | 'pernaDireita'
+  | 'pernaEsquerda'
+  | 'pernas'
+  | 'cauda'
+  | 'asas'
+  | 'dorso'
+  | 'robo';
 
 export interface ViewportOptions {
   readonly pontos: boolean;
@@ -111,6 +125,8 @@ export interface Viewport {
   readonly turntable: () => boolean;
   readonly setTheme: (theme: Theme) => void;
   readonly focusPoint: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => void;
+  readonly focusPart: (target: FocusTarget) => void;
+  readonly focusState: () => { readonly target: FocusTarget | null; readonly intensity: number };
   readonly setAnimation: (id: AnimationId) => void;
   readonly animation: () => AnimationId;
   readonly availableAnimations: () => readonly AnimationOption[];
@@ -509,6 +525,144 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   muzzleD.renderOrder = 16;
   scene.add(muzzleL, muzzleR, muzzleD);
 
+  // ---------- Foco visual sutil de peça em edição / pintura ----------
+  const focusGroups = new Map<FocusTarget, THREE.Object3D[]>();
+  const registerFocusNode = (key: FocusTarget, node: THREE.Object3D): void => {
+    const list = focusGroups.get(key);
+    if (list) list.push(node);
+    else focusGroups.set(key, [node]);
+  };
+
+  const focusHaloGroup = new THREE.Group();
+  focusHaloGroup.visible = false;
+  focusHaloGroup.renderOrder = 24;
+  const focusInnerGeo = new THREE.RingGeometry(0.88, 0.96, 48);
+  const focusOuterGeo = new THREE.RingGeometry(1.04, 1.075, 48);
+  const focusInnerMat = new THREE.MeshBasicMaterial({
+    color: '#0ea5e9',
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const focusOuterMat = new THREE.MeshBasicMaterial({
+    color: '#38bdf8',
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const focusInnerMesh = new THREE.Mesh(focusInnerGeo, focusInnerMat);
+  const focusOuterMesh = new THREE.Mesh(focusOuterGeo, focusOuterMat);
+  focusInnerMesh.renderOrder = 24;
+  focusOuterMesh.renderOrder = 25;
+  focusHaloGroup.add(focusInnerMesh, focusOuterMesh);
+  scene.add(focusHaloGroup);
+
+  interface FocusMaterialPatch {
+    readonly mesh: THREE.Mesh;
+    readonly original: THREE.Material;
+    readonly clone: THREE.Material;
+    readonly baseEmissive: THREE.Color;
+    readonly baseIntensity: number;
+  }
+  const FOCUS_TINT = new THREE.Color('#38bdf8');
+  const FOCUS_DURATION = 1.45;
+  let focusTarget: FocusTarget | null = null;
+  let focusRemaining = 0;
+  let focusIntensity = 0;
+  let focusPatches: FocusMaterialPatch[] = [];
+  let focusCamActive = false;
+  const focusCamGoal = new THREE.Vector3();
+  const focusBox = new THREE.Box3();
+  const focusCenter = new THREE.Vector3();
+  const focusSize = new THREE.Vector3();
+
+  // Se o usuário começar a orbitar/arrastar a câmera, cancela imediatamente o leve foco automático
+  controls.addEventListener('start', () => {
+    focusCamActive = false;
+  });
+
+  function clearFocusPatches(): void {
+    for (const patch of focusPatches) {
+      patch.mesh.material = patch.original;
+      patch.clone.dispose();
+    }
+    focusPatches = [];
+  }
+
+  function applyFocusPatchesForTarget(key: FocusTarget): void {
+    clearFocusPatches();
+    if (key === 'robo') return;
+    const nodes = focusGroups.get(key);
+    if (!nodes || nodes.length === 0) return;
+
+    const seenMeshes = new Set<THREE.Mesh>();
+    for (const root of nodes) {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        if (seenMeshes.has(obj)) return;
+        const mat = obj.material;
+        if (Array.isArray(mat)) return;
+        if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshToonMaterial) {
+          seenMeshes.add(obj);
+          const clone = mat.clone();
+          const baseEmissive = clone.emissive.clone();
+          const baseIntensity = clone.emissiveIntensity;
+          obj.material = clone;
+          focusPatches.push({ mesh: obj, original: mat, clone, baseEmissive, baseIntensity });
+        }
+      });
+    }
+  }
+
+  function computeFocusBounds(key: FocusTarget): { center: THREE.Vector3; radius: number } | null {
+    const nodes = key === 'robo' ? [robotGroup] : focusGroups.get(key);
+    if (!nodes || nodes.length === 0) return null;
+    focusBox.makeEmpty();
+    for (const node of nodes) {
+      node.updateWorldMatrix(true, true);
+      focusBox.expandByObject(node);
+    }
+    if (focusBox.isEmpty()) return null;
+    focusBox.getCenter(focusCenter);
+    focusBox.getSize(focusSize);
+    const radius = Math.max(0.16, Math.min(0.62, focusSize.length() * 0.34));
+    return { center: focusCenter.clone(), radius };
+  }
+
+  function triggerFocusPart(key: FocusTarget): void {
+    focusTarget = key;
+    if (key === 'robo') {
+      clearFocusPatches();
+      focusRemaining = 0.55;
+      focusIntensity = 0;
+      focusHaloGroup.visible = false;
+      focusCamGoal.copy(target);
+      focusCamActive = true;
+      return;
+    }
+    const bounds = computeFocusBounds(key);
+    if (!bounds) {
+      clearFocusPatches();
+      focusRemaining = 0;
+      focusIntensity = 0;
+      focusHaloGroup.visible = false;
+      return;
+    }
+    applyFocusPatchesForTarget(key);
+    focusRemaining = FOCUS_DURATION;
+    focusIntensity = 1;
+    focusHaloGroup.position.copy(bounds.center);
+    focusHaloGroup.scale.setScalar(bounds.radius);
+    focusHaloGroup.visible = true;
+    // Leve aproximação do alvo da câmera (~38% em direção à peça) sem invadir ou cortar o resto do robô
+    focusCamGoal.copy(target).lerp(bounds.center, 0.38);
+    focusCamActive = true;
+  }
+
   // ---------- Sistema de partículas 3D (faíscas estrela 4 pontas GLSL) e anel de energia ----------
   const particlePool = new ParticlePool(220);
   const particleGeo = new THREE.BufferGeometry();
@@ -756,6 +910,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   }
 
   function draw(): void {
+    clearFocusPatches();
+    focusGroups.clear();
     for (const cape of liveCapes) cape.dispose();
     liveCapes = [];
     disposeGroup(robotGroup);
@@ -877,6 +1033,14 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       group.position.set(localPos[0], localPos[1], localPos[2]);
       parentAnchor.add(group);
       slotNodes.set(slot, { group, basePos: localPos, baseRot: placed.rotation, baseScale: placed.scale });
+      if (slot === 'cabeca' || slot === 'tronco' || slot === 'bracoDireito' || slot === 'bracoEsquerdo') {
+        registerFocusNode(slot, group);
+      } else if (slot === 'pernaDireita' || slot === 'pernaEsquerda') {
+        registerFocusNode(slot, group);
+        registerFocusNode('pernas', group);
+      } else if (slot === 'acessorio') {
+        registerFocusNode('dorso', group);
+      }
 
       if (slot === 'tronco') {
         group.add(torsoBones.root);
@@ -954,13 +1118,18 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           }
           const scaleY = Math.max(0.4, placed.scale[1]);
           const floorLocalY = -placed.socket[1] / scaleY + 0.04;
+          const armorMult = custom.tronco.blindagem === 'pesada' ? 1.2 : custom.tronco.blindagem === 'leve' ? 0.92 : 1.0;
+          const bulk = Math.max(0.85, Math.max(torsoScale[0], torsoScale[2]) * armorMult);
           const colliders: ClothCollider[] = [
-            { center: [0, -0.06, 0.06], radius: 0.16 },
-            { center: [0, -0.34, 0.04], radius: 0.17 },
-            { center: [0, -0.64, 0.02], radius: 0.16 },
+            { center: [0, -0.06, 0.06], radius: 0.165 * bulk },
+            { center: [0, -0.34, 0.04], radius: 0.18 * bulk },
+            { center: [0, -0.64, 0.02], radius: 0.17 * bulk },
+            { center: [-0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
+            { center: [0.11 * bulk, -0.78, 0.01], radius: 0.12 * bulk },
           ];
           mountCapeCloth(group, [0, 0.098, -0.125], placed.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
         } else if (isClassicWings && !wingBones) {
+          registerFocusNode('asas', group);
           wingBones = createWingBones();
           group.add(wingBones.root);
           skeletonsToInit.push(wingBones.skeleton);
@@ -971,6 +1140,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
             addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
           }
         } else if (isClassicTail && !tailBones) {
+          registerFocusNode('cauda', group);
           const allPos = mergeRegionPositions(placed.part.regions);
           const { maxLength, tipDir } = computeTailSkinWeights(allPos);
           tailBones = createTailBones(maxLength, tipDir);
@@ -1000,6 +1170,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     }
 
     // Subpeças anatômicas: cauda pélvica (rig 5 vértebras), asas dorsais (rig 2 asas), pod/capa nas costas (física Verlet!)
+    let backPodAnchor: THREE.Object3D | undefined;
     for (const attach of robot.attachments) {
       const group = new THREE.Group();
       group.rotation.set(...attach.rotation);
@@ -1013,6 +1184,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       parentAnchor.add(group);
 
       if (attach.id === 'tail') {
+        registerFocusNode('cauda', group);
         const isScorpionTail = custom.cauda.tipo === 'escorpiao';
         const allPos = mergeRegionPositions(attach.regions);
         const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isScorpionTail);
@@ -1026,6 +1198,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
         }
       } else if (attach.id === 'wings') {
+        registerFocusNode('asas', group);
         wingBones = createWingBones();
         group.add(wingBones.root);
         skeletonsToInit.push(wingBones.skeleton);
@@ -1036,6 +1209,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
         }
       } else if (attach.id === 'backPod' && custom.dorso.tipo === 'capa') {
+        backPodAnchor = group;
+        registerFocusNode('dorso', group);
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
           if (!mesh || region === 'acento') continue;
@@ -1043,13 +1218,21 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         }
         const scaleY = Math.max(0.4, attach.scale[1]);
         const floorLocalY = -attach.position[1] / scaleY + 0.04;
+        const armorMult = custom.tronco.blindagem === 'pesada' ? 1.2 : custom.tronco.blindagem === 'leve' ? 0.92 : 1.0;
+        const bulk = Math.max(0.85, Math.max(torsoScale[0], torsoScale[2]) * armorMult);
         const colliders: ClothCollider[] = [
-          { center: [0, -0.06, 0.12], radius: 0.16 },
-          { center: [0, -0.34, 0.1], radius: 0.17 },
-          { center: [0, -0.64, 0.08], radius: 0.16 },
+          { center: [0, -0.06, 0.12], radius: 0.165 * bulk },
+          { center: [0, -0.34, 0.1], radius: 0.18 * bulk },
+          { center: [0, -0.64, 0.08], radius: 0.17 * bulk },
+          { center: [-0.11 * bulk, -0.78, 0.06], radius: 0.12 * bulk },
+          { center: [0.11 * bulk, -0.78, 0.06], radius: 0.12 * bulk },
         ];
         mountCapeCloth(group, [0, 0.08, -0.058], attach.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
       } else {
+        if (attach.id === 'backPod') {
+          backPodAnchor = group;
+          registerFocusNode('dorso', group);
+        }
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
           if (mesh) addStaticMesh(group, mesh, region, attach.palette[region], finish, pbrFor(region, 'tronco'));
@@ -1098,11 +1281,34 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         )
       : new THREE.Vector3(0, 0.24, 0.28);
 
+    // Dimensões anatômicas reais para o solver de autocolisão de corpo inteiro
+    const prop = robot.recipe.proporcoes;
+    const armorBulk = custom.tronco.blindagem === 'pesada' ? 1.24 : custom.tronco.blindagem === 'leve' ? 0.9 : 1.0;
+    const headScale = headPlaced?.scale ?? [1, 1, 1];
+    const wProfL = weaponCollisionProfile(effLeft);
+    const wProfR = weaponCollisionProfile(effRight);
+    const collisionDimensions: RigCollisionDimensions = {
+      torsoRadius: Math.max(0.11, 0.148 * Math.max(torsoScale[0], torsoScale[2]) * armorBulk),
+      headRadius: Math.max(0.11, 0.15 * Math.max(headScale[0], headScale[2])),
+      headHeight: Math.max(0.16, 0.23 * headScale[1]),
+      armRadiusL: wProfL.radius * Math.max(0.85, prop.bracoGrossura),
+      armRadiusR: wProfR.radius * Math.max(0.85, prop.bracoGrossura),
+      weaponReachL: wProfL.reach * Math.max(0.85, prop.bracoComprimento),
+      weaponReachR: wProfR.reach * Math.max(0.85, prop.bracoComprimento),
+      legRadius: Math.max(0.058, 0.072 * prop.pernaGrossura * (armorBulk > 1.1 ? 1.12 : 1.0)),
+      wingSpan: Math.max(0.32, 0.44 * custom.asas.envergadura),
+      hasBackPod: Boolean(backPodAnchor) || custom.dorso.tipo !== 'nenhum',
+      backPodRadius: custom.dorso.tipo === 'tanque' || custom.dorso.tipo === 'canhao_dorsal' ? 0.145 : 0.115,
+      hasTail: Boolean(tailBones),
+    };
+
     currentRig = {
       root: robotGroup,
       pelvisAnchor,
       chestAnchor,
       headAnchor,
+      ...(backPodAnchor ? { backPodAnchor } : {}),
+      dimensions: collisionDimensions,
       torso: torsoBones,
       ...(armLBones ? { armL: armLBones } : {}),
       ...(armRBones ? { armR: armRBones } : {}),
@@ -1141,6 +1347,11 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     robotGroup.updateMatrixWorld(true);
     resolveRigSelfCollisions(currentRig, selfCollisionState, 0.05, selfCollisionEnabled);
     if (showSkeleton) currentOverlay.update();
+
+    // Se havia foco ativo em alguma peça antes da reconstrução da malha, re-vincula o brilho sutil à nova geometria!
+    if (focusTarget && focusTarget !== 'robo' && focusRemaining > 0.05) {
+      applyFocusPatchesForTarget(focusTarget);
+    }
   }
 
   function triggerFxForRobot(robot: Robot): void {
@@ -1465,22 +1676,23 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
             );
       sound?.updateThruster(thrusterIntensity, thrusterMode);
 
-      // VFX contínuo de propulsores / jatos em voo ou pernas foguete
+      // VFX contínuo de propulsores / jatos em voo, pernas foguete ou turbinas hidrojato aquáticas
       if (pose.thrusterPulse > 0.2) {
         thrusterTimer += dt;
         if (thrusterTimer >= 0.075) {
           thrusterTimer = 0;
+          const isAqua = currentRig.context.locomotionProfile === 'aquatico';
           const thrusterNode = currentRig.legL?.foot ?? currentRig.pelvisAnchor;
           thrusterNode.getWorldPosition(_worldPos);
           particlePool.burst({
             origin: [_worldPos.x, Math.max(0.05, _worldPos.y - 0.04), _worldPos.z - 0.06],
             count: Math.round(5 + pose.thrusterPulse * 6),
-            spread: 0.12,
+            spread: isAqua ? 0.16 : 0.12,
             speedMin: 0.5,
             speedMax: 1.4,
-            primaryRgb: energyRgb,
-            secondaryRgb: [1, 0.85, 0.35],
-            upwardBias: -0.65,
+            primaryRgb: isAqua ? [0.22, 0.86, 0.98] : energyRgb,
+            secondaryRgb: isAqua ? [0.85, 0.97, 1.0] : [1, 0.85, 0.35],
+            upwardBias: isAqua ? 0.25 : -0.65,
           });
         }
       } else {
@@ -1583,6 +1795,54 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       waveMesh.visible = false;
     }
 
+    // 5. Foco visual sutil na peça editada/pintada (anel halo + brilho isolado + leve ajuste do alvo da câmera)
+    if (focusRemaining > 0 && focusTarget) {
+      focusRemaining = Math.max(0, focusRemaining - dt);
+      const tNorm = focusRemaining / FOCUS_DURATION;
+      // Sobe rápido nos primeiros 12% e desvanece organicamente
+      const envelope = tNorm > 0.88 ? (1 - tNorm) / 0.12 : Math.pow(tNorm / 0.88, 1.35);
+      const pulse = 0.82 + 0.18 * Math.sin(performance.now() * 0.011);
+      focusIntensity = focusTarget === 'robo' ? 0 : envelope * pulse;
+
+      if (focusTarget !== 'robo') {
+        const bounds = computeFocusBounds(focusTarget);
+        if (bounds && focusIntensity > 0.01) {
+          focusHaloGroup.visible = true;
+          focusHaloGroup.position.lerp(bounds.center, Math.min(1, dt * 16));
+          focusHaloGroup.quaternion.copy(camera.quaternion);
+          const ringScale = bounds.radius * (1.02 + (1 - tNorm) * 0.16);
+          focusHaloGroup.scale.setScalar(ringScale);
+          focusInnerMat.opacity = focusIntensity * 0.55;
+          focusOuterMat.opacity = focusIntensity * 0.32;
+        } else {
+          focusHaloGroup.visible = false;
+        }
+
+        for (const patch of focusPatches) {
+          if (patch.clone instanceof THREE.MeshStandardMaterial || patch.clone instanceof THREE.MeshToonMaterial) {
+            patch.clone.emissive.copy(patch.baseEmissive).lerp(FOCUS_TINT, focusIntensity * 0.65);
+            patch.clone.emissiveIntensity = patch.baseIntensity + focusIntensity * 0.28;
+          }
+        }
+      }
+
+      if (focusRemaining <= 0) {
+        clearFocusPatches();
+        focusHaloGroup.visible = false;
+        focusIntensity = 0;
+        focusTarget = null;
+      }
+    }
+
+    if (focusCamActive) {
+      const camEase = 1 - Math.exp(-6.5 * dt);
+      controls.target.lerp(focusCamGoal, camEase);
+      if (controls.target.distanceTo(focusCamGoal) < 0.004) {
+        controls.target.copy(focusCamGoal);
+        focusCamActive = false;
+      }
+    }
+
     controls.update();
     renderer.render(scene, camera);
   }
@@ -1606,6 +1866,11 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   window.addEventListener('beforeunload', () => {
     window.cancelAnimationFrame(rafId);
     window.clearTimeout(timerId);
+    clearFocusPatches();
+    focusInnerGeo.dispose();
+    focusOuterGeo.dispose();
+    focusInnerMat.dispose();
+    focusOuterMat.dispose();
     for (const cape of liveCapes) cape.dispose();
     shaders.dispose();
     boltGeo.dispose();
@@ -1642,6 +1907,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       camera.updateProjectionMatrix();
     },
     reframe() {
+      focusCamActive = false;
+      clearFocusPatches();
+      focusHaloGroup.visible = false;
+      focusRemaining = 0;
+      focusIntensity = 0;
+      focusTarget = null;
       robotGroup.rotation.y = 0;
       controls.target.copy(target);
       camera.zoom = 1;
@@ -1670,12 +1941,19 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       draw();
     },
     focusPoint(targetVec, offsetVec, zoomLevel = 2.6) {
+      focusCamActive = false;
       robotGroup.rotation.y = 0;
       controls.target.set(...targetVec);
       camera.position.set(targetVec[0] + offsetVec[0], targetVec[1] + offsetVec[1], targetVec[2] + offsetVec[2]);
       camera.zoom = zoomLevel;
       camera.updateProjectionMatrix();
       controls.update();
+    },
+    focusPart(partTarget) {
+      triggerFocusPart(partTarget);
+    },
+    focusState() {
+      return { target: focusTarget, intensity: Number(focusIntensity.toFixed(3)) };
     },
     setAnimation(id) {
       const allowed = currentRig?.availableAnimations ?? ANIMATION_OPTIONS;

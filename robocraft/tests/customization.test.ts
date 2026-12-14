@@ -65,8 +65,8 @@ test('estreitar o tronco e diminuir abertura dos ombros aproxima os braços rent
   assert.equal(narrow.diagnostics.filter((d) => d.severity === 'erro').length, 0);
 });
 
-test('todos os 12 arquétipos (incluindo espectro orbital, foguete, kraken, naga, galinha, macaco, aranha, centopeia, centauro, lobo, serra/bazooka, dragão) constroem limpos, no chão ou flutuando, determinísticos, em GLB e JSON', () => {
-  assert.equal(ARCHETYPE_PRESETS.length, 12);
+test('todos os 17 arquétipos (incluindo os 7 estilos Medabots completos e escorpião blindado) constroem limpos, no chão ou flutuando, determinísticos, em GLB e JSON', () => {
+  assert.equal(ARCHETYPE_PRESETS.length, 17);
   for (const preset of ARCHETYPE_PRESETS) {
     const studio = createStudio(`preset-${preset.id}`);
     const res = studio.dispatch({ type: 'personalizacao.preset', id: preset.id });

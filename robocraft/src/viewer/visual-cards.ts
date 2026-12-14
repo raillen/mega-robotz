@@ -123,6 +123,10 @@ export function locomotionArt(value: string): string {
       return wrapSvg(
         `<path d="M26 10h12l-2 18c-1 5-6 8-11 10 3-4 2-7 1-10z" fill="${FILL}"/><path d="M25 36l-9 5 5-9M25 36l8 6-2-9" fill="${ACC}" stroke="${ACC}"/>`,
       );
+    case 'hidrojato':
+      return wrapSvg(
+        `<rect x="19" y="10" width="9" height="19" rx="4" fill="${FILL}"/><rect x="36" y="10" width="9" height="19" rx="4" fill="${FILL}"/><path d="M19 18l-7 4 7 4M45 18l7 4-7 4" fill="${SOFT}"/><path d="M21 29h5l1 5h-7zM38 29h5l1 5h-7z" fill="${ACC}" stroke="${ACC}"/><path d="M19 39c3-2 6 2 9 0M36 39c3-2 6 2 9 0M23 43c4-2 8 2 12 0" stroke="${ACC}"/>`,
+      );
     case 'mola':
       return wrapSvg(
         `<rect x="20" y="9" width="24" height="6" rx="2" fill="${FILL}"/><path d="M24 15l16 5-16 5 16 5-16 5 16 4" stroke="${ACC}" stroke-width="2.2"/><rect x="22" y="39" width="20" height="4" rx="2" fill="${SOFT}"/>`,
@@ -433,5 +437,28 @@ export function finishArt(value: string): string {
     case 'tinta':
     default:
       return wrapSvg(`<circle cx="32" cy="24" r="14" fill="${FILL}"/><path d="M24 17a9 9 0 0 1 8-3" stroke="#fff" stroke-width="2.2"/>`);
+  }
+}
+
+/** Diagrama SVG para Blindagem do Chassi (Leve, Padrão, Reforçada, Pesada). */
+export function armorTierArt(value: string): string {
+  switch (value) {
+    case 'leve':
+      return wrapSvg(
+        `<path d="M32 9l13 5v10c0 8-5.5 13-13 16-7.5-3-13-8-13-16V14z" fill="${FILL}"/><path d="M27 24l4-7h5l-3 5h5l-7 9 1.5-7z" fill="${ACC}" stroke="${ACC}"/>`,
+      );
+    case 'reforcada':
+      return wrapSvg(
+        `<path d="M32 7l17 6v12c0 10-7 15-17 18-10-3-17-8-17-18V13z" fill="${SOFT}"/><path d="M32 12l12 4.5v8.5c0 7-5 11-12 13.5-7-2.5-12-6.5-12-13.5v-8.5z" fill="${FILL}" stroke="${ACC}"/><path d="M32 12v26.5" stroke="${ACC}"/>`,
+      );
+    case 'pesada':
+      return wrapSvg(
+        `<path d="M32 6l19 6v13c0 10.5-8 16-19 19-11-3-19-8.5-19-19V12z" fill="${SOFT}" stroke-width="2.4"/><path d="M32 11l14 4.5v9c0 7.5-5.5 11.5-14 14-8.5-2.5-14-6.5-14-14v-9z" fill="${FILL}" stroke="${ACC}" stroke-width="2.2"/><path d="M22 22h20M32 11v27.5" stroke="${ACC}" stroke-width="2.2"/><circle cx="24" cy="17" r="1.4" fill="${ACC}"/><circle cx="40" cy="17" r="1.4" fill="${ACC}"/>`,
+      );
+    case 'padrao':
+    default:
+      return wrapSvg(
+        `<path d="M32 8l15 5.5v11c0 9-6.5 14-15 17-8.5-3-15-8-15-17v-11z" fill="${FILL}"/><path d="M24 23h16M32 15v16" stroke="${ACC}" stroke-width="2.1"/>`,
+      );
   }
 }

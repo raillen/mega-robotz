@@ -10,6 +10,7 @@ import {
   effectiveArmMode,
   effectiveLegLocomotion,
   type ArmMode,
+  type ArmorTier,
   type BackPodType,
   type FootType,
   type LegLocomotion,
@@ -120,7 +121,7 @@ export const LOCOMOTION_ARCHETYPE_SPECS: Readonly<Record<LocomotionArchetype, Lo
     terrenoFavoravel: 'Ignora penalidades na maioria dos terrenos',
     vantagem: 'Blindagem pesada e maior capacidade de carga',
     vulnerabilidades: [],
-    baseCarryKg: 176,
+    baseCarryKg: 228,
     baseLegMassKg: 34,
     baseAgilidade: 34,
     baseVelocidade: 42,
@@ -311,6 +312,25 @@ const FINISH_ARMOR_BONUS: Readonly<Record<Finish, number>> = {
   fosco: -3,
 };
 
+const ARMOR_TIER_MASS_MULT: Readonly<Record<ArmorTier, number>> = {
+  leve: 0.84,
+  padrao: 1.0,
+  reforcada: 1.18,
+  pesada: 1.38,
+};
+
+const ARMOR_TIER_STATS: Readonly<
+  Record<
+    ArmorTier,
+    { readonly blindagem: number; readonly forca: number; readonly estabilidade: number; readonly agilidade: number; readonly evasao: number }
+  >
+> = {
+  leve: { blindagem: -11, forca: -4, estabilidade: -4, agilidade: 8, evasao: 9 },
+  padrao: { blindagem: 0, forca: 0, estabilidade: 0, agilidade: 0, evasao: 0 },
+  reforcada: { blindagem: 14, forca: 6, estabilidade: 6, agilidade: -6, evasao: -7 },
+  pesada: { blindagem: 26, forca: 12, estabilidade: 12, agilidade: -14, evasao: -16 },
+};
+
 const ARM_MODE_KG: Readonly<Record<ArmMode, number>> = {
   padrao: 7.5,
   membro: 6.5,
@@ -415,8 +435,8 @@ export function classifyLocomotionArchetype(
   if (loc === 'rodas' || loc === 'monoroda' || (custom.pernas.locomocao === 'padrao' && catalogLegLocomotion === 'rodas')) {
     return 'rodas';
   }
-  // 3. Aquático (tentáculos abissais, sereia ou configuração palmateada com tanque)
-  if (loc === 'tentaculos' || loc === 'sereia') {
+  // 3. Aquático (tentáculos abissais, sereia ou hidrojato submarino)
+  if (loc === 'tentaculos' || loc === 'sereia' || loc === 'hidrojato') {
     return 'aquatico';
   }
   // 4. Voador (pernas foguete ou asas de voo combinadas com propulsão/hover/ave)
@@ -488,6 +508,9 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
   const armL = effectiveArmMode(custom, 'bracoEsquerdo');
 
   // 1. Massa por componente (kg físicos realistas para robôs de ~1.5–2.2 m)
+  const armorTier = custom.tronco.blindagem;
+  const armorMassMult = ARMOR_TIER_MASS_MULT[armorTier];
+  const armorStats = ARMOR_TIER_STATS[armorTier];
   const chassisFactor = chassi === 'larga' ? 1.12 : 0.92;
   const heightVol = 0.68 + 0.32 * prop.altura;
   const torsoPartWeight = torsoModel?.peso ?? 3;
@@ -498,24 +521,29 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
         ? 11.5
         : 0;
   const troncoKg =
-    (22 + torsoPartWeight * 3.8) *
-    chassisFactor *
-    (0.45 + 0.55 * custom.tronco.largura * custom.tronco.profundidade) *
-    prop.tronco *
-    heightVol +
-    spineExtra;
+    ((22 + torsoPartWeight * 3.8) *
+      chassisFactor *
+      (0.45 + 0.55 * custom.tronco.largura * custom.tronco.profundidade) *
+      prop.tronco *
+      heightVol +
+      spineExtra) *
+    armorMassMult;
 
   const headPartWeight = headModel?.peso ?? 2;
   const headScaleVol = Math.cbrt(custom.cabeca.escalaX * custom.cabeca.escalaY * custom.cabeca.escalaZ);
   const headExtrasKg =
     (custom.cabeca.chifre !== 'nenhum' && custom.cabeca.chifre !== 'padrao' ? 1.8 * custom.cabeca.chifreTamanho : 0) +
     (custom.cabeca.crista !== 'nenhuma' && custom.cabeca.crista !== 'padrao' ? 1.1 : 0);
-  const cabecaKg = (SKULL_KG[custom.cabeca.cranio] + headPartWeight * 1.4 + headExtrasKg) * headScaleVol * prop.cabeca;
+  const cabecaKg =
+    (SKULL_KG[custom.cabeca.cranio] + headPartWeight * 1.4 + headExtrasKg) *
+    headScaleVol *
+    prop.cabeca *
+    (0.5 + 0.5 * armorMassMult);
 
   const computeArmKg = (mode: ArmMode, armCfg: RobotCustomization['bracoDireito'], model?: PartModel): number => {
     const partBonus = (model?.peso ?? 3) * 1.6;
     const geomScale = (0.55 + 0.45 * armCfg.comprimento) * (0.45 + 0.55 * armCfg.grossura * armCfg.grossura);
-    return (ARM_MODE_KG[mode] + partBonus) * geomScale * prop.bracos;
+    return (ARM_MODE_KG[mode] + partBonus) * geomScale * prop.bracos * (0.65 + 0.35 * armorMassMult);
   };
   const bracoDireitoKg = computeArmKg(armR, custom.bracoDireito, armRModel);
   const bracoEsquerdoKg = computeArmKg(armL, custom.bracoEsquerdo, armLModel);
@@ -524,7 +552,10 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
   const footMass = FOOT_KG[custom.pernas.pe] * 2;
   const multiLegBonus =
     loc === 'aranha' ? 8 : loc === 'centopeia' ? custom.tronco.segmentosColuna * 2.2 : loc === 'centauro' ? 7 : 0;
-  const pernasKg = (locSpec.baseLegMassKg + avgLegPartWeight * 2.6 + footMass * 0.65 + multiLegBonus) * prop.pernas;
+  const pernasKg =
+    (locSpec.baseLegMassKg + avgLegPartWeight * 2.6 + footMass * 0.65 + multiLegBonus) *
+    prop.pernas *
+    (0.6 + 0.4 * armorMassMult);
 
   const tailKg = TAIL_KG[custom.cauda.tipo] * (0.65 + 0.35 * custom.cauda.comprimento);
   const wingsKg = WING_KG[custom.asas.tipo] * (0.6 + 0.4 * custom.asas.envergadura);
@@ -542,6 +573,7 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
   if (chassi === 'larga') capacidadeCargaKg += 8;
   if (loc === 'centopeia') capacidadeCargaKg += (custom.tronco.segmentosColuna - 3) * 9;
   if (loc === 'pods_flutuantes') capacidadeCargaKg += 10;
+  if (loc === 'hidrojato') capacidadeCargaKg += 12;
   if (custom.dorso.tipo === 'propulsor') capacidadeCargaKg += 12;
   if (custom.asas.tipo === 'jato') capacidadeCargaKg += 10;
   capacidadeCargaKg = Math.round(capacidadeCargaKg);
@@ -553,11 +585,9 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
   const sobrecarga = classePeso === 'sobrecarregado';
 
   // 3. Curvas de desempenho (trade-off real entre leve/ágil vs pesado/tank)
-  // Desvio em relação ao ponto de equilíbrio (0.72): negativo = mais leve que ideal, positivo = mais pesado.
   const loadDelta = razaoCarga - 0.72;
   const overloadExcess = Math.max(0, razaoCarga - 1.0);
 
-  // Bônus por armamento e estrutura
   let meleeBonus = 0;
   let shieldArmorBonus = 0;
   let wingMobilityBonus = 0;
@@ -586,18 +616,17 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
   const avgArmMass = (bracoDireitoKg + bracoEsquerdoKg) * 0.5;
   const structuralMassBonus = clamp((totalKg - 75) * 0.24, -12, 26);
 
-  // Agilidade cai suavemente com peso relativo e despenca em sobrecarga
   const agilidade = clamp(
-    Math.round(locSpec.baseAgilidade + wingMobilityBonus - loadDelta * 46 - overloadExcess * 68),
+    Math.round(locSpec.baseAgilidade + armorStats.agilidade + wingMobilityBonus - loadDelta * 46 - overloadExcess * 68),
     12,
     100,
   );
 
-  // Velocidade acompanha arquétipo locomotor + propulsores, mas sofre com carga alta
   const velocidade = clamp(
     Math.round(
       locSpec.baseVelocidade +
-        (loc === 'ave_reversa' ? 14 : loc === 'monoroda' ? 6 : 0) +
+        armorStats.agilidade * 0.55 +
+        (loc === 'ave_reversa' ? 14 : loc === 'monoroda' ? 6 : loc === 'hidrojato' ? 8 : 0) +
         wingMobilityBonus * 0.85 -
         Math.max(0, loadDelta) * 38 -
         overloadExcess * 58,
@@ -606,17 +635,23 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
     100,
   );
 
-  // Evasão favorece robôs leves/voadores/flutuantes e cai muito em robôs superpesados
   const evasao = clamp(
-    Math.round(locSpec.baseEvasao + wingMobilityBonus * 0.7 - loadDelta * 54 - overloadExcess * 70 - (chassi === 'larga' ? 5 : -4)),
+    Math.round(
+      locSpec.baseEvasao +
+        armorStats.evasao +
+        wingMobilityBonus * 0.7 -
+        loadDelta * 54 -
+        overloadExcess * 70 -
+        (chassi === 'larga' ? 5 : -4),
+    ),
     10,
     100,
   );
 
-  // Força / Impacto cresce com massa real, braços grossos e armas de impacto/corpo a corpo
   const forca = clamp(
     Math.round(
       locSpec.baseForca +
+        armorStats.forca +
         meleeBonus +
         structuralMassBonus * 0.72 +
         (avgArmMass - 11) * 0.9 +
@@ -627,11 +662,11 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
     100,
   );
 
-  // Blindagem ("o quão tank ele é"): cresce com massa estrutural, tronco largo, escudo, acabamento metal e chassi largo
   const torsoArmorBonus = (custom.tronco.largura * custom.tronco.profundidade - 1) * 18 + (torsoPartWeight - 3) * 4;
   const blindagem = clamp(
     Math.round(
       locSpec.baseBlindagem +
+        armorStats.blindagem +
         structuralMassBonus +
         torsoArmorBonus +
         shieldArmorBonus +
@@ -642,10 +677,10 @@ export function computeRobotWeightProfile(input: WeightComputationInput): RobotW
     100,
   );
 
-  // Estabilidade cresce com base larga, multipodal/tanque, escudo e massa (mas cai se estiver muito sobrecarregado)
   const estabilidade = clamp(
     Math.round(
       locSpec.baseEstabilidade +
+        armorStats.estabilidade +
         (custom.tronco.aberturaQuadris - 1) * 16 +
         shieldArmorBonus * 0.45 +
         clamp(loadDelta * 14, -8, 10) -
