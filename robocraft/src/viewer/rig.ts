@@ -1229,6 +1229,41 @@ function adaptArmPoseForMode(
       wrist: { x: 0.14, y: 0, z: 0 },
     };
   }
+  if (lp === 'palafita' && animId !== 'voo') {
+    // Mantém as hastes-palafita rígidas em base estável aberta (A-frame), sem agachamento exagerado nem dobra borrachuda nas hastes!
+    const bounceDip = -activeEnergy * 0.032;
+    return {
+      ...pose,
+      rootOffset: [
+        pose.rootOffset[0],
+        Math.max(-0.075, pose.rootOffset[1] * 0.45 + bounceDip),
+        pose.rootOffset[2],
+      ],
+      legL: {
+        ...pose.legL,
+        hip: {
+          x: clamp(pose.legL.hip.x * 0.72, -0.34, 0.28),
+          y: pose.legL.hip.y * 0.5,
+          z: Math.max(0.08, pose.legL.hip.z),
+        },
+        knee: clamp(pose.legL.knee * 0.52, 0.04, 0.28),
+        ankle: clamp(pose.legL.ankle * 0.35, -0.08, 0.08),
+        toes: 0,
+      },
+      legR: {
+        ...pose.legR,
+        hip: {
+          x: clamp(pose.legR.hip.x * 0.72, -0.34, 0.28),
+          y: pose.legR.hip.y * 0.5,
+          z: Math.min(-0.08, pose.legR.hip.z),
+        },
+        knee: clamp(pose.legR.knee * 0.52, 0.04, 0.28),
+        ankle: clamp(pose.legR.ankle * 0.35, -0.08, 0.08),
+        toes: 0,
+      },
+    };
+  }
+
   return pose;
 }
 
@@ -2097,6 +2132,138 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
     });
   }
 
+  if (p === 'palafita') {
+    // PASSO DE PALAFITA / PERNA DE PAU:
+    // - Passada alta e rígida balançando diretamente do quadril com leve abertura lateral para livrar o solo;
+    // - Transferência marcante de peso lateral (pelvis.z) sobre a haste apoiada + contrapeso ativo dos braços abertos;
+    // - Hastes inferiores permanecem firmes e retas (knee discreto <= 0.28, toes = 0) com leve amortecimento pneumático ao tocar o chão!
+    const w = time * 4.2;
+    const sL = Math.sin(w);
+    const cL = Math.cos(w);
+    const sR = -sL;
+    const cR = -cL;
+    const liftL = Math.max(0, cL);
+    const liftR = Math.max(0, cR);
+    const vaultY = Math.abs(cL) * 0.085 - 0.032;
+    return makePose({
+      rootOffset: [sL * 0.068, vaultY, 0],
+      pelvis: { x: 0.04, y: sL * 0.14, z: -sL * 0.11 },
+      spine: { x: 0.03, y: -sL * 0.1, z: sL * 0.075 },
+      chest: { x: 0.04, y: -sL * 0.12, z: sL * 0.04 },
+      head: { x: -0.05, y: sL * 0.08, z: -sL * 0.045 },
+      armL: {
+        shoulder: { x: sR * 0.36, y: 0.05, z: 0.38 + liftL * 0.14 },
+        elbow: -0.32 - Math.max(0, -sR) * 0.16,
+        wrist: { x: sR * 0.08, y: 0, z: 0.08 },
+        fingers: RELAXED_FINGERS,
+      },
+      armR: {
+        shoulder: { x: sL * 0.36, y: -0.05, z: -0.38 - liftR * 0.14 },
+        elbow: -0.32 - Math.max(0, -sL) * 0.16,
+        wrist: { x: sL * 0.08, y: 0, z: -0.08 },
+        fingers: RELAXED_FINGERS,
+      },
+      legL: {
+        hip: { x: -sL * 0.56, y: 0, z: 0.06 + liftL * 0.11 },
+        knee: 0.04 + liftL * 0.24,
+        ankle: -liftL * 0.06,
+        toes: 0,
+        wavePhase: w,
+        waveAmp: 0.22,
+      },
+      legR: {
+        hip: { x: -sR * 0.56, y: 0, z: -0.06 - liftR * 0.11 },
+        knee: 0.04 + liftR * 0.24,
+        ankle: -liftR * 0.06,
+        toes: 0,
+        wavePhase: w + Math.PI,
+        waveAmp: 0.22,
+      },
+      tail: tailWave(time, 4.2, 0.26, 0.04, 0.05),
+      wingL: { x: 0.05, y: 0.2 + Math.abs(sL) * 0.08, z: 0.1 },
+      wingR: { x: 0.05, y: -0.2 - Math.abs(sL) * 0.08, z: -0.1 },
+      clothAirflow: [sL * 1.15, -Math.sin(w * 2) * 0.45, -2.5],
+      airHeight: clamp(Math.max(0, vaultY) * 1.1, 0, 1),
+      stepPulseL: stepContactPulse(w),
+      stepPulseR: stepContactPulse(w + Math.PI),
+    });
+  }
+
+  if (p === 'palafita') {
+    // SALTOS POGOBOL (Corrida em quiques elásticos com hastes-palafita!):
+    // - Ciclo nítido de 2 fases: compressão pneumática no impacto (u < 0.28) -> disparo elástico no ar (u >= 0.28);
+    // - No ar, as hastes estendem-se retas como um pogobol com leve alternância de ritmo e braços bombeando equilíbrio!
+    const hopFreq = 1.45;
+    const rawCycles = time * hopFreq;
+    const u = ((rawCycles % 1) + 1) % 1;
+    const hopParity = Math.floor(rawCycles) % 2 === 0 ? 1 : -1;
+
+    let rootY = 0;
+    let comp = 0;
+    let arc = 0;
+    let launchKick = 0;
+    let stepPulse = 0;
+
+    if (u < 0.28) {
+      const cu = u / 0.28;
+      comp = Math.sin(cu * Math.PI);
+      rootY = -comp * 0.15;
+      if (u < 0.14) {
+        stepPulse = 1 - u / 0.14;
+      }
+    } else {
+      const au = (u - 0.28) / 0.72;
+      arc = Math.pow(Math.sin(au * Math.PI), 0.84);
+      rootY = arc * 0.56;
+      launchKick = Math.sin(au * Math.PI * 2);
+    }
+
+    const scissor = hopParity * arc * 0.14;
+    const kneeFlex = 0.05 + comp * 0.48 + (1 - arc) * (u >= 0.28 ? 0.08 : 0);
+    return makePose({
+      rootOffset: [hopParity * arc * 0.045, rootY, (arc - comp) * 0.06],
+      pelvis: { x: 0.16 + comp * 0.16 - arc * 0.1, y: hopParity * arc * 0.08, z: -hopParity * arc * 0.065 },
+      spine: { x: 0.1 + comp * 0.14 - arc * 0.08, y: -hopParity * arc * 0.06, z: hopParity * arc * 0.045 },
+      chest: { x: 0.08 + comp * 0.1 - arc * 0.05, y: -hopParity * arc * 0.06, z: 0 },
+      head: { x: -0.18 - comp * 0.1 + arc * 0.14, y: 0, z: -hopParity * arc * 0.03 },
+      armL: {
+        shoulder: { x: comp * 0.42 - arc * 0.62 - scissor * 0.6, y: 0.06, z: 0.36 + comp * 0.14 + arc * 0.28 },
+        elbow: -0.45 - comp * 0.32 - arc * 0.22,
+        wrist: { x: 0.06, y: 0, z: 0.06 },
+        fingers: CLENCHED_FINGERS,
+      },
+      armR: {
+        shoulder: { x: comp * 0.42 - arc * 0.62 + scissor * 0.6, y: -0.06, z: -0.36 - comp * 0.14 - arc * 0.28 },
+        elbow: -0.45 - comp * 0.32 - arc * 0.22,
+        wrist: { x: 0.06, y: 0, z: -0.06 },
+        fingers: CLENCHED_FINGERS,
+      },
+      legL: {
+        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 + scissor, y: 0, z: 0.06 + comp * 0.06 + arc * 0.04 },
+        knee: kneeFlex,
+        ankle: -comp * 0.08 + arc * 0.06,
+        toes: 0,
+        wavePhase: time * 9.1,
+        waveAmp: 0.35,
+      },
+      legR: {
+        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 - scissor, y: 0, z: -0.06 - comp * 0.06 - arc * 0.04 },
+        knee: kneeFlex,
+        ankle: -comp * 0.08 + arc * 0.06,
+        toes: 0,
+        wavePhase: time * 9.1 + Math.PI,
+        waveAmp: 0.35,
+      },
+      tail: tailWave(time, 9.1, 0.26, -arc * 0.14 + comp * 0.1, 0.1),
+      wingL: { x: 0.12, y: 0.28 + arc * 0.22, z: 0.16 + arc * 0.24 },
+      wingR: { x: 0.12, y: -0.28 - arc * 0.22, z: -0.16 - arc * 0.24 },
+      clothAirflow: [hopParity * arc * 1.4, -(arc - comp) * 3.8, -5.8 - arc * 3.2],
+      airHeight: clamp(Math.max(0, rootY) * 1.35, 0, 1),
+      stepPulseL: stepPulse,
+      stepPulseR: stepPulse,
+    });
+  }
+
   if (p === 'aquatico') {
     // AQUÁTICO (Hidrojato / Sereia): flutuação submersa com leve balanço de correnteza e batida suave de estabilização!
     const bob = Math.sin(time * 1.9);
@@ -2181,6 +2348,53 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
       wingL: { x: 0.04, y: 0.18 + breath * 0.05, z: 0.08 + breath * 0.03 },
       wingR: { x: 0.04, y: -0.18 - breath * 0.05, z: -0.08 - breath * 0.03 },
       clothAirflow: [Math.sin(time * 0.9) * 0.4, 0, -0.5],
+    });
+  }
+
+  if (p === 'palafita') {
+    // PALAFITA / POGOBOL EM REPOUSO: postura alta de equilíbrio em pernas de pau, leve amortecimento pneumático
+    // nas hastes verticais, transferência sutil de peso lateral e braços abertos em contrapeso!
+    const sway = Math.sin(time * 1.45);
+    const pogoBob = Math.sin(time * 3.1) * 0.022 - 0.006;
+    const scan = Math.sin(time * 0.95) * 0.16;
+    return makePose({
+      rootOffset: [sway * 0.032, pogoBob, 0],
+      pelvis: { x: 0.02, y: sway * 0.04, z: -sway * 0.065 },
+      spine: { x: breath * 0.022, y: -sway * 0.03, z: sway * 0.045 },
+      chest: { x: breath * 0.02, y: -sway * 0.03, z: sway * 0.025 },
+      head: { x: -breath * 0.02, y: scan, z: -sway * 0.04 },
+      armL: {
+        shoulder: { x: 0.04 + sway * 0.06, y: 0.04, z: 0.28 + sway * 0.07 },
+        elbow: -0.28 - breath * 0.04,
+        wrist: { x: 0, y: 0, z: 0.06 },
+        fingers: RELAXED_FINGERS,
+      },
+      armR: {
+        shoulder: { x: 0.04 - sway * 0.06, y: -0.04, z: -0.28 + sway * 0.07 },
+        elbow: -0.28 - breath * 0.04,
+        wrist: { x: 0, y: 0, z: -0.06 },
+        fingers: RELAXED_FINGERS,
+      },
+      legL: {
+        hip: { x: -0.03 + sway * 0.045, y: 0, z: 0.06 },
+        knee: 0.06 + Math.max(0, -pogoBob) * 1.6,
+        ankle: -0.02,
+        toes: 0,
+        wavePhase: time * 2.4,
+        waveAmp: 0.06,
+      },
+      legR: {
+        hip: { x: 0.03 - sway * 0.045, y: 0, z: -0.06 },
+        knee: 0.06 + Math.max(0, -pogoBob) * 1.6,
+        ankle: -0.02,
+        toes: 0,
+        wavePhase: time * 2.4 + Math.PI,
+        waveAmp: 0.06,
+      },
+      tail: tailWave(time, 1.8, 0.2),
+      wingL: { x: 0.02, y: 0.16 + breath * 0.04, z: 0.06 },
+      wingR: { x: 0.02, y: -0.16 - breath * 0.04, z: -0.06 },
+      clothAirflow: [sway * 0.55, 0, -0.55],
     });
   }
 
@@ -3219,6 +3433,102 @@ function evalJump(time: number, ctx: RigContext): RigPose {
   const isAquatic = lp === 'aquatico';
   const isSpider = lp === 'aranha';
   const isCoil = lp === 'centopeia' || lp === 'cobra';
+
+  if (lp === 'palafita') {
+    // SUPER QUIQUE POGOBOL (Salto em palafitas):
+    // 0.00..0.24: compressão funda carregando as hastes pneumáticas
+    // 0.24..0.72: disparo vertical alto com hastes esticadas retas para baixo como pogobol e braços abertos no ar
+    // 0.72..0.85: aterrissagem com impacto amortecido
+    // 0.85..1.00: segundo mini-quique elástico de estabilização!
+    const cycle = 1.95;
+    const p = (time % cycle) / cycle;
+    const maxH = 1.22;
+    let jumpY = 0;
+    let crouch = 0;
+    let tuck = 0;
+    let airVelY = 0;
+    let jumpPulse = 0;
+    let landPulse = 0;
+    let strideKick = 0;
+
+    if (p < 0.24) {
+      const u = Math.pow(Math.sin((p / 0.24) * Math.PI * 0.5), 1.25);
+      crouch = u * 1.0;
+      jumpY = -u * 0.22;
+    } else if (p < 0.72) {
+      const u = (p - 0.24) / 0.48;
+      if (u < 0.16) jumpPulse = 1 - u / 0.16;
+      const arc = Math.pow(Math.sin(u * Math.PI), 0.84);
+      jumpY = arc * maxH;
+      tuck = Math.sin(u * Math.PI);
+      strideKick = Math.sin(u * Math.PI * 2) * 0.16;
+      airVelY = Math.cos(u * Math.PI) * 7.8;
+    } else if (p < 0.85) {
+      const u = (p - 0.72) / 0.13;
+      if (u < 0.35) landPulse = 1 - u / 0.35;
+      const squash = Math.sin(u * Math.PI);
+      crouch = squash * 0.82;
+      jumpY = -squash * 0.17;
+      airVelY = -3.4 * squash;
+    } else {
+      // Mini-quique secundário amortecido característico de pogobol!
+      const u = (p - 0.85) / 0.15;
+      if (u < 0.65) {
+        const sub = u / 0.65;
+        jumpY = Math.sin(sub * Math.PI) * 0.18;
+        tuck = Math.sin(sub * Math.PI) * 0.28;
+        airVelY = Math.cos(sub * Math.PI) * 2.2;
+      } else {
+        const settle = (u - 0.65) / 0.35;
+        const squash = Math.sin(settle * Math.PI);
+        crouch = squash * 0.28;
+        jumpY = -squash * 0.05;
+      }
+    }
+
+    return makePose({
+      rootOffset: [0, jumpY, 0],
+      pelvis: { x: crouch * 0.22 - tuck * 0.1, y: 0, z: 0 },
+      spine: { x: crouch * 0.18 - tuck * 0.08, y: 0, z: 0 },
+      chest: { x: crouch * 0.14 - tuck * 0.05, y: 0, z: 0 },
+      head: { x: -crouch * 0.18 + tuck * 0.12, y: 0, z: 0 },
+      armL: {
+        shoulder: { x: crouch * 0.48 - tuck * 1.05, y: 0.06, z: 0.32 + tuck * 0.56 },
+        elbow: -0.34 - crouch * 0.42 - tuck * 0.22,
+        wrist: { x: -tuck * 0.12, y: 0, z: 0.1 },
+        fingers: { thumb: crouch * 0.6, index: crouch * 0.65, middle: crouch * 0.65, ring: crouch * 0.65, pinky: crouch * 0.65, spread: tuck * 0.25 },
+      },
+      armR: {
+        shoulder: { x: crouch * 0.48 - tuck * 1.05, y: -0.06, z: -0.32 - tuck * 0.56 },
+        elbow: -0.34 - crouch * 0.42 - tuck * 0.22,
+        wrist: { x: -tuck * 0.12, y: 0, z: -0.1 },
+        fingers: { thumb: crouch * 0.6, index: crouch * 0.65, middle: crouch * 0.65, ring: crouch * 0.65, pinky: crouch * 0.65, spread: tuck * 0.25 },
+      },
+      legL: {
+        hip: { x: -crouch * 0.42 - tuck * 0.14 + strideKick, y: 0, z: 0.07 + tuck * 0.06 },
+        knee: 0.04 + crouch * 0.54 + tuck * 0.14,
+        ankle: -crouch * 0.08 + tuck * 0.06,
+        toes: 0,
+        wavePhase: time * 8,
+        waveAmp: 0.25 + tuck * 0.3,
+      },
+      legR: {
+        hip: { x: -crouch * 0.42 - tuck * 0.14 - strideKick, y: 0, z: -0.07 - tuck * 0.06 },
+        knee: 0.04 + crouch * 0.54 + tuck * 0.14,
+        ankle: -crouch * 0.08 + tuck * 0.06,
+        toes: 0,
+        wavePhase: time * 8 + Math.PI,
+        waveAmp: 0.25 + tuck * 0.3,
+      },
+      tail: tailWave(time, 5.5, 0.18, -tuck * 0.22 + crouch * 0.16, 0.06),
+      wingL: { x: 0.1, y: 0.28 + tuck * 0.24, z: 0.2 + tuck * 0.34 },
+      wingR: { x: 0.1, y: -0.28 - tuck * 0.24, z: -0.2 - tuck * 0.34 },
+      clothAirflow: [0, -airVelY, -2.0 - tuck * 3.6],
+      airHeight: clamp(Math.max(0, jumpY) / maxH, 0, 1),
+      jumpPulse,
+      landPulse,
+    });
+  }
 
   const cycle = bird ? 1.9 : 1.75;
   const p = (time % cycle) / cycle;

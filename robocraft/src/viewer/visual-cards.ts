@@ -197,6 +197,14 @@ export function headPartArt(group: 'cranio' | 'olho' | 'boca' | 'chifre' | 'orel
         return wrapSvg(`<rect x="17" y="10" width="30" height="28" rx="3" fill="${FILL}"/><rect x="22" y="18" width="20" height="6" rx="1.5" fill="${ACC}" stroke="${ACC}"/>`);
       case 'focinho':
         return wrapSvg(`<path d="M14 17l6-6h16l6 8 9 3v8l-9 3-4 5H19l-5-8z" fill="${FILL}"/><path d="M43 22h8v5h-8z" fill="${ACC}" stroke="${ACC}"/><circle cx="32" cy="19" r="2.2" fill="${ACC}"/>`);
+      case 'lobo':
+        return wrapSvg(`<path d="M14 33l4-14 4-10 7 7h9l12 6-2 6-10 4-6 4H18z" fill="${FILL}"/><polygon points="20,17 24,7 29,15" fill="${ACC}" stroke="${ACC}"/><path d="M44 23l6 1-2 4-5-1z" fill="${ACC}"/><path d="M31 20l6-2-2 4z" fill="${ACC}" stroke="${ACC}"/><path d="M14 28l-5 2M15 33l-5 3" stroke="${ACC}" stroke-width="2"/>`);
+      case 'tubarao':
+        return wrapSvg(`<path d="M12 24l11-9 5-7 3 7c10 0 18 4 23 10-7 2-12 2-17 1l-4 7-10 2-11-5z" fill="${FILL}"/><polygon points="24,15 30,6 32,16" fill="${ACC}" stroke="${ACC}"/><path d="M35 28l3 4 3-4 3 4 3-3" stroke="${ACC}" stroke-width="1.8"/><path d="M21 24v7M25 24v7M29 25v6" stroke="${ACC}" stroke-width="1.6"/>`);
+      case 'aguia':
+        return wrapSvg(`<path d="M15 30c0-11 7-17 17-17 7 0 12 3 15 7l6 3c-2 6-5 9-9 10-3-3-6-4-11-4H19z" fill="${FILL}"/><path d="M42 20c5 1 9 4 11 10-4-2-7-3-11-3z" fill="${ACC}" stroke="${ACC}"/><path d="M29 19l9 2-7 3z" fill="${ACC}"/>`);
+      case 'dragao':
+        return wrapSvg(`<path d="M14 29l5-10 13-3 15 4 5 5-5 6-13 3-13 1z" fill="${FILL}"/><path d="M23 16L13 7l6 12M31 15L23 6l4 11" fill="${ACC}" stroke="${ACC}"/><path d="M38 29l2 4 3-4 3 4 2-3" stroke="${ACC}" stroke-width="1.8"/><circle cx="34" cy="21" r="2.2" fill="${ACC}"/>`);
       case 'bico':
         return wrapSvg(`<ellipse cx="27" cy="24" rx="12" ry="11" fill="${FILL}"/><path d="M38 20l14 4-13 6z" fill="${ACC}" stroke="${ACC}"/><circle cx="31" cy="20" r="2.2" fill="currentColor"/>`);
       case 'aracnideo':

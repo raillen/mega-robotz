@@ -46,6 +46,9 @@ export interface SoundEngine {
   readonly updateThruster: (intensity: number, mode: ThrusterAudioMode) => void;
   readonly playWeaponFire: (kind: WeaponFireAudioKind) => void;
   readonly playMeleeImpact: (kind: MeleeAudioKind) => void;
+  readonly playDismantleUnlock: (partId?: string) => void;
+  readonly playDismantleEject: (partId?: string) => void;
+  readonly playDismantleReattach: (partId?: string) => void;
   readonly dispose: () => void;
 }
 
@@ -56,6 +59,7 @@ export function classifyFootstepKind(profile: LocomotionProfile): FootstepAudioK
     case 'centopeia':
       return 'skitter';
     case 'centauro':
+    case 'palafita':
       return 'hoof';
     case 'cobra':
     case 'tentaculos':
@@ -591,6 +595,36 @@ export function createSoundEngine(): SoundEngine {
           q: 1.4,
         });
       }
+    },
+
+    playDismantleUnlock(partId) {
+      logEvent(partId ? `dismantle:unlock:${partId}` : 'dismantle:unlock');
+      const r = readyOut();
+      if (!r) return;
+      // Destrave hidráulico + clique metálico duplo
+      tone(r.ac, r.out, { type: 'triangle', f0: 1480, f1: 740, start: r.now, dur: 0.055, gain: 0.14 });
+      tone(r.ac, r.out, { type: 'square', f0: 880, f1: 520, start: r.now + 0.032, dur: 0.045, gain: 0.07 });
+      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.09, gain: 0.12, filterType: 'highpass', freq0: 2600, freq1: 1200 });
+    },
+
+    playDismantleEject(partId) {
+      logEvent(partId ? `dismantle:eject:${partId}` : 'dismantle:eject');
+      const r = readyOut();
+      if (!r) return;
+      const heavy = partId === 'tronco' || partId === 'pernaDireita' || partId === 'pernaEsquerda';
+      // Pop pneumático + whoosh descendente de ejeção
+      tone(r.ac, r.out, { type: 'sine', f0: heavy ? 220 : 320, f1: heavy ? 58 : 92, start: r.now, dur: 0.19, gain: 0.28 });
+      tone(r.ac, r.out, { type: 'sawtooth', f0: 680, f1: 185, start: r.now + 0.02, dur: 0.22, gain: 0.09 });
+      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.22, gain: 0.18, filterType: 'bandpass', freq0: 1900, freq1: 420, q: 1.5 });
+    },
+
+    playDismantleReattach(partId) {
+      logEvent(partId ? `dismantle:reattach:${partId}` : 'dismantle:reattach');
+      const r = readyOut();
+      if (!r) return;
+      // Atração magnética ascendente + trava
+      tone(r.ac, r.out, { type: 'sine', f0: 260, f1: 980, start: r.now, dur: 0.18, gain: 0.14 });
+      noiseBurst(r.ac, r.out, { start: r.now, dur: 0.14, gain: 0.09, filterType: 'bandpass', freq0: 700, freq1: 2400, q: 2.0 });
     },
 
     dispose() {

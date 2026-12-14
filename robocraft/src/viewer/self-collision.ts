@@ -677,23 +677,33 @@ export function resolveRigSelfCollisions(
       headCaps.push({ a: snoutA, b: snoutB, radius: Math.max(0.058, headRadius * 0.56) });
     }
 
-    let backPodCap: Capsule3D | null = null;
+    const backPodCaps: Capsule3D[] = [];
     if (hasBackPod) {
       if (rig.backPodAnchor) {
         const bpA = offsetWorld(rig.backPodAnchor, [0, -0.08, -0.02], _v0);
         const bpB = offsetWorld(rig.backPodAnchor, [0, 0.1, -0.06], _v1);
-        backPodCap = { a: bpA, b: bpB, radius: backPodRadius };
+        backPodCaps.push({ a: bpA, b: bpB, radius: backPodRadius });
+        if (rig.context.hasDorsalCannon) {
+          for (const side of [-1, 1]) {
+            const x = side * 0.096;
+            const riserBase = offsetWorld(rig.backPodAnchor, [x, 0.04, -0.06], _v0);
+            const riserTop = offsetWorld(rig.backPodAnchor, [x, 0.3, -0.05], _v1);
+            const barrelTip = offsetWorld(rig.backPodAnchor, [x, 0.42, 0.34], _v2);
+            backPodCaps.push({ a: riserBase, b: riserTop, radius: 0.046 });
+            backPodCaps.push({ a: riserTop, b: barrelTip, radius: 0.044 });
+          }
+        }
       } else {
         const bpA = offsetWorld(rig.chestAnchor, [0, -0.05, -torsoRadius - backPodRadius * 0.65], _v0);
         const bpB = offsetWorld(rig.chestAnchor, [0, 0.1, -torsoRadius - backPodRadius * 0.72], _v1);
-        backPodCap = { a: bpA, b: bpB, radius: backPodRadius };
+        backPodCaps.push({ a: bpA, b: bpB, radius: backPodRadius });
       }
     }
 
-    // Cabeça / focinho / chifres vs módulo dorsal e tronco (evita mergulhar queixo ou nuca na blindagem)
-    if (backPodCap) {
-      const hitHeadPod = detectCapsuleCollision(headCap, backPodCap);
-      if (hitHeadPod.colliding && hitHeadPod.penetration > 0.018) {
+    // Cabeça / focinho / chifres vs módulo dorsal (incluindo torres/canos do canhão dorsal) e tronco
+    for (const bpCap of backPodCaps) {
+      const hitHeadPod = detectCapsuleCollision(headCap, bpCap);
+      if (hitHeadPod.colliding && hitHeadPod.penetration > 0.014) {
         recordHit(iter, hitHeadPod.penetration, 'Cabeça ↔ Dorso');
         targetHeadX = clamp(targetHeadX + hitHeadPod.penetration * 1.9, -0.35, 0.35);
       }
@@ -773,8 +783,8 @@ export function resolveRigSelfCollisions(
           targetHeadY = clamp(targetHeadY - hitHead.penetration * 0.65, -0.22, 0.22);
         }
       }
-      if (backPodCap) {
-        const hitPod = detectCapsuleCollision(armLLower, backPodCap);
+      for (const bpCap of backPodCaps) {
+        const hitPod = detectCapsuleCollision(armLLower, bpCap);
         if (hitPod.colliding) {
           recordHit(iter, hitPod.penetration, 'Braço Esq. ↔ Dorso');
           targetArmLZ = clamp(targetArmLZ + hitPod.penetration * 2.55, -0.25, 1.15);
@@ -827,8 +837,8 @@ export function resolveRigSelfCollisions(
           targetHeadY = clamp(targetHeadY + hitHead.penetration * 0.65, -0.22, 0.22);
         }
       }
-      if (backPodCap) {
-        const hitPod = detectCapsuleCollision(armRLower, backPodCap);
+      for (const bpCap of backPodCaps) {
+        const hitPod = detectCapsuleCollision(armRLower, bpCap);
         if (hitPod.colliding) {
           recordHit(iter, hitPod.penetration, 'Braço Dir. ↔ Dorso');
           targetArmRZ = clamp(targetArmRZ - hitPod.penetration * 2.55, -1.15, 0.25);
@@ -906,13 +916,13 @@ export function resolveRigSelfCollisions(
           targetLegRX = clamp(targetLegRX + hitShinR.penetration * 1.1, -0.55, 0.55);
         }
       }
-      if (backPodCap) {
-        const hitBackL = detectCapsuleCollision(shinL, backPodCap);
+      for (const bpCap of backPodCaps) {
+        const hitBackL = detectCapsuleCollision(shinL, bpCap);
         if (hitBackL.colliding) {
           recordHit(iter, hitBackL.penetration, 'Perna Esq. ↔ Dorso');
           targetLegLX = clamp(targetLegLX - hitBackL.penetration * 2.1, -0.65, 0.55);
         }
-        const hitBackR = detectCapsuleCollision(shinR, backPodCap);
+        const hitBackR = detectCapsuleCollision(shinR, bpCap);
         if (hitBackR.colliding) {
           recordHit(iter, hitBackR.penetration, 'Perna Dir. ↔ Dorso');
           targetLegRX = clamp(targetLegRX - hitBackR.penetration * 2.1, -0.65, 0.55);
@@ -1310,11 +1320,13 @@ export function resolveRigSelfCollisions(
             }
           }
         }
-        if (backPodCap && ci >= 1) {
-          const hitPod = detectCapsuleCollision(tCap, backPodCap);
-          if (hitPod.colliding) {
-            recordHit(iter, hitPod.penetration, 'Cauda ↔ Dorso');
-            targetTailX = clamp(targetTailX - hitPod.penetration * 2.8, -1.35, 0.55);
+        if (ci >= 1) {
+          for (const bpCap of backPodCaps) {
+            const hitPod = detectCapsuleCollision(tCap, bpCap);
+            if (hitPod.colliding) {
+              recordHit(iter, hitPod.penetration, 'Cauda ↔ Dorso');
+              targetTailX = clamp(targetTailX - hitPod.penetration * 2.8, -1.35, 0.55);
+            }
           }
         }
         for (const lCap of legLCaps) {
@@ -1409,12 +1421,12 @@ export function resolveRigSelfCollisions(
           recordHit(iter, hitHead.penetration, 'Asa Esq. ↔ Cabeça');
           targetWingLY = clamp(targetWingLY + hitHead.penetration * 2.6, minWingLYDelta, 0.95);
         }
-        if (backPodCap) {
-          const hitPod = detectCapsuleCollision(wcL, backPodCap);
-          if (hitPod.colliding && hitPod.penetration > 0.028) {
+        for (const bpCap of backPodCaps) {
+          const hitPod = detectCapsuleCollision(wcL, bpCap);
+          if (hitPod.colliding && hitPod.penetration > 0.016) {
             recordHit(iter, hitPod.penetration, 'Asa Esq. ↔ Dorso');
-            targetWingLY = clamp(targetWingLY - hitPod.penetration * 1.4, minWingLYDelta, 0.95);
-            targetWingLZ = clamp(targetWingLZ + hitPod.penetration * 1.2, -0.35, 0.65);
+            targetWingLY = clamp(targetWingLY + hitPod.penetration * 2.2, minWingLYDelta, 0.95);
+            targetWingLZ = clamp(targetWingLZ + hitPod.penetration * 1.1, -0.35, 0.68);
           }
         }
         for (const lCap of legLCaps) {
@@ -1467,12 +1479,12 @@ export function resolveRigSelfCollisions(
           recordHit(iter, hitHead.penetration, 'Asa Dir. ↔ Cabeça');
           targetWingRY = clamp(targetWingRY - hitHead.penetration * 2.6, -0.95, maxWingRYDelta);
         }
-        if (backPodCap) {
-          const hitPod = detectCapsuleCollision(wcR, backPodCap);
-          if (hitPod.colliding && hitPod.penetration > 0.028) {
+        for (const bpCap of backPodCaps) {
+          const hitPod = detectCapsuleCollision(wcR, bpCap);
+          if (hitPod.colliding && hitPod.penetration > 0.016) {
             recordHit(iter, hitPod.penetration, 'Asa Dir. ↔ Dorso');
-            targetWingRY = clamp(targetWingRY + hitPod.penetration * 1.4, -0.95, maxWingRYDelta);
-            targetWingRZ = clamp(targetWingRZ - hitPod.penetration * 1.2, -0.65, 0.35);
+            targetWingRY = clamp(targetWingRY - hitPod.penetration * 2.2, -0.95, maxWingRYDelta);
+            targetWingRZ = clamp(targetWingRZ - hitPod.penetration * 1.1, -0.68, 0.35);
           }
         }
         for (const rCap of legRCaps) {

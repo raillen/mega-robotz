@@ -17,13 +17,141 @@ import {
   pushThrusterBell,
   pushVentGrille,
 } from '../../core/geometry/mecha-details.ts';
-import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum } from '../../core/geometry/mesh.ts';
+import { pushBand, pushBeam, pushBox, pushCylinder, pushEllipsoid, pushFrustum, type MeshBuilder } from '../../core/geometry/mesh.ts';
 import type { Vec3 } from '../../model/contract.ts';
-import type { ArmMode, FootType, HandType } from '../../model/customization.ts';
+import type { ArmMode, ArmSideCustom, FootType, HandType } from '../../model/customization.ts';
 import { addPoint, sides, type PartSketch } from '../sketch.ts';
 import type { ArmBuildOptions, ArmFrame } from '../parts/arm.ts';
 import { buildArm } from '../parts/arm.ts';
 import { buildAnimalFoot } from './legs-feet.ts';
+
+export interface SketchMarks {
+  readonly regions: readonly { builder: MeshBuilder; start: number }[];
+  readonly pointStart: number;
+}
+
+export function snapshotSketchMarks(sketch: PartSketch): SketchMarks {
+  return {
+    regions: Object.values(sketch.regions).map((builder) => ({ builder, start: builder.positions.length })),
+    pointStart: sketch.points.length,
+  };
+}
+
+export function hasArmWeaponTransform(armCfg?: ArmSideCustom): boolean {
+  if (!armCfg) return false;
+  return (
+    Math.abs(armCfg.escalaArma - 1) > 1e-3 ||
+    Math.abs(armCfg.deslocamentoArma) > 1e-3 ||
+    Math.abs(armCfg.anguloArma) > 0.2 ||
+    armCfg.disposicaoArma !== 'padrao'
+  );
+}
+
+/**
+ * Aplica escala, deslocamento, inclinação e disposição (padrão/compacta/avançada/lateral)
+ * apenas sobre os vértices recém-desenhados da arma/escudo ao redor do pivô do punho/cotovelo,
+ * soldando um colarinho Tinpet automático caso haja deslocamento para manter 0 peças flutuantes.
+ */
+export function applyArmWeaponCustomTransform(
+  sketch: PartSketch,
+  marks: SketchMarks,
+  pivot: Vec3,
+  armCfg?: ArmSideCustom,
+): void {
+  if (!armCfg || !hasArmWeaponTransform(armCfg)) return;
+
+  const layout = armCfg.disposicaoArma;
+  let layoutScale = 1;
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  let rotZ = 0;
+  if (layout === 'compacta') {
+    layoutScale = 0.9;
+    dy = 0.042;
+    dz = -0.01;
+  } else if (layout === 'avancada') {
+    layoutScale = 1.08;
+    dy = -0.052;
+    dz = 0.022;
+  } else if (layout === 'lateral') {
+    dx = 0.042;
+    dy = 0.024;
+    dz = 0.012;
+    rotZ = 0.22;
+  }
+
+  const scale = Math.max(0.68, Math.min(1.44, armCfg.escalaArma * layoutScale));
+  const offY = dy - armCfg.deslocamentoArma;
+  const rotX = -(armCfg.anguloArma * Math.PI) / 180;
+
+  const cx = Math.cos(rotX);
+  const sx = Math.sin(rotX);
+  const cz = Math.cos(rotZ);
+  const sz = Math.sin(rotZ);
+
+  const transformPoint = (x: number, y: number, z: number): [number, number, number] => {
+    const px = (x - pivot[0]) * scale;
+    const py = (y - pivot[1]) * scale;
+    const pz = (z - pivot[2]) * scale;
+    // Rotação em X (inclinação da arma/escudo) seguida de rotação em Z (disposição lateral)
+    const y1 = py * cx - pz * sx;
+    const z1 = py * sx + pz * cx;
+    const x2 = px * cz - y1 * sz;
+    const y2 = px * sz + y1 * cz;
+    return [pivot[0] + x2 + dx, pivot[1] + y2 + offY, pivot[2] + z1 + dz];
+  };
+
+  const transformDir = (nx: number, ny: number, nz: number): [number, number, number] => {
+    const y1 = ny * cx - nz * sx;
+    const z1 = ny * sx + nz * cx;
+    const x2 = nx * cz - y1 * sz;
+    const y2 = nx * sz + y1 * cz;
+    const len = Math.hypot(x2, y2, z1) || 1;
+    return [x2 / len, y2 / len, z1 / len];
+  };
+
+  for (const { builder, start } of marks.regions) {
+    for (let i = start; i < builder.positions.length; i += 3) {
+      const [nx, ny, nz] = transformPoint(
+        builder.positions[i]!,
+        builder.positions[i + 1]!,
+        builder.positions[i + 2]!,
+      );
+      builder.positions[i] = nx;
+      builder.positions[i + 1] = ny;
+      builder.positions[i + 2] = nz;
+
+      const [dnx, dny, dnz] = transformDir(
+        builder.normals[i]!,
+        builder.normals[i + 1]!,
+        builder.normals[i + 2]!,
+      );
+      builder.normals[i] = dnx;
+      builder.normals[i + 1] = dny;
+      builder.normals[i + 2] = dnz;
+    }
+  }
+
+  for (let i = marks.pointStart; i < sketch.points.length; i += 1) {
+    const pt = sketch.points[i]!;
+    const nextPos = transformPoint(pt.position[0], pt.position[1], pt.position[2]);
+    const nextDir = transformDir(pt.direction[0], pt.direction[1], pt.direction[2]);
+    sketch.points[i] = { id: pt.id, position: nextPos, direction: nextDir };
+  }
+
+  // Solda pino estrutural Tinpet ligando o pivô do braço à nova posição da arma/escudo (0 peças flutuantes!)
+  const shiftDist = Math.hypot(dx, offY, dz);
+  if (shiftDist > 0.005) {
+    pushBeam(
+      sketch.regions.junta,
+      pivot,
+      [pivot[0] + dx, pivot[1] + offY, pivot[2] + dz],
+      [0.056, 0.056],
+      [0.05, 0.05],
+    );
+  }
+}
 
 function shoulderHub(sketch: PartSketch, axisX = 0.04): void {
   const r = sketch.regions;
@@ -62,6 +190,7 @@ export function buildCustomArm(
   handType: HandType,
   quadrupedGroundY = -0.72,
   footType: FootType = 'pata_fera',
+  armCfg?: ArmSideCustom,
 ): ArmFrame | null {
   const r = sketch.regions;
   const hi = sketch.lod < 2;
@@ -252,8 +381,32 @@ export function buildCustomArm(
   }
 
   // 6. Braços substituídos por armas pesadas (weaponLimb: serra, bazooka, canhão, lâmina, martelo, broca, escudo)
+  if (mode === 'escudo') {
+    // ESCUDO TORRE BLINDADO EM CAMADAS: borda chanfrada, visor óptico recuado, rebites e dissipadores
+    const arm = buildArm(sketch, { ...options, replaceHand: false });
+    const shieldMarks = snapshotSketchMarks(sketch);
+    pushBox(r.junta, [arm.forearmOuterX + 0.015, -0.47, arm.forearmCenterZ], [0.04, 0.16, 0.08]);
+    pushFrustum(r.placa, { center: [arm.forearmOuterX + 0.045, -0.5, arm.forearmCenterZ + 0.02], length: 0.56, bottom: [0.044, 0.22], top: [0.052, 0.34] });
+    pushFrustum(r.acento, { center: [arm.forearmOuterX + 0.068, -0.48, arm.forearmCenterZ + 0.02], length: 0.36, bottom: [0.022, 0.12], top: [0.026, 0.2] });
+    pushBox(r.emissivo, [arm.forearmOuterX + 0.08, -0.42, arm.forearmCenterZ + 0.02], [0.012, 0.085, 0.085]);
+    if (sketch.lod === 0) {
+      pushBox(r.junta, [arm.forearmOuterX + 0.072, -0.31, arm.forearmCenterZ + 0.02], [0.022, 0.036, 0.16]);
+      pushBox(r.emissivo, [arm.forearmOuterX + 0.082, -0.31, arm.forearmCenterZ + 0.02], [0.01, 0.014, 0.12]);
+      pushVentGrille(sketch, [arm.forearmOuterX + 0.068, -0.66, arm.forearmCenterZ + 0.02], [0.02, 0.072, 0.11], 'x', 3);
+      pushBoltRow(sketch, [arm.forearmOuterX + 0.072, -0.28, arm.forearmCenterZ - 0.11], [arm.forearmOuterX + 0.072, -0.68, arm.forearmCenterZ - 0.07], 5, 0.0052);
+      pushBoltRow(sketch, [arm.forearmOuterX + 0.072, -0.28, arm.forearmCenterZ + 0.15], [arm.forearmOuterX + 0.072, -0.68, arm.forearmCenterZ + 0.11], 5, 0.0052);
+    }
+    applyArmWeaponCustomTransform(sketch, shieldMarks, [arm.forearmOuterX, -0.47, arm.forearmCenterZ], armCfg);
+    return arm;
+  }
+
   shoulderHub(sketch, axisX);
   upperArmToElbow(sketch, axisX, -0.3);
+  const weaponMarks = snapshotSketchMarks(sketch);
+  const applyEnd = (): null => {
+    applyArmWeaponCustomTransform(sketch, weaponMarks, [axisX, -0.31, 0.01], armCfg);
+    return null;
+  };
 
   switch (mode) {
     case 'serra': {
@@ -319,7 +472,7 @@ export function buildCustomArm(
         pushBeam(r.junta, [axisX, y, 0.025], [axisX, y + 0.014, -0.012], [0.015, 0.018], [0.004, 0.004]);
       }
       addPoint(sketch, 'ponto_impacto', [axisX, barBot - 0.04, 0.09], [0, -1, 0]);
-      return null;
+      return applyEnd();
     }
 
     case 'bazooka': {
@@ -373,7 +526,7 @@ export function buildCustomArm(
         pushOpticLens(sketch, [tubeX + 0.064, tubeY + 0.068, 0.092], 0.015, 0.016, 'z', -1);
       }
       addPoint(sketch, 'saida_disparo', [tubeX, tubeY, 0.61], [0, 0, 1]);
-      return null;
+      return applyEnd();
     }
 
     case 'canhao': {
@@ -400,7 +553,7 @@ export function buildCustomArm(
       }
       pushCylinder(r.emissivo, { center: [axisX, -1.0, 0.06], length: 0.032, radiusBottom: 0.036, radiusTop: 0.042, sides: sides(sketch, 12) });
       addPoint(sketch, 'saida_disparo', [axisX, -1.02, 0.06], [0, -1, 0]);
-      return null;
+      return applyEnd();
     }
 
     case 'lamina': {
@@ -439,7 +592,7 @@ export function buildCustomArm(
         edgeStrip: true,
       });
       addPoint(sketch, 'ponto_impacto', [axisX, -1.16, 0.062], [0, -1, 0]);
-      return null;
+      return applyEnd();
     }
 
     case 'martelo': {
@@ -475,7 +628,7 @@ export function buildCustomArm(
         }
       }
       addPoint(sketch, 'ponto_impacto', [axisX, -0.9, 0.18], [0, 0, 1]);
-      return null;
+      return applyEnd();
     }
 
     case 'broca': {
@@ -522,25 +675,7 @@ export function buildCustomArm(
         }
       }
       addPoint(sketch, 'ponto_impacto', [axisX, -1.02, 0.015], [0, -1, 0]);
-      return null;
-    }
-
-    case 'escudo': {
-      // ESCUDO TORRE BLINDADO EM CAMADAS: borda chanfrada, visor óptico recuado, rebites e dissipadores
-      const arm = buildArm(sketch, { ...options, replaceHand: false });
-      pushBox(r.junta, [arm.forearmOuterX + 0.015, -0.47, arm.forearmCenterZ], [0.04, 0.16, 0.08]);
-      pushFrustum(r.placa, { center: [arm.forearmOuterX + 0.045, -0.5, arm.forearmCenterZ + 0.02], length: 0.56, bottom: [0.044, 0.22], top: [0.052, 0.34] });
-      pushFrustum(r.acento, { center: [arm.forearmOuterX + 0.068, -0.48, arm.forearmCenterZ + 0.02], length: 0.36, bottom: [0.022, 0.12], top: [0.026, 0.2] });
-      pushBox(r.emissivo, [arm.forearmOuterX + 0.08, -0.42, arm.forearmCenterZ + 0.02], [0.012, 0.085, 0.085]);
-      if (sketch.lod === 0) {
-        // Fenda de mira blindada no topo do escudo + rebites perimetrais + respiro inferior
-        pushBox(r.junta, [arm.forearmOuterX + 0.072, -0.31, arm.forearmCenterZ + 0.02], [0.022, 0.036, 0.16]);
-        pushBox(r.emissivo, [arm.forearmOuterX + 0.082, -0.31, arm.forearmCenterZ + 0.02], [0.01, 0.014, 0.12]);
-        pushVentGrille(sketch, [arm.forearmOuterX + 0.068, -0.66, arm.forearmCenterZ + 0.02], [0.02, 0.072, 0.11], 'x', 3);
-        pushBoltRow(sketch, [arm.forearmOuterX + 0.072, -0.28, arm.forearmCenterZ - 0.11], [arm.forearmOuterX + 0.072, -0.68, arm.forearmCenterZ - 0.07], 5, 0.0052);
-        pushBoltRow(sketch, [arm.forearmOuterX + 0.072, -0.28, arm.forearmCenterZ + 0.15], [arm.forearmOuterX + 0.072, -0.68, arm.forearmCenterZ + 0.11], 5, 0.0052);
-      }
-      return arm;
+      return applyEnd();
     }
   }
 }

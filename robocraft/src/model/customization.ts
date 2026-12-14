@@ -34,7 +34,19 @@ export const BODY_PLANS = [
 ] as const;
 export type BodyPlan = (typeof BODY_PLANS)[number];
 
-export const SKULL_SHAPES = ['padrao', 'redondo', 'quadrado', 'focinho', 'bico', 'aracnideo', 'torre'] as const;
+export const SKULL_SHAPES = [
+  'padrao',
+  'redondo',
+  'quadrado',
+  'focinho',
+  'lobo',
+  'tubarao',
+  'aguia',
+  'dragao',
+  'bico',
+  'aracnideo',
+  'torre',
+] as const;
 export type SkullShape = (typeof SKULL_SHAPES)[number];
 
 export const EYE_COUNTS = ['padrao', '0', '1', '2', '3', '4', '6', '8'] as const;
@@ -113,6 +125,9 @@ export type ArmMode = (typeof ARM_MODES)[number];
 
 export const HAND_TYPES = ['padrao', 'punho', 'luva', 'garra', 'macaco', 'pinca'] as const;
 export type HandType = (typeof HAND_TYPES)[number];
+
+export const WEAPON_LAYOUTS = ['padrao', 'compacta', 'avancada', 'lateral'] as const;
+export type WeaponLayout = (typeof WEAPON_LAYOUTS)[number];
 
 export const LEG_LOCOMOTIONS = [
   'padrao',
@@ -196,15 +211,31 @@ export interface TailCustom {
   readonly tipo: TailType;
   readonly comprimento: number;
   readonly curva: number;
+  /** Espessura/porte da cauda (0.70..1.40) mantendo encaixe no socket pélvico. */
+  readonly espessura: number;
 }
 
 export interface WingCustom {
   readonly tipo: WingType;
   readonly envergadura: number;
+  /** Altura relativa no dorso (-0.10..0.14 m). */
+  readonly altura: number;
+  /** Inclinação frontal/dorsal em graus (-25..30). */
+  readonly inclinacao: number;
 }
 
 export interface BackPodCustom {
   readonly tipo: BackPodType;
+  /** Escala proporcional do equipamento dorsal (0.72..1.38). */
+  readonly escala: number;
+  /** Altura relativa no dorso (-0.10..0.16 m). */
+  readonly altura: number;
+  /** Profundidade/recuo nas costas (-0.10..0.08 m). */
+  readonly profundidade: number;
+  /** Abertura lateral entre canos/propulsores/tanques gêmeos (0.75..1.45). */
+  readonly abertura: number;
+  /** Elevação/inclinação em graus (-25..35) dos canhões e propulsores dorsais. */
+  readonly inclinacao: number;
 }
 
 export interface ArmSideCustom {
@@ -212,6 +243,14 @@ export interface ArmSideCustom {
   readonly mao: HandType;
   readonly comprimento: number;
   readonly grossura: number;
+  /** Escala proporcional da arma/escudo acoplado (0.72..1.38). */
+  readonly escalaArma: number;
+  /** Deslocamento longitudinal ao longo do antebraço/punho (-0.08..0.10 m). */
+  readonly deslocamentoArma: number;
+  /** Inclinação da arma/escudo em graus (-35..35). */
+  readonly anguloArma: number;
+  /** Disposição da arma/acessório no braço (padrão, compacta, avançada, lateral). */
+  readonly disposicaoArma: WeaponLayout;
 }
 
 export interface LegCustom {
@@ -275,25 +314,41 @@ export const DEFAULT_CUSTOMIZATION: RobotCustomization = {
     tipo: 'padrao',
     comprimento: 1,
     curva: 0,
+    espessura: 1,
   },
   asas: {
     tipo: 'padrao',
     envergadura: 1,
+    altura: 0,
+    inclinacao: 0,
   },
   dorso: {
     tipo: 'padrao',
+    escala: 1,
+    altura: 0,
+    profundidade: 0,
+    abertura: 1,
+    inclinacao: 0,
   },
   bracoDireito: {
     modo: 'padrao',
     mao: 'padrao',
     comprimento: 1,
     grossura: 1,
+    escalaArma: 1,
+    deslocamentoArma: 0,
+    anguloArma: 0,
+    disposicaoArma: 'padrao',
   },
   bracoEsquerdo: {
     modo: 'padrao',
     mao: 'padrao',
     comprimento: 1,
     grossura: 1,
+    escalaArma: 1,
+    deslocamentoArma: 0,
+    anguloArma: 0,
+    disposicaoArma: 'padrao',
   },
   pernas: {
     locomocao: 'padrao',
@@ -319,6 +374,10 @@ function resolveArmSide(input: Readonly<Partial<ArmSideCustom>> | undefined): Ar
     mao: pickEnum(input?.mao, HAND_TYPES, d.mao),
     comprimento: clamp(input?.comprimento, 0.6, 1.65, d.comprimento),
     grossura: clamp(input?.grossura, 0.6, 1.5, d.grossura),
+    escalaArma: clamp(input?.escalaArma, 0.72, 1.38, d.escalaArma),
+    deslocamentoArma: clamp(input?.deslocamentoArma, -0.08, 0.1, d.deslocamentoArma),
+    anguloArma: clamp(input?.anguloArma, -35, 35, d.anguloArma),
+    disposicaoArma: pickEnum(input?.disposicaoArma, WEAPON_LAYOUTS, d.disposicaoArma),
   };
 }
 
@@ -364,13 +423,21 @@ export function resolveCustomization(input?: RobotCustomizationInput | null): Ro
       tipo: pickEnum(input.cauda?.tipo, TAIL_TYPES, dc.tipo),
       comprimento: clamp(input.cauda?.comprimento, 0.5, 1.8, dc.comprimento),
       curva: clamp(input.cauda?.curva, -1, 1, dc.curva),
+      espessura: clamp(input.cauda?.espessura, 0.7, 1.4, dc.espessura),
     },
     asas: {
       tipo: pickEnum(input.asas?.tipo, WING_TYPES, dw.tipo),
       envergadura: clamp(input.asas?.envergadura, 0.6, 1.7, dw.envergadura),
+      altura: clamp(input.asas?.altura, -0.1, 0.14, dw.altura),
+      inclinacao: clamp(input.asas?.inclinacao, -25, 30, dw.inclinacao),
     },
     dorso: {
       tipo: pickEnum(input.dorso?.tipo, BACK_POD_TYPES, db.tipo),
+      escala: clamp(input.dorso?.escala, 0.72, 1.38, db.escala),
+      altura: clamp(input.dorso?.altura, -0.1, 0.16, db.altura),
+      profundidade: clamp(input.dorso?.profundidade, -0.1, 0.08, db.profundidade),
+      abertura: clamp(input.dorso?.abertura, 0.75, 1.45, db.abertura),
+      inclinacao: clamp(input.dorso?.inclinacao, -25, 35, db.inclinacao),
     },
     bracoDireito: resolveArmSide(input.bracoDireito),
     bracoEsquerdo: resolveArmSide(input.bracoEsquerdo),
@@ -492,6 +559,13 @@ export const HAND_TYPE_LABELS: Readonly<Record<HandType, string>> = {
   pinca: 'Pinça',
 };
 
+export const WEAPON_LAYOUT_LABELS: Readonly<Record<WeaponLayout, string>> = {
+  padrao: 'Padrão',
+  compacta: 'Compacta',
+  avancada: 'Avançada',
+  lateral: 'Lateral',
+};
+
 export const LEG_LOCOMOTION_LABELS: Readonly<Record<LegLocomotion, string>> = {
   padrao: 'Do plano',
   bipede: 'Bípede',
@@ -573,6 +647,10 @@ export const SKULL_SHAPE_LABELS: Readonly<Record<SkullShape, string>> = {
   redondo: 'Redondo',
   quadrado: 'Quadrado',
   focinho: 'Focinho',
+  lobo: 'Lobo',
+  tubarao: 'Tubarão',
+  aguia: 'Águia',
+  dragao: 'Dragão',
   bico: 'Bico',
   aracnideo: 'Aracnídeo',
   torre: 'Torre',
@@ -733,7 +811,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
     paleta: { placa: '#3A4B63', acento: '#F59E0B', junta: '#1D232E', emissivo: '#38F9D7' },
     personalizacao: {
       tronco: { plano: 'quadrupede', largura: 0.9, profundidade: 1.15, postura: 0, aberturaOmbros: 0.86, aberturaQuadris: 0.92 },
-      cabeca: { escalaX: 0.96, escalaY: 0.92, escalaZ: 1.24, cranio: 'focinho', olhosQtd: '2', olhosForma: 'fenda', boca: 'presas', chifre: 'nenhum', orelha: 'pontuda', crista: 'juba' },
+      cabeca: { escalaX: 0.96, escalaY: 0.94, escalaZ: 1.18, cranio: 'lobo', olhosQtd: '2', olhosForma: 'fenda', boca: 'presas', chifre: 'nenhum', orelha: 'pontuda', crista: 'juba' },
       cauda: { tipo: 'felina', comprimento: 1.25, curva: 0.25 },
       asas: { tipo: 'nenhuma', envergadura: 1 },
       dorso: { tipo: 'canhao_dorsal' },
@@ -767,7 +845,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
     paleta: { placa: '#8C1D2C', acento: '#F59E0B', junta: '#1A1C24', emissivo: '#FFE066' },
     personalizacao: {
       tronco: { plano: 'quadrupede', largura: 0.96, profundidade: 1.18, postura: 0, aberturaOmbros: 0.9, aberturaQuadris: 0.95 },
-      cabeca: { escalaX: 1.02, escalaY: 0.96, escalaZ: 1.28, cranio: 'focinho', olhosQtd: '2', olhosForma: 'fenda', boca: 'presas', chifre: 'curvo', chifreTamanho: 1.35, orelha: 'nenhuma', crista: 'gola' },
+      cabeca: { escalaX: 1.02, escalaY: 0.96, escalaZ: 1.22, cranio: 'dragao', olhosQtd: '2', olhosForma: 'fenda', boca: 'presas', chifre: 'curvo', chifreTamanho: 1.35, orelha: 'nenhuma', crista: 'gola' },
       cauda: { tipo: 'lamina', comprimento: 1.45, curva: 0.2 },
       asas: { tipo: 'membrana', envergadura: 1.45 },
       dorso: { tipo: 'nenhum' },
@@ -784,7 +862,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
     paleta: { placa: '#E8EEF5', acento: '#EF4444', junta: '#1E2532', emissivo: '#38BDF8' },
     personalizacao: {
       tronco: { plano: 'humanoide', largura: 0.78, profundidade: 0.92, postura: 6, aberturaOmbros: 0.78, anguloOmbros: 6, aberturaQuadris: 0.94 },
-      cabeca: { escalaX: 0.96, escalaY: 1.0, escalaZ: 1.12, cranio: 'bico', olhosQtd: '2', olhosForma: 'visor', boca: 'bico_rapina', chifre: 'nenhum', orelha: 'antena', crista: 'moicano' },
+      cabeca: { escalaX: 0.96, escalaY: 1.0, escalaZ: 1.12, cranio: 'aguia', olhosQtd: '2', olhosForma: 'visor', boca: 'bico_rapina', chifre: 'nenhum', orelha: 'antena', crista: 'moicano' },
       cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
       asas: { tipo: 'jato', envergadura: 1.35 },
       dorso: { tipo: 'propulsor' },
@@ -880,13 +958,13 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
   {
     id: 'submarino_hidrojato',
-    nome: 'Submarino Hidrojato',
-    subtitulo: 'Aquático · turbinas hidrojato, tanque submerso, broca + canhão',
-    familia: 'couraceiro',
+    nome: 'Tubarão Hidrojato',
+    subtitulo: 'Aquático · crânio de tubarão, turbinas hidrojato, broca + canhão',
+    familia: 'tubarao',
     paleta: { placa: '#0F4C5C', acento: '#F59E0B', junta: '#10212B', emissivo: '#38BDF8' },
     personalizacao: {
       tronco: { plano: 'humanoide', blindagem: 'reforcada', largura: 0.96, profundidade: 1.08, postura: 6, aberturaOmbros: 0.92, aberturaQuadris: 0.96 },
-      cabeca: { escalaX: 1.04, escalaY: 1.02, escalaZ: 1.08, cranio: 'redondo', olhosQtd: '1', olhosForma: 'visor', olhosTamanho: 1.25, boca: 'grade', chifre: 'nenhum', orelha: 'antena', crista: 'moicano' },
+      cabeca: { escalaX: 1.04, escalaY: 1.0, escalaZ: 1.12, cranio: 'tubarao', olhosQtd: '2', olhosForma: 'fenda', olhosTamanho: 1.08, boca: 'presas', chifre: 'nenhum', orelha: 'nenhuma', crista: 'nenhuma' },
       cauda: { tipo: 'nenhuma', comprimento: 1, curva: 0 },
       asas: { tipo: 'nenhuma', envergadura: 1 },
       dorso: { tipo: 'tanque' },
@@ -903,7 +981,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
     paleta: { placa: '#F8FAFC', acento: '#EAB308', junta: '#334155', emissivo: '#38BDF8' },
     personalizacao: {
       tronco: { plano: 'ave', blindagem: 'leve', largura: 0.8, profundidade: 0.94, postura: 6, aberturaOmbros: 0.84, aberturaQuadris: 0.9 },
-      cabeca: { escalaX: 0.96, escalaY: 1.02, escalaZ: 1.08, cranio: 'bico', olhosQtd: '2', olhosForma: 'visor', boca: 'bico_rapina', chifre: 'unico', chifreTamanho: 1.05, orelha: 'pontuda', crista: 'pluma' },
+      cabeca: { escalaX: 0.96, escalaY: 1.02, escalaZ: 1.08, cranio: 'aguia', olhosQtd: '2', olhosForma: 'visor', boca: 'bico_rapina', chifre: 'unico', chifreTamanho: 1.05, orelha: 'pontuda', crista: 'pluma' },
       cauda: { tipo: 'leque_penas', comprimento: 1.1, curva: 0.2 },
       asas: { tipo: 'penas', envergadura: 1.52 },
       dorso: { tipo: 'propulsor' },

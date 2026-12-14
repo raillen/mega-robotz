@@ -49,6 +49,7 @@ import { RENDER_STYLES, renderStyleMeta, type RenderStyle } from './pbr.ts';
 import {
   ANIMATION_OPTIONS,
   createViewport,
+  type AnimationEngine,
   type AnimationId,
   type AnimationOption,
   type FocusTarget,
@@ -479,8 +480,35 @@ function currentAvailableAnimations(): readonly AnimationOption[] {
 function renderActionPicker(): void {
   const options = currentAvailableAnimations();
   const active: AnimationId = viewport?.animation() ?? 'parado';
+  const engine: AnimationEngine = viewport?.animEngine() ?? 'fk';
   const meta = options.find((a) => a.id === active) ?? options[0] ?? ANIMATION_OPTIONS[0]!;
-  actionButton.innerHTML = `${icon('play', 14)}<span>${active === 'parado' ? 'Ação' : meta.shortLabel}</span>${icon('chevron', 13)}`;
+  const label = active === 'parado' ? (engine === 'ik' ? 'Ação · IK' : 'Ação') : `${engine === 'ik' ? 'IK · ' : ''}${meta.shortLabel}`;
+  actionButton.innerHTML = `${icon('play', 14)}<span>${label}</span>${icon('chevron', 13)}`;
+
+  const engineRow = document.createElement('div');
+  engineRow.className = 'action-engine-bar';
+  engineRow.setAttribute('role', 'radiogroup');
+  engineRow.setAttribute('aria-label', 'Motor de animação');
+  for (const mode of [
+    { id: 'fk' as const, label: 'Legado (FK)' },
+    { id: 'ik' as const, label: 'Inversa (IK)' },
+  ]) {
+    const eb = document.createElement('button');
+    eb.type = 'button';
+    eb.setAttribute('role', 'radio');
+    eb.setAttribute('aria-checked', String(engine === mode.id));
+    eb.dataset['menuEngine'] = mode.id;
+    eb.className = `action-engine-btn${engine === mode.id ? ' on' : ''}`;
+    eb.textContent = mode.label;
+    eb.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      setAnimEngineMode(mode.id, true);
+    });
+    engineRow.append(eb);
+  }
+
+  const sep = document.createElement('div');
+  sep.className = 'menu-sep';
 
   const items = options.map((opt) => {
     const btn = document.createElement('button');
@@ -501,7 +529,17 @@ function renderActionPicker(): void {
     });
     return btn;
   });
-  actionMenu.replaceChildren(...items);
+  actionMenu.replaceChildren(engineRow, sep, ...items);
+}
+
+function setAnimEngineMode(engine: AnimationEngine, announce = false): void {
+  sound.playUiClick();
+  viewport?.setAnimEngine(engine);
+  renderActionPicker();
+  panel.render();
+  if (announce) {
+    toast(engine === 'ik' ? 'Motor de animação: Cinemática Inversa (IK)' : 'Motor de animação: Legado (FK)');
+  }
 }
 
 function setAnimationMode(id: AnimationId, announce = false): void {
@@ -1183,6 +1221,8 @@ document.addEventListener('keydown', (event) => {
 const panel = createPanel(el('side-panel'), studio, toast, {
   getAnimation: () => viewport?.animation() ?? 'parado',
   setAnimation: (id) => setAnimationMode(id, false),
+  getAnimEngine: () => viewport?.animEngine() ?? 'fk',
+  setAnimEngine: (engine) => setAnimEngineMode(engine, true),
   getAvailableAnimations: () => currentAvailableAnimations(),
   getSpeed: () => viewport?.animSpeed() ?? 1.0,
   setSpeed: (s) => viewport?.setAnimSpeed(s),
@@ -1261,6 +1301,9 @@ function refresh(): void {
   focusState: () => viewport?.focusState() ?? null,
   reframe: () => viewport?.reframe(),
   setAnimation: (id: AnimationId) => setAnimationMode(id, false),
+  setAnimEngine: (engine: AnimationEngine) => setAnimEngineMode(engine, false),
+  animEngine: () => viewport?.animEngine() ?? 'fk',
+  assemblyPhysics: () => currentRobot().assemblyPhysics,
   availableAnimations: () => currentAvailableAnimations().map((a) => ({ id: a.id, label: a.label, badge: a.badge })),
   setAnimSpeed: (s: number) => viewport?.setAnimSpeed(s),
   setWind: (w: number) => viewport?.setWind(w),
@@ -1348,7 +1391,8 @@ function refresh(): void {
       pecasQuebradas: r.appearance.pecasQuebradas,
       vfx: r.appearance.vfx,
       energy: r.energy,
-      attachments: r.attachments.map((a) => ({ id: a.id, socketId: a.socketId, position: a.position })),
+      assemblyPhysics: r.assemblyPhysics,
+      attachments: r.attachments.map((a) => ({ id: a.id, socketId: a.socketId, position: a.position, rotation: a.rotation, scale: a.scale })),
       namedSockets: r.namedSockets,
       stats: r.stats,
       diagnostics: r.diagnostics,

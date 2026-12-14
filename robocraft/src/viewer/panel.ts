@@ -69,6 +69,8 @@ import {
   SKULL_SHAPE_LABELS,
   TAIL_TYPES,
   TAIL_TYPE_LABELS,
+  WEAPON_LAYOUTS,
+  WEAPON_LAYOUT_LABELS,
   WING_TYPES,
   WING_TYPE_LABELS,
   type ArmMode,
@@ -88,6 +90,7 @@ import {
   type RobotCustomizationInput,
   type SkullShape,
   type TailType,
+  type WeaponLayout,
   type WingType,
 } from '../model/customization.ts';
 import { MOTIFS } from '../model/motifs.ts';
@@ -132,7 +135,7 @@ import {
   type AnimationOption,
 } from './rig.ts';
 import { familyThumb, partThumb, presetThumb } from './thumbs.ts';
-import type { FocusTarget, RigStats } from './viewport.ts';
+import type { AnimationEngine, FocusTarget, RigStats } from './viewport.ts';
 import {
   armModeArt,
   armorTierArt,
@@ -375,6 +378,8 @@ function weaponLabel(model: PartModel): string {
 export interface AnimationControls {
   readonly getAnimation: () => AnimationId;
   readonly setAnimation: (id: AnimationId) => void;
+  readonly getAnimEngine?: () => AnimationEngine;
+  readonly setAnimEngine?: (engine: AnimationEngine) => void;
   readonly getAvailableAnimations: () => readonly AnimationOption[];
   readonly getSpeed: () => number;
   readonly setSpeed: (speed: number) => void;
@@ -1196,6 +1201,17 @@ export function createPanel(
             (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`,
             (v) => patchCustom({ cauda: { curva: v } }, 'tail-cur'),
           ),
+          makeSlider(
+            'Espessura da cauda',
+            custom.cauda.espessura,
+            0.7,
+            1.4,
+            0.05,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { espessura: v } }, 'tail-thick'),
+            'tail-thickness',
+          ),
         ],
       ),
       section('corpo-asas', 'Asas dorsais', WING_TYPE_LABELS[custom.asas.tipo], () => [
@@ -1215,15 +1231,102 @@ export function createPanel(
           (v) => `${Math.round(v * 100)}%`,
           (v) => patchCustom({ asas: { envergadura: v } }, 'wing-span'),
         ),
-      ]),
-      section('corpo-dorso', 'Mochila & Dorso', BACK_POD_LABELS[custom.dorso.tipo], () => [
-        visualCardGrid<BackPodType>(
-          'Equipamento dorsal',
-          BACK_POD_TYPES.map((b) => ({ value: b, label: BACK_POD_LABELS[b], art: backPodArt(b) })),
-          custom.dorso.tipo,
-          (tipo) => patchCustom({ dorso: { tipo } }),
+        makeSlider(
+          'Altura das asas',
+          custom.asas.altura,
+          -0.1,
+          0.14,
+          0.01,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
+          (v) => patchCustom({ asas: { altura: v } }, 'wing-height'),
+          'wing-height',
+        ),
+        makeSlider(
+          'Inclinação das asas',
+          custom.asas.inclinacao,
+          -25,
+          30,
+          1,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`,
+          (v) => patchCustom({ asas: { inclinacao: v } }, 'wing-pitch'),
+          'wing-pitch',
         ),
       ]),
+      section(
+        'corpo-dorso',
+        'Mochila, Canhão & Dorso',
+        `${BACK_POD_LABELS[custom.dorso.tipo]} · ${Math.round(custom.dorso.escala * 100)}%`,
+        () => [
+          visualCardGrid<BackPodType>(
+            'Equipamento dorsal',
+            BACK_POD_TYPES.map((b) => ({ value: b, label: BACK_POD_LABELS[b], art: backPodArt(b) })),
+            custom.dorso.tipo,
+            (tipo) => patchCustom({ dorso: { tipo } }),
+          ),
+          makeSlider(
+            'Tamanho dorsal',
+            custom.dorso.escala,
+            0.72,
+            1.38,
+            0.02,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ dorso: { escala: v } }, 'pod-scale'),
+            'dorso-scale',
+          ),
+          makeSlider(
+            'Altura no dorso',
+            custom.dorso.altura,
+            -0.1,
+            0.16,
+            0.01,
+            0,
+            (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
+            (v) => patchCustom({ dorso: { altura: v } }, 'pod-height'),
+            'dorso-height',
+          ),
+          makeSlider(
+            'Profundidade dorsal',
+            custom.dorso.profundidade,
+            -0.1,
+            0.08,
+            0.01,
+            0,
+            (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
+            (v) => patchCustom({ dorso: { profundidade: v } }, 'pod-depth'),
+            'dorso-depth',
+          ),
+          makeSlider(
+            'Abertura / Espaçamento',
+            custom.dorso.abertura,
+            0.75,
+            1.45,
+            0.02,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ dorso: { abertura: v } }, 'pod-spread'),
+            'dorso-spread',
+          ),
+          makeSlider(
+            'Elevação / Inclinação',
+            custom.dorso.inclinacao,
+            -25,
+            35,
+            1,
+            0,
+            (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`,
+            (v) => patchCustom({ dorso: { inclinacao: v } }, 'pod-pitch'),
+            'dorso-pitch',
+          ),
+          h(
+            'p',
+            { class: 'hint' },
+            'Limites proporcionais seguros mantêm canhões, propulsores e mochilas sempre acoplados ao chassi sem colidir com a cabeça.',
+          ),
+        ],
+      ),
       section(
         'corpo-tronco',
         'Tronco, Ombros & Postura',
@@ -1436,6 +1539,50 @@ export function createPanel(
           1,
           (v) => `${Math.round(v * 100)}%`,
           (v) => patchCustom({ [activeArmSlot]: { grossura: v } }, `arm-th:${activeArmSlot}`),
+        ),
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Disposição da arma / escudo'),
+          chipPicker<WeaponLayout>(
+            `Disposição da arma (${slotLabel})`,
+            WEAPON_LAYOUTS.map((l) => ({ value: l, label: WEAPON_LAYOUT_LABELS[l] })),
+            armCfg.disposicaoArma,
+            (disposicaoArma) => patchCustom({ [activeArmSlot]: { disposicaoArma } }),
+          ),
+        ),
+        makeSlider(
+          'Tamanho da arma / acessório',
+          armCfg.escalaArma,
+          0.72,
+          1.38,
+          0.02,
+          1,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => patchCustom({ [activeArmSlot]: { escalaArma: v } }, `arm-wscale:${activeArmSlot}`),
+          `arm-weapon-scale-${activeArmSlot}`,
+        ),
+        makeSlider(
+          'Posição no antebraço',
+          armCfg.deslocamentoArma,
+          -0.08,
+          0.1,
+          0.01,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
+          (v) => patchCustom({ [activeArmSlot]: { deslocamentoArma: v } }, `arm-woff:${activeArmSlot}`),
+          `arm-weapon-offset-${activeArmSlot}`,
+        ),
+        makeSlider(
+          'Ângulo da arma',
+          armCfg.anguloArma,
+          -35,
+          35,
+          1,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`,
+          (v) => patchCustom({ [activeArmSlot]: { anguloArma: v } }, `arm-wang:${activeArmSlot}`),
+          `arm-weapon-angle-${activeArmSlot}`,
         ),
         h('div', { class: 'row' }, mirrorBtn),
       ]),
@@ -1934,6 +2081,7 @@ export function createPanel(
   // ---------- 6. ANIMAÇÃO, RIG & FÍSICA DE ANTICOLISÃO ----------
   function renderAnimacao(): HTMLElement[] {
     const activeAnim: AnimationId = animControls?.getAnimation() ?? 'parado';
+    const activeEngine: AnimationEngine = animControls?.getAnimEngine?.() ?? 'fk';
     const speed = animControls?.getSpeed() ?? 1.0;
     const wind = animControls?.getWind() ?? 1.0;
     const showSkel = animControls?.getShowSkeleton() ?? false;
@@ -1945,6 +2093,57 @@ export function createPanel(
     const available: readonly AnimationOption[] =
       animControls?.getAvailableAnimations() ?? buildAvailableAnimations(profile);
     const activeMeta = available.find((a) => a.id === activeAnim) ?? available[0] ?? ANIMATION_OPTIONS[0]!;
+
+    const engineSelector = h(
+      'div',
+      { class: 'field', 'data-anim-engine-selector': 'true' },
+      h('span', { class: 'label' }, 'Motor de animação'),
+      segmented<AnimationEngine>(
+        'Motor de animação',
+        [
+          { value: 'fk', label: 'Legado (FK)' },
+          { value: 'ik', label: 'Cinemática Inversa (IK)' },
+        ],
+        activeEngine,
+        (engine) => {
+          animControls?.setAnimEngine?.(engine);
+          render();
+        },
+      ),
+    );
+    for (const btn of engineSelector.querySelectorAll<HTMLButtonElement>('button')) {
+      btn.dataset['animEngine'] = btn.textContent?.includes('IK') ? 'ik' : 'fk';
+    }
+
+    const ikStats = stats?.ik;
+    const engineInfoBox = h(
+      'div',
+      { class: 'loco-profile-box', 'data-engine-info': activeEngine },
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, activeEngine === 'ik' ? 'Solver IK ativo' : 'Animações clássicas'),
+        h(
+          'strong',
+          { class: 'mono' },
+          activeEngine === 'ik'
+            ? `${ikStats?.activeChains ?? 0} cadeias · erro ${(ikStats?.solverErrorMm ?? 0).toFixed(1)}mm`
+            : 'Legado FK preservado',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, activeEngine === 'ik' ? 'Trava no solo (Foot-Lock)' : 'Modo'),
+        h(
+          'strong',
+          {},
+          activeEngine === 'ik'
+            ? `Esq: ${ikStats?.footLockedL ? 'Firme' : 'Livre'} · Dir: ${ikStats?.footLockedR ? 'Firme' : 'Livre'}`
+            : 'Curvas procedurais originais',
+        ),
+      ),
+    );
 
     const actionGrid = h('div', { class: 'anim-grid', role: 'radiogroup', 'aria-label': 'Animações de teste' });
     for (const opt of available) {
@@ -2254,13 +2453,44 @@ export function createPanel(
       h('div', { class: 'row' }, openHudBtn),
     );
 
+    const asmPhys = currentRobot.assemblyPhysics;
+    const asmPhysBanner = h(
+      'div',
+      { class: 'loco-profile-box', 'data-assembly-physics': 'summary' },
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, 'Adaptação espacial (Montagem)'),
+        h(
+          'strong',
+          { class: 'mono' },
+          asmPhys.adaptations.length > 0
+            ? `${asmPhys.resolvedPairs.length} par(es) · ${asmPhys.adaptations.length} ajuste(s)`
+            : 'Espaçamento livre',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, 'Penetração OBB residual'),
+        h('strong', { class: 'mono' }, `${(asmPhys.maxPenetrationAfter * 1000).toFixed(1)} mm`),
+      ),
+    );
+
     return [
-      section('anim-acoes', 'Animações biomecânicas', `${activeMeta.label} · ${profileSummary}`, () => [
-        actionGrid,
-        weightAnimBanner,
-        makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
-        makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
-      ]),
+      section(
+        'anim-acoes',
+        'Animações biomecânicas',
+        `${activeEngine === 'ik' ? 'IK' : 'FK'} · ${activeMeta.label} · ${profileSummary}`,
+        () => [
+          engineSelector,
+          engineInfoBox,
+          actionGrid,
+          weightAnimBanner,
+          makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
+          makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
+        ],
+      ),
       section(
         'anim-vfx',
         'Partículas & VFX',
@@ -2299,6 +2529,7 @@ export function createPanel(
             'self-collision',
           ),
           collisionBanner,
+          asmPhysBanner,
           toggleRow(
             'Mostrar esqueleto (Rig)',
             'Exibe ossos, juntas, dedos, tentáculos e vértebras',

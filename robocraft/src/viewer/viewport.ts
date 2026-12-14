@@ -38,7 +38,6 @@ import {
 import { bakeStudioEnvironment, PbrMaterials, renderStyleMeta, type RenderStyle } from './pbr.ts';
 import {
   ANIMATION_OPTIONS,
-  applyPoseToRig,
   buildAvailableAnimations,
   buildSkinnedGeometry,
   computeArmSkinWeights,
@@ -53,7 +52,6 @@ import {
   createTorsoBones,
   createWingBones,
   ensureValidAnimation,
-  evaluateAnimationPose,
   resolveRobotAnimationProfile,
   type AnimationId,
   type AnimationOption,
@@ -67,14 +65,47 @@ import {
 } from './rig.ts';
 
 import {
+  createIkRuntimeState,
+  evaluateAndApplyAnimation,
+  type AnimationEngine,
+  type IkTelemetry,
+} from './ik-engine.ts';
+
+import {
   createSelfCollisionState,
   resolveRigSelfCollisions,
   weaponCollisionProfile,
   type SelfCollisionReport,
 } from './self-collision.ts';
+import {
+  createDismantleState,
+  detachPart,
+  dismantleAllSequential,
+  DISMANTLE_PART_IDS,
+  DISMANTLE_PART_LABELS,
+  getDismantleSnapshot,
+  hasAnyDismantledPart,
+  reattachAllSequential,
+  reattachPart,
+  resetDismantleState,
+  sampleDismantleVisual,
+  stepDismantle,
+  toggleDismantlePart,
+  type DismantlePartId,
+  type DismantleSnapshot,
+} from './dismantle.ts';
 
-export type { RenderStyle, AnimationId, AnimationOption, SelfCollisionReport };
-export { ANIMATION_OPTIONS };
+export type {
+  RenderStyle,
+  AnimationId,
+  AnimationOption,
+  AnimationEngine,
+  IkTelemetry,
+  SelfCollisionReport,
+  DismantlePartId,
+  DismantleSnapshot,
+};
+export { ANIMATION_OPTIONS, DISMANTLE_PART_IDS, DISMANTLE_PART_LABELS };
 export type ViewName = 'frente' | 'tras' | 'lado' | 'ladoEsq' | 'iso';
 export type Theme = 'claro' | 'escuro';
 export type FocusTarget =
@@ -105,6 +136,8 @@ export interface RigStats {
   readonly pawBoneCount: number;
   readonly hasCapePhysics: boolean;
   readonly animation: AnimationId;
+  readonly animEngine: AnimationEngine;
+  readonly ik: IkTelemetry;
   readonly animSpeed: number;
   readonly windStrength: number;
   readonly showSkeleton: boolean;
@@ -136,6 +169,8 @@ export interface Viewport {
   };
   readonly setAnimation: (id: AnimationId) => void;
   readonly animation: () => AnimationId;
+  readonly setAnimEngine: (engine: AnimationEngine) => void;
+  readonly animEngine: () => AnimationEngine;
   readonly availableAnimations: () => readonly AnimationOption[];
   readonly setAnimSpeed: (speed: number) => void;
   readonly animSpeed: () => number;
@@ -145,6 +180,16 @@ export interface Viewport {
   readonly showSkeleton: () => boolean;
   readonly setSelfCollision: (on: boolean) => void;
   readonly selfCollision: () => boolean;
+  readonly dismantlePart: (id: DismantlePartId) => boolean;
+  readonly reattachPart: (id: DismantlePartId) => boolean;
+  readonly toggleDismantlePart: (id: DismantlePartId) => 'detaching' | 'reattaching' | 'noop';
+  readonly dismantleAll: () => number;
+  readonly reattachAll: () => number;
+  readonly resetDismantle: () => void;
+  readonly setDismantlePickMode: (on: boolean) => void;
+  readonly dismantlePickMode: () => boolean;
+  readonly dismantleSnapshot: () => DismantleSnapshot;
+  readonly onDismantleChange: (listener: (snapshot: DismantleSnapshot) => void) => () => void;
   readonly rigStats: () => RigStats;
   readonly fxStats: () => { activeAnimations: number; activeParticles: number; shockwaveActive: boolean; style: RenderStyle };
   readonly capturePng: () => Promise<Blob | null>;
@@ -813,15 +858,109 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   let prevPartHashes: Partial<Record<SlotId, string>> = {};
   let activeAnims: SlotAnimation[] = [];
   const slotNodes = new Map<SlotId, { group: THREE.Group; basePos: Vec3; baseRot: Vec3; baseScale: Vec3 }>();
+  const dismantleNodes = new Map<DismantlePartId, { group: THREE.Group; basePos: Vec3; baseRot: Vec3; baseScale: Vec3 }>();
+  const dismantleState = createDismantleState();
+  let dismantlePickMode = false;
+  let lastDismantleKey = '';
+  const dismantleListeners = new Set<(snap: DismantleSnapshot) => void>();
+
+  interface TinpetEndoLimb {
+    readonly root: THREE.Group;
+    readonly upper: THREE.Group;
+    readonly lower: THREE.Group;
+    readonly partId: DismantlePartId;
+    readonly kind: 'armL' | 'armR' | 'legL' | 'legR';
+  }
+  const endoPartGroups = new Map<DismantlePartId, THREE.Group>();
+  let endoLimbs: TinpetEndoLimb[] = [];
+
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+
+  function presentDismantleIds(): DismantlePartId[] {
+    return [...dismantleNodes.keys()];
+  }
+
+  function emitDismantleChange(force = false): void {
+    const snap = getDismantleSnapshot(dismantleState, presentDismantleIds());
+    const key = `${snap.presentIds.join(',')}|${snap.removedIds.join(',')}|${snap.busyIds.join(',')}|${snap.skeletonExposurePct}`;
+    if (!force && key === lastDismantleKey) return;
+    lastDismantleKey = key;
+    for (const listener of dismantleListeners) listener(snap);
+  }
+
+  function findDismantlePartId(obj: THREE.Object3D | null): DismantlePartId | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const id = cur.userData?.dismantlePartId as DismantlePartId | undefined;
+      if (id) return id;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  renderer.domElement.addEventListener('pointerdown', (ev) => {
+    pointerDownX = ev.clientX;
+    pointerDownY = ev.clientY;
+  });
+
+  renderer.domElement.addEventListener('pointerup', (ev) => {
+    if (!dismantlePickMode || ev.button !== 0) return;
+    const dx = ev.clientX - pointerDownX;
+    const dy = ev.clientY - pointerDownY;
+    if (dx * dx + dy * dy > 36) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    const hits = raycaster.intersectObjects(robotGroup.children, true);
+    for (const hit of hits) {
+      if (!hit.object.visible) continue;
+      const partId = findDismantlePartId(hit.object);
+      if (partId && dismantleState.entries[partId].phase === 'attached') {
+        if (detachPart(dismantleState, partId)) {
+          emitDismantleChange(true);
+        }
+        break;
+      }
+    }
+  });
 
   // Estado do rig, animações de teste e física de capa
   let activeAnimation: AnimationId = 'parado';
+  let activeAnimEngine: AnimationEngine = 'fk';
+  let ikRuntimeState = createIkRuntimeState();
   let animTime = 0;
   let animSpeed = 1.0;
   let windStrength = 1.0;
   let showSkeleton = false;
   let selfCollisionEnabled = true;
   let selfCollisionState = createSelfCollisionState();
+
+  // Marcadores visuais dos alvos IK (exibidos quando Esqueleto + Motor IK estão ativos)
+  const ikMarkersGroup = new THREE.Group();
+  ikMarkersGroup.name = 'ik_effector_markers';
+  ikMarkersGroup.visible = false;
+  const ikMarkerGeo = new THREE.OctahedronGeometry(0.036);
+  const makeIkMarker = (color: string): THREE.Mesh => {
+    const m = new THREE.Mesh(
+      ikMarkerGeo,
+      new THREE.MeshBasicMaterial({ color, wireframe: false, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    m.renderOrder = 25;
+    m.visible = false;
+    ikMarkersGroup.add(m);
+    return m;
+  };
+  const ikMarkerFootL = makeIkMarker('#22d3ee');
+  const ikMarkerFootR = makeIkMarker('#22d3ee');
+  const ikMarkerHandL = makeIkMarker('#f59e0b');
+  const ikMarkerHandR = makeIkMarker('#f59e0b');
+  const ikMarkerTail = makeIkMarker('#a855f7');
+  scene.add(ikMarkersGroup);
   let currentRig: CharacterRig | null = null;
   let currentOverlay: SkeletonOverlay | null = null;
   let liveCapes: LiveCapeCloth[] = [];
@@ -943,21 +1082,56 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   }
 
   function applyAnimationsToNodes(): void {
+    const slotAnimSample = new Map<DismantlePartId, ReturnType<typeof sampleSlotAnimation>>();
     for (const anim of activeAnims) {
-      const entry = slotNodes.get(anim.slot);
-      if (!entry) continue;
-      const sample = sampleSlotAnimation(anim);
-      entry.group.position.set(
-        entry.basePos[0] + sample.offset[0],
-        entry.basePos[1] + sample.offset[1],
-        entry.basePos[2] + sample.offset[2],
-      );
+      slotAnimSample.set(anim.slot, sampleSlotAnimation(anim));
+    }
+    for (const [id, entry] of dismantleNodes) {
+      const swap = slotAnimSample.get(id);
+      const dis = sampleDismantleVisual(dismantleState, id);
+      entry.group.visible = dis.visible;
+      if (!dis.visible) continue;
+      const ox = (swap?.offset[0] ?? 0) + dis.posOffset[0];
+      const oy = (swap?.offset[1] ?? 0) + dis.posOffset[1];
+      const oz = (swap?.offset[2] ?? 0) + dis.posOffset[2];
+      const sFactor = (swap?.scaleFactor ?? 1) * dis.scale;
+      entry.group.position.set(entry.basePos[0] + ox, entry.basePos[1] + oy, entry.basePos[2] + oz);
       entry.group.scale.set(
-        entry.baseScale[0] * sample.scaleFactor,
-        entry.baseScale[1] * sample.scaleFactor,
-        entry.baseScale[2] * sample.scaleFactor,
+        entry.baseScale[0] * sFactor,
+        entry.baseScale[1] * sFactor,
+        entry.baseScale[2] * sFactor,
       );
-      entry.group.rotation.set(entry.baseRot[0], entry.baseRot[1] + sample.rotY, entry.baseRot[2]);
+      entry.group.rotation.set(
+        entry.baseRot[0] + dis.rotOffset[0],
+        entry.baseRot[1] + (swap?.rotY ?? 0) + dis.rotOffset[1],
+        entry.baseRot[2] + dis.rotOffset[2],
+      );
+    }
+
+    // Atualiza visibilidade do endoesqueleto Tinpet (cada seção aparece assim que sua blindagem começa a sair, ou em Raio-X!)
+    const isXray = options.estilo === 'raiox';
+    const anyDetached = hasAnyDismantledPart(dismantleState);
+    for (const [partId, endoGroup] of endoPartGroups) {
+      const phase = dismantleState.entries[partId].phase;
+      endoGroup.visible = isXray || phase !== 'attached' || (partId === 'tronco' && anyDetached);
+    }
+    for (const limb of endoLimbs) {
+      const phase = dismantleState.entries[limb.partId].phase;
+      limb.root.visible = isXray || phase !== 'attached';
+      if (!limb.root.visible || !currentRig) continue;
+      if (limb.kind === 'armL' && currentRig.armL) {
+        limb.upper.quaternion.copy(currentRig.armL.shoulder.quaternion);
+        limb.lower.quaternion.copy(currentRig.armL.forearm.quaternion);
+      } else if (limb.kind === 'armR' && currentRig.armR) {
+        limb.upper.quaternion.copy(currentRig.armR.shoulder.quaternion);
+        limb.lower.quaternion.copy(currentRig.armR.forearm.quaternion);
+      } else if (limb.kind === 'legL' && currentRig.legL) {
+        limb.upper.quaternion.copy(currentRig.legL.hip.quaternion);
+        limb.lower.quaternion.copy(currentRig.legL.knee.quaternion);
+      } else if (limb.kind === 'legR' && currentRig.legR) {
+        limb.upper.quaternion.copy(currentRig.legR.hip.quaternion);
+        limb.lower.quaternion.copy(currentRig.legR.knee.quaternion);
+      }
     }
   }
 
@@ -1029,9 +1203,13 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     disposeGroup(robotGroup);
     disposeGroup(rigOverlayRoot);
     slotNodes.clear();
+    dismantleNodes.clear();
+    endoPartGroups.clear();
+    endoLimbs = [];
     currentRig = null;
     currentOverlay = null;
     selfCollisionState = createSelfCollisionState();
+    ikRuntimeState = createIkRuntimeState();
     clearProjectiles();
 
     const robot = current;
@@ -1145,8 +1323,11 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       }
 
       group.position.set(localPos[0], localPos[1], localPos[2]);
+      group.userData.dismantlePartId = slot;
       parentAnchor.add(group);
-      slotNodes.set(slot, { group, basePos: localPos, baseRot: placed.rotation, baseScale: placed.scale });
+      const nodeEntry = { group, basePos: localPos, baseRot: placed.rotation, baseScale: placed.scale };
+      slotNodes.set(slot, nodeEntry);
+      dismantleNodes.set(slot, nodeEntry);
       if (slot === 'cabeca' || slot === 'tronco') {
         registerFocusNode(slot, group);
       } else if (slot === 'bracoDireito' || slot === 'bracoEsquerdo') {
@@ -1362,7 +1543,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       const onPelvis = attach.id === 'tail';
       const parentAnchor = onPelvis ? pelvisAnchor : chestAnchor;
       const refWorld = onPelvis ? torsoPos : chestWorld;
-      group.position.set(attach.position[0] - refWorld[0], attach.position[1] - refWorld[1], attach.position[2] - refWorld[2]);
+      const attachPos: Vec3 = [attach.position[0] - refWorld[0], attach.position[1] - refWorld[1], attach.position[2] - refWorld[2]];
+      group.position.set(attachPos[0], attachPos[1], attachPos[2]);
+      if (attach.id === 'backPod' || attach.id === 'wings' || attach.id === 'tail') {
+        group.userData.dismantlePartId = attach.id;
+        dismantleNodes.set(attach.id, { group, basePos: attachPos, baseRot: attach.rotation, baseScale: attach.scale });
+      }
       parentAnchor.add(group);
 
       if (attach.id === 'tail') {
@@ -1533,6 +1719,147 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       dorsalMuzzleLocal,
     };
 
+    // ---------- Endoesqueleto metálico articulado Tinpet (revelado ao desmontar peças ou em Raio-X) ----------
+    const endoMetalMat = new THREE.MeshStandardMaterial({
+      color: '#64748b',
+      metalness: 0.84,
+      roughness: 0.28,
+    });
+    const endoJointMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      metalness: 0.72,
+      roughness: 0.36,
+    });
+    const endoCoreMat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#38bdf8',
+      emissiveIntensity: 1.55,
+      metalness: 0.2,
+      roughness: 0.2,
+    });
+
+    const addEndoMesh = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, pos: Vec3, rot?: Vec3): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+      parent.add(m);
+      return m;
+    };
+
+    // 1. Esqueleto do Tronco (coluna vertebral, costelas metálicas, cintura pélvica e núcleo reator Tinpet)
+    const endoTorso = new THREE.Group();
+    endoTorso.name = 'tinpet_endo_torso';
+    if (horizontalPlan) {
+      // Espinha horizontal + travessas de ombro/quadril para quadrúpedes/aracnídeos/centopeias
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.032, 0.56 * torsoScale[2], 12), endoMetalMat, [0, 0.12 * torsoScale[1], 0], [Math.PI / 2, 0, 0]);
+      for (let i = -2; i <= 2; i += 1) {
+        addEndoMesh(endoTorso, new THREE.TorusGeometry(0.068 * torsoScale[0], 0.012, 8, 16), endoJointMat, [0, 0.12 * torsoScale[1], i * 0.1 * torsoScale[2]]);
+      }
+      addEndoMesh(endoTorso, new THREE.OctahedronGeometry(0.045), endoCoreMat, [0, 0.14 * torsoScale[1], 0.18 * torsoScale[2]]);
+    } else {
+      // Coluna vertebral vertical + gaiola torácica + anel pélvico + núcleo reator central
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.036, 0.48 * torsoScale[1], 12), endoMetalMat, [0, 0.2 * torsoScale[1], -0.015]);
+      for (let i = 0; i < 4; i += 1) {
+        const y = (0.04 + i * 0.095) * torsoScale[1];
+        addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.052, 0.052, 0.024, 12), endoJointMat, [0, y, -0.01]);
+      }
+      // Barra de ombros e quadris
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.026, 0.026, 0.42 * torsoScale[0], 10), endoMetalMat, [0, 0.36 * torsoScale[1], 0], [0, 0, Math.PI / 2]);
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.028, 0.028, 0.24 * torsoScale[0], 10), endoMetalMat, [0, -0.02 * torsoScale[1], 0], [0, 0, Math.PI / 2]);
+      // Costelas blindadas laterais
+      for (const yOff of [0.22, 0.31]) {
+        for (const sx of [-1, 1]) {
+          addEndoMesh(endoTorso, new THREE.BoxGeometry(0.095 * torsoScale[0], 0.022, 0.11 * torsoScale[2]), endoJointMat, [sx * 0.085 * torsoScale[0], yOff * torsoScale[1], 0.015]);
+        }
+      }
+      // Núcleo Reator / Medalha Tinpet brilhante no peito
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.048, 0.048, 0.036, 16), endoJointMat, [0, 0.27 * torsoScale[1], 0.055], [Math.PI / 2, 0, 0]);
+      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.032, 0.042, 16), endoCoreMat, [0, 0.27 * torsoScale[1], 0.058], [Math.PI / 2, 0, 0]);
+    }
+    endoTorso.visible = false;
+    pelvisAnchor.add(endoTorso);
+    endoPartGroups.set('tronco', endoTorso);
+
+    // 2. Crânio interno Tinpet (pescoço hidráulico + crânio metálico + visor óptico duplo)
+    const endoHead = new THREE.Group();
+    endoHead.name = 'tinpet_endo_head';
+    addEndoMesh(endoHead, new THREE.CylinderGeometry(0.026, 0.032, 0.12, 10), endoJointMat, [0, 0.04, 0]);
+    addEndoMesh(endoHead, new THREE.SphereGeometry(0.092, 14, 12), endoMetalMat, [0, 0.16, 0]);
+    addEndoMesh(endoHead, new THREE.BoxGeometry(0.115, 0.042, 0.095), endoJointMat, [0, 0.115, 0.025]);
+    addEndoMesh(endoHead, new THREE.BoxGeometry(0.108, 0.024, 0.026), endoCoreMat, [0, 0.165, 0.082]);
+    for (const sx of [-1, 1]) {
+      addEndoMesh(endoHead, new THREE.CylinderGeometry(0.022, 0.022, 0.025, 10), endoJointMat, [sx * 0.092, 0.16, 0], [0, 0, Math.PI / 2]);
+    }
+    endoHead.visible = false;
+    headAnchor.add(endoHead);
+    endoPartGroups.set('cabeca', endoHead);
+
+    // 3. Membros articulados do esqueleto Tinpet (espelham os ossos vivos do rig FK/IK!)
+    const buildEndoLimb = (
+      partId: DismantlePartId,
+      kind: 'armL' | 'armR' | 'legL' | 'legR',
+      parent: THREE.Object3D,
+      basePos: Vec3,
+      upperLen: number,
+      lowerLen: number,
+      radius: number,
+      isLeg: boolean,
+    ): void => {
+      const root = new THREE.Group();
+      root.name = `tinpet_endo_${kind}`;
+      root.position.set(basePos[0], basePos[1], basePos[2]);
+      root.visible = false;
+
+      const upper = new THREE.Group();
+      root.add(upper);
+      // Articulação esférica (ombro ou quadril) + haste dupla metálica
+      addEndoMesh(upper, new THREE.SphereGeometry(radius * 1.45, 12, 10), endoJointMat, [0, 0, 0]);
+      addEndoMesh(upper, new THREE.CylinderGeometry(radius, radius * 0.9, Math.max(0.12, upperLen), 10), endoMetalMat, [0, -upperLen * 0.5, 0]);
+      addEndoMesh(upper, new THREE.CylinderGeometry(radius * 0.45, radius * 0.45, Math.max(0.1, upperLen * 0.85), 8), endoJointMat, [0, -upperLen * 0.5, -radius * 1.1]);
+
+      const lower = new THREE.Group();
+      lower.position.set(0, -upperLen, 0);
+      upper.add(lower);
+      // Tambor de cotovelo/joelho + antebraço/canela + pé/mão esquelética
+      addEndoMesh(lower, new THREE.CylinderGeometry(radius * 1.35, radius * 1.35, radius * 2.2, 12), endoJointMat, [0, 0, 0], [0, 0, Math.PI / 2]);
+      addEndoMesh(lower, new THREE.CylinderGeometry(radius * 0.85, radius * 0.72, Math.max(0.12, lowerLen), 10), endoMetalMat, [0, -lowerLen * 0.5, 0]);
+      if (isLeg) {
+        addEndoMesh(lower, new THREE.SphereGeometry(radius * 1.15, 10, 8), endoJointMat, [0, -lowerLen, 0]);
+        addEndoMesh(lower, new THREE.BoxGeometry(radius * 3.1, radius * 1.2, radius * 5.2), endoMetalMat, [0, -lowerLen - radius * 0.8, radius * 1.1]);
+      } else {
+        addEndoMesh(lower, new THREE.SphereGeometry(radius * 1.1, 10, 8), endoJointMat, [0, -lowerLen, 0]);
+        addEndoMesh(lower, new THREE.BoxGeometry(radius * 2.2, radius * 2.6, radius * 1.5), endoJointMat, [0, -lowerLen - radius * 1.6, 0.01]);
+      }
+
+      parent.add(root);
+      endoLimbs.push({ root, upper, lower, partId, kind });
+    };
+
+    const armLSlot = slotNodes.get('bracoEsquerdo');
+    if (armLSlot && armLBones) {
+      const uLen = Math.max(0.2, Math.abs(armLBones.forearm.position.y) * armLSlot.baseScale[1]);
+      const lLen = Math.max(0.2, Math.abs(armLBones.hand.position.y) * armLSlot.baseScale[1]);
+      buildEndoLimb('bracoEsquerdo', 'armL', chestAnchor, armLSlot.basePos, uLen, lLen, 0.026, false);
+    }
+    const armRSlot = slotNodes.get('bracoDireito');
+    if (armRSlot && armRBones) {
+      const uLen = Math.max(0.2, Math.abs(armRBones.forearm.position.y) * armRSlot.baseScale[1]);
+      const lLen = Math.max(0.2, Math.abs(armRBones.hand.position.y) * armRSlot.baseScale[1]);
+      buildEndoLimb('bracoDireito', 'armR', chestAnchor, armRSlot.basePos, uLen, lLen, 0.026, false);
+    }
+    const legLSlot = slotNodes.get('pernaEsquerda');
+    if (legLSlot && legLBones) {
+      const uLen = Math.max(0.26, Math.abs(legLBones.knee.position.y) * legLSlot.baseScale[1]);
+      const lLen = Math.max(0.28, Math.abs(legLBones.ankle.position.y) * legLSlot.baseScale[1]);
+      buildEndoLimb('pernaEsquerda', 'legL', pelvisAnchor, legLSlot.basePos, uLen, lLen, 0.032, true);
+    }
+    const legRSlot = slotNodes.get('pernaDireita');
+    if (legRSlot && legRBones) {
+      const uLen = Math.max(0.26, Math.abs(legRBones.knee.position.y) * legRSlot.baseScale[1]);
+      const lLen = Math.max(0.28, Math.abs(legRBones.ankle.position.y) * legRSlot.baseScale[1]);
+      buildEndoLimb('pernaDireita', 'legR', pelvisAnchor, legRSlot.basePos, uLen, lLen, 0.032, true);
+    }
+
     currentOverlay = createSkeletonOverlay(currentRig);
     currentOverlay.group.visible = showSkeleton;
     rigOverlayRoot.add(currentOverlay.group);
@@ -1541,8 +1868,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     target.y = bodyPlan === 'centopeia' ? 0.42 : bodyPlan === 'aranha' ? 0.56 : bodyPlan === 'quadrupede' ? 0.68 : 0.86;
 
     // Aplica a pose inicial imediatamente (sem salto visual no primeiro frame)
-    const initialPose = evaluateAnimationPose(activeAnimation, animTime, rigCtx);
-    applyPoseToRig(currentRig, initialPose);
+    evaluateAndApplyAnimation(activeAnimEngine, activeAnimation, animTime, 0.016, currentRig, ikRuntimeState);
     applyAnimationsToNodes();
     robotGroup.updateMatrixWorld(true);
     resolveRigSelfCollisions(currentRig, selfCollisionState, 0.05, selfCollisionEnabled);
@@ -1552,6 +1878,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     if (focusTarget && focusRemaining > 0.05 && (focusTarget !== 'robo' || focusRegion !== null)) {
       applyFocusPatchesForTarget(focusTarget, focusRegion);
     }
+    emitDismantleChange(true);
   }
 
   function triggerFxForRobot(robot: Robot): void {
@@ -1572,6 +1899,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     const secondaryRgb = hexToRgb01(secondaryHex);
 
     if (mode === 'assemble') {
+      resetDismantleState(dismantleState);
       particlePool.burst({
         origin: [0, 0.16, 0],
         count: 52,
@@ -1669,10 +1997,9 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
     if (spinning) robotGroup.rotation.y += dt * 0.6;
 
-    // 1. Atualiza rig esquelético + física de autocolisão de membros + física de capa + VFX de ações
+    // 1. Atualiza rig esquelético (Legado FK ou Cinemática Inversa IK) + física de autocolisão + capa + VFX
     if (currentRig && current) {
-      const pose = evaluateAnimationPose(activeAnimation, animTime, currentRig.context);
-      applyPoseToRig(currentRig, pose);
+      const pose = evaluateAndApplyAnimation(activeAnimEngine, activeAnimation, animTime, dt, currentRig, ikRuntimeState);
 
       // Escala e suaviza sombra de contato no chão durante pulo ou voo!
       const sScale = Math.max(0.42, 1 - pose.airHeight * 0.48);
@@ -2066,6 +2393,20 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       if (showSkeleton && currentOverlay) {
         currentOverlay.update();
       }
+      const showIkMarkers = showSkeleton && activeAnimEngine === 'ik';
+      ikMarkersGroup.visible = showIkMarkers;
+      if (showIkMarkers) {
+        const m = ikRuntimeState.lastMarkers;
+        const setMarker = (mesh: THREE.Mesh, pt?: Vec3): void => {
+          mesh.visible = Boolean(pt);
+          if (pt) mesh.position.set(pt[0], pt[1], pt[2]);
+        };
+        setMarker(ikMarkerFootL, m.footL);
+        setMarker(ikMarkerFootR, m.footR);
+        setMarker(ikMarkerHandL, m.handL);
+        setMarker(ikMarkerHandR, m.handR);
+        setMarker(ikMarkerTail, m.tailTip);
+      }
     }
 
     // 2. Atualiza projéteis em voo
@@ -2086,6 +2427,62 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       const remaining = stepSlotAnimations(activeAnims, dt);
       applyAnimationsToNodes();
       if (remaining === 0) activeAnims = [];
+    }
+
+    // 3a. Simulação de Desmontagem / Drop (Dismantle) + faíscas de destrave e áudio
+    const dismantleEvents = stepDismantle(dismantleState, dt);
+    if (dismantleEvents.length > 0) {
+      for (const ev of dismantleEvents) {
+        const node = dismantleNodes.get(ev.id);
+        const worldOrigin = new THREE.Vector3(0, 0.9, 0);
+        if (node) {
+          node.group.getWorldPosition(worldOrigin);
+        }
+        if (ev.type === 'unlock') {
+          sound?.playDismantleUnlock(ev.id);
+          particlePool.burst({
+            origin: [worldOrigin.x, worldOrigin.y, worldOrigin.z],
+            count: 14,
+            spread: 0.14,
+            speedMin: 0.8,
+            speedMax: 2.1,
+            primaryRgb: [1.0, 0.78, 0.22],
+            secondaryRgb: [0.32, 0.85, 1.0],
+            upwardBias: 0.35,
+          });
+        } else if (ev.type === 'eject') {
+          sound?.playDismantleEject(ev.id);
+          particlePool.burst({
+            origin: [worldOrigin.x, worldOrigin.y, worldOrigin.z],
+            count: 28,
+            spread: 0.22,
+            speedMin: 1.1,
+            speedMax: 2.8,
+            primaryRgb: [1.0, 0.56, 0.16],
+            secondaryRgb: [0.35, 0.88, 1.0],
+            upwardBias: 0.4,
+          });
+          triggerShockwave(shockwave, [worldOrigin.x, Math.max(0.04, worldOrigin.y - 0.1), worldOrigin.z], 0.72, '#38bdf8');
+        } else if (ev.type === 'reattach_start') {
+          sound?.playDismantleReattach(ev.id);
+        } else if (ev.type === 'reattach_done') {
+          sound?.playPartSnap(ev.id);
+          particlePool.burst({
+            origin: [worldOrigin.x, worldOrigin.y, worldOrigin.z],
+            count: 20,
+            spread: 0.16,
+            speedMin: 0.65,
+            speedMax: 1.75,
+            primaryRgb: [0.22, 0.86, 0.98],
+            secondaryRgb: [0.95, 0.98, 1.0],
+            upwardBias: 0.25,
+          });
+        }
+      }
+      emitDismantleChange();
+    }
+    if (hasAnyDismantledPart(dismantleState) || dismantleEvents.length > 0 || options.estilo === 'raiox') {
+      applyAnimationsToNodes();
     }
 
     // 3b. Faíscas contínuas de peças em estado quebrado (Roadmap item 7)
@@ -2327,6 +2724,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       if (activeAnimation !== 'disparar') clearProjectiles();
     },
     animation: () => activeAnimation,
+    setAnimEngine(engine) {
+      activeAnimEngine = engine;
+      ikRuntimeState = createIkRuntimeState();
+      ikMarkersGroup.visible = showSkeleton && engine === 'ik';
+    },
+    animEngine: () => activeAnimEngine,
     availableAnimations: () => currentRig?.availableAnimations ?? ANIMATION_OPTIONS,
     setAnimSpeed(speed) {
       animSpeed = Math.max(0.25, Math.min(2.5, speed));
@@ -2338,6 +2741,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     wind: () => windStrength,
     setShowSkeleton(on) {
       showSkeleton = on;
+      ikMarkersGroup.visible = on && activeAnimEngine === 'ik';
       if (currentOverlay) {
         currentOverlay.group.visible = on;
         if (on) currentOverlay.update();
@@ -2348,6 +2752,49 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       selfCollisionEnabled = on;
     },
     selfCollision: () => selfCollisionEnabled,
+    dismantlePart(id) {
+      const ok = detachPart(dismantleState, id);
+      if (ok) emitDismantleChange(true);
+      return ok;
+    },
+    reattachPart(id) {
+      const ok = reattachPart(dismantleState, id);
+      if (ok) emitDismantleChange(true);
+      return ok;
+    },
+    toggleDismantlePart(id) {
+      const res = toggleDismantlePart(dismantleState, id);
+      if (res !== 'noop') emitDismantleChange(true);
+      return res;
+    },
+    dismantleAll() {
+      const count = dismantleAllSequential(dismantleState, presentDismantleIds());
+      emitDismantleChange(true);
+      return count;
+    },
+    reattachAll() {
+      const count = reattachAllSequential(dismantleState, presentDismantleIds());
+      emitDismantleChange(true);
+      return count;
+    },
+    resetDismantle() {
+      resetDismantleState(dismantleState);
+      applyAnimationsToNodes();
+      emitDismantleChange(true);
+    },
+    setDismantlePickMode(on) {
+      dismantlePickMode = on;
+      renderer.domElement.style.cursor = on ? 'crosshair' : '';
+    },
+    dismantlePickMode: () => dismantlePickMode,
+    dismantleSnapshot: () => getDismantleSnapshot(dismantleState, presentDismantleIds()),
+    onDismantleChange(listener) {
+      dismantleListeners.add(listener);
+      listener(getDismantleSnapshot(dismantleState, presentDismantleIds()));
+      return () => {
+        dismantleListeners.delete(listener);
+      };
+    },
     rigStats() {
       const rep = selfCollisionState.lastReport;
       return {
@@ -2357,6 +2804,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         pawBoneCount: currentRig?.pawBoneCount ?? 0,
         hasCapePhysics: liveCapes.length > 0,
         animation: activeAnimation,
+        animEngine: activeAnimEngine,
+        ik: ikRuntimeState.lastTelemetry,
         animSpeed,
         windStrength,
         showSkeleton,

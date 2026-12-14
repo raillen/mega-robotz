@@ -131,3 +131,30 @@ export function generateNextDeterministicSeed(currentSeed: string, counter: numb
   const hex = hash.toString(16).padStart(8, '0');
   return `seed-${hex}`;
 }
+
+let entropyCounter = 0;
+
+/**
+ * Gera uma seed verdadeiramente aleatória por sessão/clique combinando CSPRNG (crypto.getRandomValues),
+ * timestamp de alta resolução e contador monotônico para garantir que nunca repita na inicialização.
+ */
+export function generateRandomEntropySeed(prefix = 'rc'): string {
+  entropyCounter = (entropyCounter + 1) >>> 0;
+  let hi = 0;
+  let lo = 0;
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(2);
+    cryptoObj.getRandomValues(buf);
+    hi = buf[0] ?? 0;
+    lo = buf[1] ?? 0;
+  } else {
+    hi = Math.floor(Math.random() * 0xffffffff) >>> 0;
+    lo = Math.floor(Math.random() * 0xffffffff) >>> 0;
+  }
+  const now = Date.now();
+  const perf = typeof globalThis.performance?.now === 'function' ? Math.floor(globalThis.performance.now() * 1000) : 0;
+  const mixed = hashStringFnv1a(`${prefix}:${hi}:${lo}:${now}:${perf}:${entropyCounter}`);
+  const hex = ((mixed ^ hi) >>> 0).toString(16).padStart(8, '0');
+  return `${prefix}-${hex}`;
+}

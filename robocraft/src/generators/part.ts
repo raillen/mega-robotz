@@ -35,7 +35,12 @@ import { requiredPointIds, WEAPON_SPECS } from '../model/weapons.ts';
 import { buildArm } from './parts/arm.ts';
 import { buildBackpack, buildHead, buildLeg, buildTorso } from './parts/body.ts';
 import { createSketch, rarityLevel, type Lod } from './sketch.ts';
-import { buildCustomArm } from './subparts/arm-modes.ts';
+import {
+  applyArmWeaponCustomTransform,
+  buildCustomArm,
+  hasArmWeaponTransform,
+  snapshotSketchMarks,
+} from './subparts/arm-modes.ts';
 import { buildCustomHead } from './subparts/head-custom.ts';
 import { buildCustomLeg } from './subparts/legs-feet.ts';
 import { buildBodyPlanTorso } from './subparts/torso-plans.ts';
@@ -208,12 +213,14 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
           handType,
           -0.72,
           foot,
+          armCfg,
         );
         usedCustomGeometry = true;
         replacedArmWeapon = true;
       } else {
         const replaceHand = recipe.montagem === 'mao';
         const arm = buildArm(sketch, { model, rarity: detail, rng: rng('braco'), replaceHand });
+        const weaponMarks = snapshotSketchMarks(sketch);
         const weaponOptions = { model, mount: recipe.montagem === 'nenhuma' ? 'mao' : recipe.montagem, level, rng: rng('arma') } as const;
         if (recipe.categoria === 'lamina') buildBlade(sketch, arm, weaponOptions);
         else if (recipe.categoria === 'tiro') buildGun(sketch, arm, weaponOptions);
@@ -225,6 +232,10 @@ export function generatePart(recipe: PartRecipe, chassis: ChassisSpec, options: 
         else if (recipe.categoria === 'cone') buildConeWeapon(sketch, arm, weaponOptions);
         else if (recipe.categoria === 'defesa') buildShieldWeapon(sketch, arm, weaponOptions);
         else if (recipe.categoria === 'suporte') buildSupportWeapon(sketch, arm, weaponOptions);
+        if (armCfg && hasArmWeaponTransform(armCfg)) {
+          applyArmWeaponCustomTransform(sketch, weaponMarks, [arm.axisX, arm.wristY, arm.forearmCenterZ], armCfg);
+          usedCustomGeometry = true;
+        }
       }
       break;
     }

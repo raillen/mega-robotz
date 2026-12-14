@@ -54,6 +54,14 @@ import { MOTIFS } from '../model/motifs.ts';
 import { generatePart, GENERATOR_VERSION, type PartOptions } from './part.ts';
 import { createSketch, type Lod } from './sketch.ts';
 import { buildBackPod, buildDorsalWings, buildPelvicTail } from './subparts/torso-plans.ts';
+import {
+  resolveAssemblyPhysics,
+  type AdapterStrut,
+  type AssemblyBodyInput,
+  type AssemblyPhysicsReport,
+} from './assembly-physics.ts';
+
+export type { AssemblyPhysicsReport } from './assembly-physics.ts';
 
 export interface RobotRecipe {
   readonly nome: string;
@@ -109,6 +117,8 @@ export interface Robot {
   readonly stats: RobotStats;
   /** Telemetria detalhada de bateria e consumo de energia por subsistema (HUD Técnico). */
   readonly energy: RobotEnergyStats;
+  /** Relatório determinístico da física espacial de detecção de corpos e adaptação de montagem. */
+  readonly assemblyPhysics: AssemblyPhysicsReport;
   readonly triangleCount: number;
   readonly hash: string;
   readonly diagnostics: readonly Diagnostic[];
@@ -476,13 +486,24 @@ export function buildFrame(
   lod: Lod = 0,
   plan: BodyPlan = 'humanoide',
   hasBackMount = true,
+  adapterStruts: readonly AdapterStrut[] = [],
 ): MeshData {
   const b = createMeshBuilder();
   const s = sockets;
   const segs = lod === 2 ? 4 : 8;
 
+  const appendAdapterStruts = (): void => {
+    for (const strut of adapterStruts) {
+      // Pilones de asas/pod/cauda já são integrados no anexo móvel; aqui soldamos pescoço/ombro/quadril no chassi.
+      if (strut.kind === 'wing_pylon' || strut.kind === 'back_pylon' || strut.kind === 'tail_pylon') continue;
+      const d = strut.radius * 2;
+      pushBeam(b, strut.from, strut.to, [d, d], [d * 0.9, d * 0.9]);
+    }
+  };
+
   if (plan === 'centopeia') {
     // Centopeia usa cadeia de tergitos e foles próprios com skinning segmentado: nenhuma barra estática no frame!
+    appendAdapterStruts();
     return finalizeMesh(b);
   }
 
@@ -604,6 +625,7 @@ export function buildFrame(
       pushCylinder(b, { center: p, length: 0.032, radiusBottom: r, radiusTop: r, sides: segs, axis: 'x' });
     }
   }
+  appendAdapterStruts();
   return finalizeMesh(b);
 }
 
@@ -671,10 +693,11 @@ function buildAttachments(
     const { regions, tris } = finalizeSketchRegions(sketch);
     const sock = topology.namedSockets['socket_wing'] ?? { position: [0, 1.3, -0.13] as Vec3, rotation: [0, 0, 0] as Vec3 };
     if (tris > 0) {
+      const wingPos: Vec3 = [sock.position[0], sock.position[1] + custom.asas.altura * scaleUnit, sock.position[2]];
       attachments.push({
         id: 'wings',
         socketId: 'socket_wing',
-        position: sock.position,
+        position: wingPos,
         rotation: sock.rotation,
         scale: attachScale,
         regions,
@@ -687,16 +710,22 @@ function buildAttachments(
   // 3. POD FUNCIONAL NAS COSTAS (socket_back — mochila, propulsor, tanques, radar, canhão dorsal, capa)
   if (custom.dorso.tipo !== 'nenhum' && custom.dorso.tipo !== 'padrao') {
     const sketch = createSketch(lod);
-    buildBackPod(sketch, custom.dorso.tipo);
+    buildBackPod(sketch, custom.dorso);
     const { regions, tris } = finalizeSketchRegions(sketch);
     const sock = topology.namedSockets['socket_back'] ?? { position: [0, 1.26, -0.14] as Vec3, rotation: [0, 0, 0] as Vec3 };
     if (tris > 0) {
+      const podScale = scaleUnit * custom.dorso.escala;
+      const podPos: Vec3 = [
+        sock.position[0],
+        sock.position[1] + custom.dorso.altura * scaleUnit,
+        sock.position[2] + custom.dorso.profundidade * scaleUnit,
+      ];
       attachments.push({
         id: 'backPod',
         socketId: 'socket_back',
-        position: sock.position,
+        position: podPos,
         rotation: sock.rotation,
-        scale: attachScale,
+        scale: [podScale, podScale, podScale],
         regions,
         palette,
         triangleCount: tris,
@@ -767,11 +796,136 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     }
   }
 
+  // Física de detecção de corpos e adaptação espacial em montagem (OBB SAT 3D + extensão/rotação/escala de eixos):
+  // evita sobreposição entre asas, canhões/pods dorsais, cabeça, braços, pernas/rodas e cauda.
+  const partInputs = {} as Record<SlotId, AssemblyBodyInput | undefined>;
+  for (const placed of parts) {
+    partInputs[placed.slot] = {
+      id: placed.slot,
+      regions: placed.part.regions,
+      position: placed.socket,
+      rotation: placed.rotation,
+      scale: placed.scale,
+    };
+  }
+  const attachInputs: Partial<Record<'wings' | 'backPod' | 'tail', AssemblyBodyInput>> = {};
+  for (const attach of attachments) {
+    attachInputs[attach.id] = {
+      id: attach.id,
+      regions: attach.regions,
+      position: attach.position,
+      rotation: attach.rotation,
+      scale: attach.scale,
+    };
+  }
+
+  const physicsOut = resolveAssemblyPhysics({
+    plan: topology.plan,
+    custom,
+    centerlineLeg: isCenterlineLeg(custom),
+    parts: partInputs,
+    attachments: attachInputs,
+    torsoWorld: topology.sockets.tronco,
+  });
+
+  const adaptedSockets = { ...topology.sockets } as Record<SlotId, Vec3>;
+  const adaptedParts: PlacedPart[] = parts.map((placed) => {
+    const t = physicsOut.partTransforms[placed.slot];
+    adaptedSockets[placed.slot] = t.position;
+    return {
+      ...placed,
+      socket: t.position,
+      rotation: t.rotation,
+      scale: t.scale,
+    };
+  });
+
+  // Pilone estrutural integrado na região `junta` do próprio anexo quando estendido, acompanhando chestAnchor/pelvisAnchor nas animações!
+  const appendAttachmentPylon = (
+    attach: PlacedAttachment,
+    origPos: Vec3,
+    newPos: Vec3,
+    newRot: Vec3,
+    newScale: Vec3,
+  ): { regions: Readonly<Partial<Record<MaterialRegion, MeshData>>>; extraTris: number } => {
+    const dx = origPos[0] - newPos[0];
+    const dy = origPos[1] - newPos[1];
+    const dz = origPos[2] - newPos[2];
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist <= 0.008) return { regions: attach.regions, extraTris: 0 };
+
+    // Transforma o vetor deslocamento do mundo para o espaço local do anexo (inversa de escala * R^T)
+    const [rx, ry, rz] = newRot;
+    const cx = Math.cos(rx);
+    const sx = Math.sin(rx);
+    const cy = Math.cos(ry);
+    const sy = Math.sin(ry);
+    const cz = Math.cos(rz);
+    const sz = Math.sin(rz);
+    const ax0 = cy * cz;
+    const ax1 = sx * sy * cz + cx * sz;
+    const ax2 = -cx * sy * cz + sx * sz;
+    const ay0 = -cy * sz;
+    const ay1 = -sx * sy * sz + cx * cz;
+    const ay2 = cx * sy * sz + sx * cz;
+    const az0 = sy;
+    const az1 = -sx * cy;
+    const az2 = cx * cy;
+
+    const lx = (ax0 * dx + ax1 * dy + ax2 * dz) / Math.max(0.2, newScale[0]);
+    const ly = (ay0 * dx + ay1 * dy + ay2 * dz) / Math.max(0.2, newScale[1]);
+    const lz = (az0 * dx + az1 * dy + az2 * dz) / Math.max(0.2, newScale[2]);
+
+    const pb = createMeshBuilder();
+    const existingJunta = attach.regions.junta;
+    if (existingJunta) {
+      for (const v of existingJunta.positions) pb.positions.push(v);
+      for (const v of existingJunta.normals) pb.normals.push(v);
+      for (const v of existingJunta.uvs) pb.uvs.push(v);
+      for (const idx of existingJunta.indices) pb.indices.push(idx);
+    }
+    const baseTris = existingJunta ? triangleCount(existingJunta) : 0;
+    const endPt: Vec3 = [lx, ly, lz + 0.015];
+    const w = attach.id === 'backPod' ? 0.072 : attach.id === 'wings' ? 0.064 : 0.048;
+    pushBeam(pb, [0, 0, 0.005], endPt, [w, w * 0.78], [w * 1.15, w * 0.9]);
+    pushBox(pb, [lx, ly, lz + 0.01], [w * 1.35, w * 1.1, 0.036]);
+    const mergedJunta = finalizeMesh(pb);
+    const extraTris = triangleCount(mergedJunta) - baseTris;
+    return {
+      regions: { ...attach.regions, junta: mergedJunta },
+      extraTris,
+    };
+  };
+
+  const adaptedNamedSockets: Record<string, NamedSocket> = {
+    ...topology.namedSockets,
+    socket_neck: { position: adaptedSockets.cabeca, rotation: physicsOut.partTransforms.cabeca.rotation },
+    socket_shoulder_l: { position: adaptedSockets.bracoEsquerdo, rotation: physicsOut.partTransforms.bracoEsquerdo.rotation },
+    socket_shoulder_r: { position: adaptedSockets.bracoDireito, rotation: physicsOut.partTransforms.bracoDireito.rotation },
+    socket_hip_l: { position: adaptedSockets.pernaEsquerda, rotation: physicsOut.partTransforms.pernaEsquerda.rotation },
+    socket_hip_r: { position: adaptedSockets.pernaDireita, rotation: physicsOut.partTransforms.pernaDireita.rotation },
+  };
+
+  const adaptedAttachments: PlacedAttachment[] = attachments.map((attach) => {
+    const t = physicsOut.attachmentTransforms[attach.id];
+    if (!t) return attach;
+    const { regions, extraTris } = appendAttachmentPylon(attach, attach.position, t.position, t.rotation, t.scale);
+    adaptedNamedSockets[attach.socketId] = { position: t.position, rotation: t.rotation };
+    return {
+      ...attach,
+      position: t.position,
+      rotation: t.rotation,
+      scale: t.scale,
+      regions,
+      triangleCount: attach.triangleCount + extraTris,
+    };
+  });
+
   const hasBackMount = !suppressLegacyAccessory || (custom.dorso.tipo !== 'nenhum' && custom.dorso.tipo !== 'padrao');
-  const frame = buildFrame(chassis, topology.sockets, lod, topology.plan, hasBackMount);
+  const frame = buildFrame(chassis, adaptedSockets, lod, topology.plan, hasBackMount, physicsOut.adapterStruts);
   const framePalette = partPalette(appearance, 'tronco', recipe.pecas.tronco.familia, headFamily);
-  const attachTris = attachments.reduce((sum, a) => sum + a.triangleCount, 0);
-  const tris = triangleCount(frame) + parts.reduce((sum, item) => sum + item.part.triangleCount, 0) + attachTris;
+  const attachTris = adaptedAttachments.reduce((sum, a) => sum + a.triangleCount, 0);
+  const tris = triangleCount(frame) + adaptedParts.reduce((sum, item) => sum + item.part.triangleCount, 0) + attachTris;
   const budget = lod === 2 ? ROBOT_TRIANGLE_BUDGET_LOD2 : ROBOT_TRIANGLE_BUDGET;
   if (tris > budget) {
     diagnostics.push({
@@ -784,13 +938,13 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
   }
 
   const placedMeshes: MeshData[] = [frame];
-  for (const placed of parts) {
+  for (const placed of adaptedParts) {
     for (const region of MATERIAL_REGIONS) {
       const mesh = placed.part.regions[region];
       if (mesh) placedMeshes.push(transformPlacedMesh(mesh, placed.scale, placed.rotation, placed.socket));
     }
   }
-  for (const attach of attachments) {
+  for (const attach of adaptedAttachments) {
     for (const region of MATERIAL_REGIONS) {
       const mesh = attach.regions[region];
       if (mesh) placedMeshes.push(transformPlacedMesh(mesh, attach.scale, attach.rotation, attach.position));
@@ -818,11 +972,12 @@ export function buildRobot(recipe: RobotRecipe, options: PartOptions = {}): Robo
     appearance,
     framePalette,
     frame,
-    parts,
-    attachments,
-    namedSockets: topology.namedSockets,
+    parts: adaptedParts,
+    attachments: adaptedAttachments,
+    namedSockets: adaptedNamedSockets,
     stats,
     energy,
+    assemblyPhysics: physicsOut.report,
     triangleCount: tris,
     hash: hashMeshes(placedMeshes),
     diagnostics,

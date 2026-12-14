@@ -3,9 +3,16 @@
 // (desfazer e refazer são baratos porque a receita é pequena) e arrastar um controle deslizante vira
 // UM passo do histórico, não cem.
 
-import { createComponentRng, generateNextDeterministicSeed, hashStringFnv1a } from '../core/random/prng.ts';
+import {
+  createComponentRng,
+  generateNextDeterministicSeed,
+  generateRandomEntropySeed,
+  hashStringFnv1a,
+} from '../core/random/prng.ts';
 import { buildRobot, recipeFromModel, rollRobot, type Robot, type RobotRecipe } from '../generators/robot.ts';
 import { GENERATOR_VERSION } from '../generators/part.ts';
+
+export { generateRandomEntropySeed };
 import {
   DECAL_IDS,
   PAINT_PATTERNS,
@@ -64,6 +71,7 @@ import {
   type RobotCustomizationInput,
   type SkullShape,
   type TailType,
+  type WeaponLayout,
   type WingType,
 } from '../model/customization.ts';
 import {
@@ -289,19 +297,17 @@ function rollRandomCustomization(
   const rng = createComponentRng(seed, 'estudio', GENERATOR_VERSION, 'aleatorio-custom');
   const round2 = (v: number): number => Math.round(v * 100) / 100;
 
-  const planPool: readonly BodyPlan[] = [
-    'humanoide',
-    'humanoide',
-    'humanoide',
-    'ave',
-    'quadrupede',
-    'aranha',
-    'centopeia',
-    'centauro',
-    'tanque',
-    'hover',
+  const weightedPlans: readonly { readonly value: BodyPlan; readonly weight: number }[] = [
+    { value: 'humanoide', weight: current.tronco.plano === 'humanoide' ? 1.1 : 2.6 },
+    { value: 'ave', weight: current.tronco.plano === 'ave' ? 0.25 : 1.3 },
+    { value: 'quadrupede', weight: current.tronco.plano === 'quadrupede' ? 0.25 : 1.5 },
+    { value: 'aranha', weight: current.tronco.plano === 'aranha' ? 0.2 : 1.1 },
+    { value: 'centopeia', weight: current.tronco.plano === 'centopeia' ? 0.2 : 0.9 },
+    { value: 'centauro', weight: current.tronco.plano === 'centauro' ? 0.2 : 1.0 },
+    { value: 'tanque', weight: current.tronco.plano === 'tanque' ? 0.25 : 1.15 },
+    { value: 'hover', weight: current.tronco.plano === 'hover' ? 0.25 : 1.2 },
   ];
-  const plano: BodyPlan = travas.has('tronco') ? current.tronco.plano : rng.pickOne(planPool);
+  const plano: BodyPlan = travas.has('tronco') ? current.tronco.plano : rng.pickWeighted(weightedPlans);
 
   let locomocao: LegLocomotion;
   let pe: FootType;
@@ -381,7 +387,16 @@ function rollRandomCustomization(
         segmentosColuna,
       };
 
-  const pickWeaponArm = (): { readonly modo: ArmMode; readonly mao: HandType; readonly comprimento: number; readonly grossura: number } => {
+  const pickWeaponArm = (): {
+    readonly modo: ArmMode;
+    readonly mao: HandType;
+    readonly comprimento: number;
+    readonly grossura: number;
+    readonly escalaArma: number;
+    readonly deslocamentoArma: number;
+    readonly anguloArma: number;
+    readonly disposicaoArma: WeaponLayout;
+  } => {
     const modo = rng.pickOne<ArmMode>([
       'padrao',
       'lamina',
@@ -397,11 +412,21 @@ function rollRandomCustomization(
       'pedipalpo',
     ]);
     const mao = rng.pickOne<HandType>(['padrao', 'punho', 'luva', 'garra', 'macaco', 'pinca']);
+    const disposicaoArma = rng.pickWeighted<WeaponLayout>([
+      { value: 'padrao', weight: 2.2 },
+      { value: 'avancada', weight: 1.1 },
+      { value: 'compacta', weight: 0.9 },
+      { value: 'lateral', weight: 1.0 },
+    ]);
     return {
       modo,
       mao,
       comprimento: round2(rng.nextRange(0.86, 1.24)),
       grossura: round2(rng.nextRange(0.84, 1.24)),
+      escalaArma: round2(rng.nextRange(0.84, 1.24)),
+      deslocamentoArma: round2(rng.nextRange(-0.04, 0.06)),
+      anguloArma: rng.nextInt(-16, 18),
+      disposicaoArma,
     };
   };
 
@@ -409,20 +434,57 @@ function rollRandomCustomization(
   let bracoEsquerdo = current.bracoEsquerdo;
   if (!travas.has('bracoDireito') || !travas.has('bracoEsquerdo')) {
     let pairR = pickWeaponArm();
-    let pairL = rng.nextBoolean(0.45) ? pairR : pickWeaponArm();
+    // 62% assimétrico para combinações criativas (ex.: lâmina + escudo, canhão + pinça)
+    let pairL = rng.nextBoolean(0.38) ? pairR : pickWeaponArm();
     if (plano === 'quadrupede') {
-      pairR = { modo: 'pata', mao: 'padrao', comprimento: round2(rng.nextRange(0.92, 1.12)), grossura: round2(rng.nextRange(0.92, 1.16)) };
+      pairR = {
+        modo: 'pata',
+        mao: 'padrao',
+        comprimento: round2(rng.nextRange(0.92, 1.12)),
+        grossura: round2(rng.nextRange(0.92, 1.16)),
+        escalaArma: 1,
+        deslocamentoArma: 0,
+        anguloArma: 0,
+        disposicaoArma: 'padrao',
+      };
       pairL = pairR;
     } else if (plano === 'aranha') {
       const m = rng.pickOne<ArmMode>(['pedipalpo', 'pinca']);
-      pairR = { modo: m, mao: m === 'pinca' ? 'pinca' : 'padrao', comprimento: round2(rng.nextRange(0.82, 1.06)), grossura: round2(rng.nextRange(0.86, 1.1)) };
+      pairR = {
+        modo: m,
+        mao: m === 'pinca' ? 'pinca' : 'padrao',
+        comprimento: round2(rng.nextRange(0.82, 1.06)),
+        grossura: round2(rng.nextRange(0.86, 1.1)),
+        escalaArma: 1,
+        deslocamentoArma: 0,
+        anguloArma: 0,
+        disposicaoArma: 'padrao',
+      };
       pairL = pairR;
     } else if (plano === 'centopeia') {
       const m = rng.pickOne<ArmMode>(['pinca', 'pedipalpo']);
-      pairR = { modo: m, mao: m === 'pinca' ? 'pinca' : 'padrao', comprimento: round2(rng.nextRange(0.82, 0.98)), grossura: round2(rng.nextRange(0.88, 1.08)) };
+      pairR = {
+        modo: m,
+        mao: m === 'pinca' ? 'pinca' : 'padrao',
+        comprimento: round2(rng.nextRange(0.82, 0.98)),
+        grossura: round2(rng.nextRange(0.88, 1.08)),
+        escalaArma: 1,
+        deslocamentoArma: 0,
+        anguloArma: 0,
+        disposicaoArma: 'padrao',
+      };
       pairL = pairR;
     } else if (plano === 'ave' && rng.nextBoolean(0.6)) {
-      pairR = { modo: 'asa', mao: 'padrao', comprimento: round2(rng.nextRange(0.92, 1.2)), grossura: 1 };
+      pairR = {
+        modo: 'asa',
+        mao: 'padrao',
+        comprimento: round2(rng.nextRange(0.92, 1.2)),
+        grossura: 1,
+        escalaArma: 1,
+        deslocamentoArma: 0,
+        anguloArma: 0,
+        disposicaoArma: 'padrao',
+      };
       pairL = pairR;
     }
     if (!travas.has('bracoDireito')) bracoDireito = pairR;
@@ -432,27 +494,53 @@ function rollRandomCustomization(
   const headCustom = travas.has('cabeca')
     ? current.cabeca
     : (() => {
+        const isAquatic = locomocao === 'hidrojato' || locomocao === 'sereia';
         const skullPool: readonly SkullShape[] =
           plano === 'aranha' || plano === 'centopeia'
-            ? ['aracnideo', 'redondo', 'quadrado']
+            ? ['aracnideo', 'aracnideo', 'redondo', 'quadrado']
             : plano === 'ave'
-              ? ['bico', 'redondo']
+              ? ['aguia', 'aguia', 'bico', 'dragao']
               : plano === 'quadrupede'
-                ? ['focinho', 'quadrado']
-                : ['padrao', 'redondo', 'quadrado', 'focinho', 'bico', 'torre', 'aracnideo'];
-        const cranio = rng.pickOne(skullPool);
+                ? ['lobo', 'lobo', 'dragao', 'focinho', 'quadrado']
+                : isAquatic
+                  ? ['tubarao', 'tubarao', 'dragao', 'redondo']
+                  : [
+                      'padrao',
+                      'redondo',
+                      'quadrado',
+                      'focinho',
+                      'bico',
+                      'torre',
+                      'aracnideo',
+                      'lobo',
+                      'lobo',
+                      'tubarao',
+                      'tubarao',
+                      'aguia',
+                      'aguia',
+                      'dragao',
+                      'dragao',
+                    ];
+        const filteredSkulls = skullPool.filter((s) => s !== current.cabeca.cranio);
+        const cranio = rng.pickOne(filteredSkulls.length > 0 ? filteredSkulls : skullPool);
+        const isSculptedAnimal = cranio === 'lobo' || cranio === 'tubarao' || cranio === 'aguia' || cranio === 'dragao';
         const olhosQtd =
           plano === 'aranha'
             ? rng.pickOne<EyeCountOption>(['6', '8'])
             : plano === 'centopeia'
               ? rng.pickOne<EyeCountOption>(['4', '6'])
-              : rng.pickOne<EyeCountOption>(['0', '1', '2', '2', '3', '4', '6', '8']);
+              : isSculptedAnimal
+                ? '2'
+                : rng.pickOne<EyeCountOption>(['0', '1', '2', '2', '3', '4', '6', '8']);
         const olhosForma =
           plano === 'aranha' || plano === 'centopeia'
             ? rng.pickOne<EyeShape>(['composto', 'redondo', 'pedunculo'])
-            : rng.pickOne<EyeShape>(['visor', 'redondo', 'fenda', 'composto', 'pedunculo']);
-        const boca =
-          cranio === 'bico'
+            : isSculptedAnimal
+              ? rng.pickOne<EyeShape>(['fenda', 'redondo', 'visor'])
+              : rng.pickOne<EyeShape>(['visor', 'redondo', 'fenda', 'composto', 'pedunculo']);
+        const boca = isSculptedAnimal
+          ? 'nenhuma'
+          : cranio === 'bico'
             ? rng.pickOne<MouthType>(['bico_galinha', 'bico_rapina'])
             : plano === 'aranha' || plano === 'centopeia'
               ? 'queliceras'
@@ -460,31 +548,43 @@ function rollRandomCustomization(
                 ? rng.pickOne<MouthType>(['presas', 'mandibula', 'tromba'])
                 : rng.pickOne<MouthType>(['grade', 'mandibula', 'presas', 'nenhuma', 'tromba', 'bico_rapina', 'bico_galinha']);
         const chifre =
-          plano === 'aranha' || plano === 'centopeia'
-            ? rng.pickOne<HornType>(['nenhum', 'pincas'])
-            : rng.pickOne<HornType>(['nenhum', 'nenhum', 'unico', 'duplo', 'curvo', 'besouro', 'pincas', 'galhada']);
+          cranio === 'lobo' || cranio === 'tubarao' || cranio === 'aguia'
+            ? 'nenhum'
+            : cranio === 'dragao'
+              ? rng.pickOne<HornType>(['curvo', 'duplo', 'nenhum'])
+              : plano === 'aranha' || plano === 'centopeia'
+                ? rng.pickOne<HornType>(['nenhum', 'pincas'])
+                : rng.pickOne<HornType>(['nenhum', 'nenhum', 'unico', 'duplo', 'curvo', 'besouro', 'pincas', 'galhada']);
         const orelha =
-          plano === 'aranha' || plano === 'centopeia'
-            ? rng.pickOne<EarType>(['antena', 'nenhuma'])
-            : rng.pickOne<EarType>(['nenhuma', 'pontuda', 'redonda', 'grande', 'antena']);
-        const crista =
-          plano === 'ave'
-            ? rng.pickOne<CrestType>(['crista_galinha', 'pluma', 'moicano'])
-            : plano === 'aranha' || plano === 'centopeia'
+          cranio === 'tubarao' || cranio === 'aguia'
+            ? 'nenhuma'
+            : cranio === 'lobo'
               ? 'nenhuma'
-              : rng.pickOne<CrestType>(['nenhuma', 'nenhuma', 'moicano', 'juba', 'gola', 'pluma', 'crista_galinha']);
+              : plano === 'aranha' || plano === 'centopeia'
+                ? rng.pickOne<EarType>(['antena', 'nenhuma'])
+                : rng.pickOne<EarType>(['nenhuma', 'pontuda', 'redonda', 'grande', 'antena']);
+        const crista =
+          cranio === 'tubarao' || cranio === 'lobo'
+            ? 'nenhuma'
+            : cranio === 'aguia'
+              ? rng.pickOne<CrestType>(['nenhuma', 'pluma'])
+              : plano === 'ave'
+                ? rng.pickOne<CrestType>(['crista_galinha', 'pluma', 'moicano'])
+                : plano === 'aranha' || plano === 'centopeia'
+                  ? 'nenhuma'
+                  : rng.pickOne<CrestType>(['nenhuma', 'nenhuma', 'moicano', 'juba', 'gola', 'pluma', 'crista_galinha']);
         return {
-          escalaX: round2(rng.nextRange(0.84, 1.22)),
-          escalaY: round2(rng.nextRange(plano === 'centopeia' || plano === 'aranha' ? 0.76 : 0.84, 1.2)),
-          escalaZ: round2(rng.nextRange(0.86, 1.22)),
+          escalaX: round2(rng.nextRange(0.88, 1.18)),
+          escalaY: round2(rng.nextRange(plano === 'centopeia' || plano === 'aranha' ? 0.78 : 0.88, 1.16)),
+          escalaZ: round2(rng.nextRange(0.9, 1.18)),
           cranio,
           olhosQtd,
           olhosForma,
-          olhosTamanho: round2(rng.nextRange(0.82, 1.32)),
-          olhosAbertura: round2(rng.nextRange(0.82, 1.28)),
+          olhosTamanho: round2(rng.nextRange(0.84, 1.24)),
+          olhosAbertura: round2(rng.nextRange(0.86, 1.22)),
           boca,
           chifre,
-          chifreTamanho: round2(rng.nextRange(0.82, 1.38)),
+          chifreTamanho: round2(rng.nextRange(0.84, 1.32)),
           orelha,
           crista,
         };
@@ -503,30 +603,53 @@ function rollRandomCustomization(
               ? rng.pickOne<TailType>(['nenhuma', 'escorpiao'])
               : plano === 'centopeia'
                 ? rng.pickOne<TailType>(['lamina', 'escorpiao', 'mecanica'])
-                : rng.nextBoolean(0.68)
-                  ? rng.pickOne<TailType>(['felina', 'reptil', 'mecanica', 'escorpiao', 'preensil', 'clava', 'lamina', 'leque_penas'])
-                  : ('nenhuma' as TailType),
+                : headCustom.cranio === 'lobo'
+                  ? rng.pickOne<TailType>(['felina', 'mecanica'])
+                  : headCustom.cranio === 'dragao'
+                    ? rng.pickOne<TailType>(['reptil', 'lamina', 'clava'])
+                    : headCustom.cranio === 'tubarao'
+                      ? rng.pickOne<TailType>(['lamina', 'reptil', 'nenhuma'])
+                      : rng.nextBoolean(0.68)
+                        ? rng.pickOne<TailType>(['felina', 'reptil', 'mecanica', 'escorpiao', 'preensil', 'clava', 'lamina', 'leque_penas'])
+                        : ('nenhuma' as TailType),
         comprimento: round2(rng.nextRange(0.76, 1.4)),
         curva: round2(rng.nextRange(-0.4, 0.72)),
+        espessura: round2(rng.nextRange(0.82, 1.24)),
       };
 
-  const wingChance = plano === 'ave' || locomocao === 'foguete' || plano === 'hover' ? 0.58 : plano === 'aranha' || plano === 'centopeia' || plano === 'tanque' ? 0.1 : 0.36;
+  const wingChance = plano === 'ave' || locomocao === 'foguete' || plano === 'hover' || headCustom.cranio === 'dragao' || headCustom.cranio === 'aguia'
+    ? 0.62
+    : plano === 'aranha' || plano === 'centopeia' || plano === 'tanque'
+      ? 0.1
+      : 0.34;
   const wingsCustom = accessoryLocked
     ? current.asas
     : {
         tipo: rng.nextBoolean(wingChance)
-          ? rng.pickOne<WingType>(['penas', 'membrana', 'inseto', 'elitro', 'jato'])
+          ? headCustom.cranio === 'dragao'
+            ? rng.pickOne<WingType>(['membrana', 'jato'])
+            : headCustom.cranio === 'aguia'
+              ? rng.pickOne<WingType>(['penas', 'jato'])
+              : rng.pickOne<WingType>(['penas', 'membrana', 'inseto', 'elitro', 'jato'])
           : ('nenhuma' as WingType),
-        envergadura: round2(rng.nextRange(0.82, 1.45)),
+        envergadura: round2(rng.nextRange(0.84, 1.42)),
+        altura: round2(rng.nextRange(-0.05, 0.08)),
+        inclinacao: rng.nextInt(-10, 16),
       };
 
-  const podChance = plano === 'aranha' || plano === 'centopeia' ? 0.14 : 0.66;
+  const podChance = plano === 'aranha' || plano === 'centopeia' ? 0.14 : 0.68;
+  const podTipo: BackPodType = rng.nextBoolean(podChance)
+    ? rng.pickOne<BackPodType>(['mochila', 'propulsor', 'tanque', 'radar', 'canhao_dorsal', 'capa'])
+    : 'nenhum';
   const dorsoCustom = accessoryLocked
     ? current.dorso
     : {
-        tipo: rng.nextBoolean(podChance)
-          ? rng.pickOne<BackPodType>(['mochila', 'propulsor', 'tanque', 'radar', 'canhao_dorsal', 'capa'])
-          : ('nenhum' as BackPodType),
+        tipo: podTipo,
+        escala: round2(rng.nextRange(0.84, 1.2)),
+        altura: round2(podTipo === 'canhao_dorsal' ? rng.nextRange(0.01, 0.1) : rng.nextRange(-0.04, 0.08)),
+        profundidade: round2(rng.nextRange(-0.04, 0.04)),
+        abertura: round2(rng.nextRange(0.88, 1.24)),
+        inclinacao: podTipo === 'canhao_dorsal' ? rng.nextInt(4, 22) : rng.nextInt(-8, 12),
       };
 
   const pernasCustom =
@@ -539,6 +662,12 @@ function rollRandomCustomization(
           tamanhoGarra: round2(rng.nextRange(0.82, 1.38)),
         };
 
+  const labelBySkull: Partial<Record<SkullShape, string>> = {
+    lobo: 'Lobo',
+    tubarao: 'Tubarão',
+    aguia: 'Águia',
+    dragao: 'Dragão',
+  };
   const labelByLoc: Partial<Record<LegLocomotion, string>> = {
     cauda_cobra: 'Serpente',
     sereia: 'Tritão',
@@ -564,7 +693,9 @@ function rollRandomCustomization(
     tanque: 'Tanque',
     hover: 'Hover',
   };
-  const archetypeLabel = labelByLoc[locomocao] ?? labelByPlan[plano];
+  const skullTag = labelBySkull[headCustom.cranio];
+  const baseTag = labelByLoc[locomocao] ?? labelByPlan[plano];
+  const archetypeLabel = skullTag && skullTag !== baseTag ? `${skullTag} ${baseTag}` : baseTag;
 
   return {
     archetypeLabel,
@@ -1235,6 +1366,20 @@ export function describeCommand(command: StudioCommand): string {
     case 'receita.carregar':
       return 'Carregar receita';
   }
+}
+
+/**
+ * Gera uma receita inicial completa e rica para uma seed (usada na inicialização aleatória do estúdio,
+ * sem adicionar entrada extra no histórico de desfazer).
+ */
+export function createRandomInitialRecipe(seed: string): RobotRecipe {
+  const baseState: StudioState = {
+    seed,
+    recipe: { ...rollRobot(seed, 'larga', `Robô ${seed}`), aparencia: DEFAULT_APPEARANCE },
+    travas: new Set(),
+  };
+  const rolled = apply(baseState, { type: 'robo.gerarAleatorio', seed }, baseState);
+  return typeof rolled === 'string' ? baseState.recipe : rolled.recipe;
 }
 
 export function createStudio(initialSeed = '48213', initialRecipe?: RobotRecipe): Studio {

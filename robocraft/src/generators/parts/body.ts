@@ -89,6 +89,21 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
     pushCylinder(sketch.regions.acento, { center: [cx, 0.046, -0.004], length: 0.022, radiusBottom: 0.058, radiusTop: 0.054, sides: sides(sketch, 10) });
   }
 
+  // Famílias animais têm escultura craniana própria da espécie (sem capacete redondo nem discos de fone genéricos).
+  if (
+    !twin &&
+    (model.familia === 'lobo' ||
+      model.familia === 'tubarao' ||
+      model.familia === 'falcao' ||
+      model.familia === 'dragao' ||
+      model.familia === 'aranha' ||
+      model.familia === 'escorpiao' ||
+      model.familia === 'tartaruga')
+  ) {
+    buildAnimalCatalogSkull(sketch, options, m, spec);
+    return;
+  }
+
   // Cabeça esculpida estilo Medabots (orgânico-mecha com personalidade!):
   // Variação do formato de crânio por motivo: redondo (clássico), achatado (predador largo/baixo), alongado (alto/esguio).
   const skullWMult = m.cranio === 'achatado' ? 1.07 : m.cranio === 'alongado' ? 0.92 : 1.0;
@@ -285,6 +300,260 @@ function buildSkull(sketch: PartSketch, options: BodyBuildOptions, m: MotifTrait
     }
   }
   addPoint(sketch, spec.napeId, [cx, visorY, -skullD / 2], [0, 0, -1], true);
+}
+
+/**
+ * Escultura craniana aprofundada para famílias animais do catálogo (lobo, tubarão, falcão, dragão,
+ * aranha, escorpião e tartaruga). Respeita estritamente o envelope de `cabeca` (x: ±0.154, y: 0..0.434,
+ * z: -0.174..0.215) e garante conectividade em 1 único componente em todos os LODs (0, 1 e 2).
+ */
+function buildAnimalCatalogSkull(
+  sketch: PartSketch,
+  options: BodyBuildOptions,
+  _m: MotifTraits,
+  spec: SkullSpec,
+): void {
+  const { model } = options;
+  const r = sketch.regions;
+  const hi = sketch.lod < 2;
+  const level = rarityLevel(options.rarity);
+  const fam = model.familia;
+
+  // Cabos hidráulicos do pescoço entrando na base do crânio no LOD0
+  if (sketch.lod === 0) {
+    for (const side of [-1, 1]) {
+      pushHydraulicPiston(sketch, [side * 0.038, 0.012, -0.012], [side * 0.048, 0.088, -0.006], 0.0065);
+    }
+  }
+
+  if (fam === 'lobo') {
+    // LOBO: caixa craniana canina inclinada, focinho longo afilado, trufa escura, mandíbula articulada com presas,
+    // placas de pelagem lateral da bochecha e orelhas lupinas triangulares altas.
+    pushCurvedLoft(r.placa, {
+      points: [
+        [0, 0.146, -0.118],
+        [0, 0.154, -0.042],
+        [0, 0.148, 0.034],
+        [0, 0.136, 0.095],
+      ],
+      radii: [
+        [0.066, 0.056],
+        [0.1, 0.08],
+        [0.088, 0.07],
+        [0.054, 0.042],
+      ],
+      subdivisions: hi ? 3 : 1,
+      segments: hi ? 14 : 8,
+      exponent: 0.68,
+    });
+    // Focinho canino afilado (z max ~0.205, dentro do envelope 0.22!)
+    pushFrustum(r.placa, { center: [0, 0.126, 0.136], length: 0.132, axis: 'z', bottom: [0.112, 0.064], top: [0.054, 0.038] });
+    pushBeam(r.acento, [0, 0.18, 0.042], [0, 0.144, 0.198], [0.038, 0.018], [0.022, 0.014]);
+    pushFrustum(r.junta, { center: [0, 0.132, 0.204], length: 0.02, axis: 'z', bottom: [0.044, 0.026], top: [0.034, 0.018] });
+    // Mandíbula inferior + presas caninas
+    pushFrustum(r.junta, { center: [0, 0.084, 0.116], length: 0.124, axis: 'z', bottom: [0.086, 0.028], top: [0.042, 0.02] });
+    pushFrustum(r.placa, { center: [0, 0.072, 0.122], length: 0.108, axis: 'z', bottom: [0.072, 0.018], top: [0.036, 0.014] });
+    for (const side of [-1, 1]) {
+      pushBeam(r.acento, [side * 0.026, 0.106, 0.172], [side * 0.024, 0.076, 0.178], [0.011, 0.011], [0.002, 0.002]);
+      // Olhos lupinos ferozes em fenda sob sobrancelha inclinada em V
+      pushBeam(r.placa, [side * 0.016, 0.168, 0.078], [side * 0.088, 0.194, 0.022], [0.024, 0.018], [0.018, 0.016]);
+      pushBeam(r.junta, [side * 0.022, 0.156, 0.084], [side * 0.082, 0.174, 0.038], [0.018, 0.016], [0.014, 0.014]);
+      pushBeam(r.emissivo, [side * 0.026, 0.156, 0.088], [side * 0.078, 0.172, 0.046], [0.011, 0.011], [0.008, 0.009]);
+      // Pelagem lateral da bochecha (wolf cheek ruff)
+      pushBeam(r.placa, [side * 0.078, 0.128, 0.026], [side * 0.144, 0.138, -0.056], [0.032, 0.022], [0.006, 0.008]);
+      pushBeam(r.acento, [side * 0.074, 0.098, 0.02], [side * 0.138, 0.088, -0.062], [0.028, 0.018], [0.005, 0.007]);
+      // Orelhas triangulares altas de lobo com cavidade interna
+      pushBeam(r.placa, [side * 0.054, 0.208, -0.026], [side * 0.094, 0.362, -0.068], [0.06, 0.036], [0.005, 0.006]);
+      if (hi) {
+        pushBeam(r.acento, [side * 0.054, 0.218, -0.014], [side * 0.088, 0.338, -0.054], [0.034, 0.016], [0.003, 0.004]);
+      }
+    }
+    addPoint(sketch, spec.eyeId, [0, 0.164, 0.098], [0, 0, 1]);
+    addPoint(sketch, spec.napeId, [0, 0.15, -0.13], [0, 0, -1], true);
+    return;
+  }
+
+  if (fam === 'tubarao') {
+    // TUBARÃO: rostro hidrodinâmico saliente em cunha, mandíbula recuada por baixo com dentes triangulares,
+    // 3 fendas branquiais laterais, olhos laterais-frontais sob crista orbital e barbatana dorsal varrida.
+    pushCurvedLoft(r.placa, {
+      points: [
+        [0, 0.146, -0.132],
+        [0, 0.156, -0.038],
+        [0, 0.154, 0.056],
+        [0, 0.146, 0.144],
+        [0, 0.136, 0.212],
+      ],
+      radii: [
+        [0.07, 0.058],
+        [0.108, 0.072],
+        [0.098, 0.06],
+        [0.064, 0.036],
+        [0.014, 0.012],
+      ],
+      subdivisions: hi ? 3 : 1,
+      segments: hi ? 16 : 8,
+      exponent: 0.72,
+    });
+    // Boca recuada sob o rostro + mandíbula inferior + dentes triangulares de tubarão
+    pushFrustum(r.junta, { center: [0, 0.104, 0.072], length: 0.124, axis: 'z', bottom: [0.144, 0.048], top: [0.092, 0.03] });
+    pushFrustum(r.placa, { center: [0, 0.076, 0.066], length: 0.11, axis: 'z', bottom: [0.128, 0.026], top: [0.078, 0.018] });
+    for (const tx of [-0.044, -0.022, 0, 0.022, 0.044]) {
+      const tz = 0.138 - Math.abs(tx) * 0.9;
+      pushBeam(r.acento, [tx, 0.118, tz], [tx * 0.94, 0.094, tz + 0.002], [0.012, 0.009], [0.0015, 0.0015]);
+      if (hi && Math.abs(tx) < 0.036) {
+        pushBeam(r.acento, [tx + 0.011, 0.082, tz - 0.008], [tx + 0.01, 0.102, tz - 0.006], [0.01, 0.008], [0.0015, 0.0015]);
+      }
+    }
+    for (const side of [-1, 1]) {
+      // Olhos laterais-frontais ferozes sob crista orbital
+      pushBeam(r.placa, [side * 0.062, 0.172, 0.106], [side * 0.106, 0.174, 0.022], [0.02, 0.016], [0.02, 0.016]);
+      pushBeam(r.junta, [side * 0.064, 0.154, 0.11], [side * 0.098, 0.164, 0.042], [0.018, 0.016], [0.014, 0.014]);
+      pushBeam(r.emissivo, [side * 0.068, 0.154, 0.108], [side * 0.1, 0.164, 0.05], [0.012, 0.011], [0.009, 0.009]);
+      // 3 fendas branquiais inclinadas
+      for (let g = 0; g < 3; g += 1) {
+        const gz = -0.018 - g * 0.026;
+        const gx = side * (0.098 - g * 0.009);
+        pushBeam(r.junta, [gx, 0.16, gz + 0.006], [gx - side * 0.005, 0.104, gz - 0.006], [0.014, 0.01], [0.012, 0.008]);
+      }
+    }
+    // Barbatana dorsal de tubarão varrida para trás (z min -0.158 >= -0.18, y max 0.375 <= 0.44)
+    pushBeam(r.placa, [0, 0.202, 0.028], [0, 0.304, -0.056], [0.024, 0.108], [0.014, 0.06]);
+    pushBeam(r.acento, [0, 0.292, -0.052], [0, 0.372, -0.132], [0.014, 0.056], [0.004, 0.014]);
+    if (level >= 1) {
+      pushBox(r.junta, [0, 0.212, -0.01], [0.032, 0.022, 0.108]);
+    }
+    addPoint(sketch, spec.eyeId, [0, 0.158, 0.12], [0, 0, 1]);
+    addPoint(sketch, spec.napeId, [0, 0.146, -0.134], [0, 0, -1], true);
+    return;
+  }
+
+  if (fam === 'falcao') {
+    // FALCÃO / ÁGUIA: crânio aerodinâmico estreito, bico adunco profundo com cera, sobrancelha feroz e plumas varridas.
+    pushCurvedLoft(r.placa, {
+      points: [
+        [0, 0.156, -0.118],
+        [0, 0.162, -0.032],
+        [0, 0.154, 0.048],
+        [0, 0.144, 0.102],
+      ],
+      radii: [
+        [0.064, 0.06],
+        [0.094, 0.082],
+        [0.084, 0.07],
+        [0.05, 0.046],
+      ],
+      subdivisions: hi ? 3 : 1,
+      segments: hi ? 14 : 8,
+      exponent: 0.78,
+    });
+    pushFrustum(r.junta, { center: [0, 0.144, 0.114], length: 0.036, axis: 'z', bottom: [0.07, 0.044], top: [0.054, 0.034] });
+    if (hi) {
+      pushCurvedLoft(r.acento, {
+        points: [
+          [0, 0.146, 0.104],
+          [0, 0.142, 0.166],
+          [0, 0.114, 0.204],
+          [0, 0.074, 0.196],
+        ],
+        radii: [
+          [0.034, 0.028],
+          [0.024, 0.022],
+          [0.013, 0.015],
+          [0.0025, 0.003],
+        ],
+        subdivisions: 3,
+        segments: 10,
+        exponent: 0.62,
+      });
+    } else {
+      pushBeam(r.acento, [0, 0.146, 0.104], [0, 0.076, 0.198], [0.062, 0.046], [0.006, 0.006]);
+    }
+    pushBeam(r.junta, [0, 0.108, 0.092], [0, 0.094, 0.168], [0.046, 0.022], [0.006, 0.006]);
+    for (const side of [-1, 1]) {
+      pushBeam(r.placa, [side * 0.012, 0.168, 0.108], [side * 0.09, 0.194, 0.022], [0.022, 0.018], [0.018, 0.016]);
+      pushBeam(r.junta, [side * 0.026, 0.156, 0.096], [side * 0.084, 0.172, 0.036], [0.018, 0.015], [0.014, 0.013]);
+      pushBeam(r.emissivo, [side * 0.03, 0.156, 0.1], [side * 0.082, 0.17, 0.044], [0.012, 0.01], [0.008, 0.009]);
+      pushBeam(r.acento, [side * 0.082, 0.164, 0.01], [side * 0.132, 0.186, -0.108], [0.024, 0.015], [0.004, 0.007]);
+      pushBeam(r.placa, [side * 0.074, 0.126, -0.004], [side * 0.118, 0.136, -0.112], [0.022, 0.014], [0.004, 0.006]);
+    }
+    pushBeam(r.acento, [0, 0.214, -0.012], [0, 0.285, -0.136], [0.034, 0.022], [0.006, 0.012]);
+    addPoint(sketch, spec.eyeId, [0, 0.162, 0.11], [0, 0, 1]);
+    addPoint(sketch, spec.napeId, [0, 0.156, -0.122], [0, 0, -1], true);
+    return;
+  }
+
+  if (fam === 'dragao') {
+    // DRAGÃO: crânio reptiliano angular blindado, focinho longo com narinas em crista, mandíbula serrilhada,
+    // espinhos de bochecha e grandes chifres dracônicos varridos para trás.
+    pushFrustum(r.placa, { center: [0, 0.154, -0.032], length: 0.162, axis: 'z', bottom: [0.194, 0.134], top: [0.216, 0.12] });
+    pushFrustum(r.placa, { center: [0, 0.132, 0.114], length: 0.144, axis: 'z', bottom: [0.152, 0.072], top: [0.094, 0.044] });
+    pushBeam(r.acento, [0, 0.192, 0.008], [0, 0.162, 0.184], [0.032, 0.022], [0.018, 0.016]);
+    pushFrustum(r.junta, { center: [0, 0.086, 0.106], length: 0.136, axis: 'z', bottom: [0.124, 0.032], top: [0.078, 0.02] });
+    pushFrustum(r.placa, { center: [0, 0.072, 0.112], length: 0.118, axis: 'z', bottom: [0.104, 0.02], top: [0.068, 0.015] });
+    for (const side of [-1, 1]) {
+      pushBox(r.acento, [side * 0.03, 0.156, 0.172], [0.018, 0.02, 0.032]);
+      pushBeam(r.acento, [side * 0.032, 0.108, 0.162], [side * 0.03, 0.078, 0.168], [0.012, 0.012], [0.002, 0.002]);
+      pushBeam(r.acento, [side * 0.022, 0.18, 0.084], [side * 0.102, 0.202, -0.016], [0.024, 0.02], [0.02, 0.018]);
+      pushBeam(r.junta, [side * 0.028, 0.162, 0.088], [side * 0.09, 0.178, 0.028], [0.018, 0.016], [0.014, 0.014]);
+      pushBeam(r.emissivo, [side * 0.032, 0.162, 0.092], [side * 0.086, 0.176, 0.036], [0.012, 0.011], [0.008, 0.009]);
+      // Espinhos laterais de bochecha + chifres dracônicos varridos para trás
+      pushBeam(r.acento, [side * 0.086, 0.12, 0.016], [side * 0.144, 0.116, -0.078], [0.026, 0.02], [0.004, 0.004]);
+      pushBeam(r.acento, [side * 0.064, 0.208, -0.02], [side * 0.112, 0.302, -0.086], [0.036, 0.034], [0.022, 0.022]);
+      pushBeam(r.acento, [side * 0.112, 0.302, -0.086], [side * 0.132, 0.388, -0.158], [0.022, 0.022], [0.005, 0.005]);
+    }
+    addPoint(sketch, spec.eyeId, [0, 0.166, 0.098], [0, 0, 1]);
+    addPoint(sketch, spec.napeId, [0, 0.154, -0.124], [0, 0, -1], true);
+    return;
+  }
+
+  if (fam === 'aranha' || fam === 'escorpiao') {
+    // ARANHA / ESCORPIÃO: cefalotórax baixo e largo sem discos laterais, 6-8 olhos ópticos agrupados + quelíceras frontais!
+    pushEllipsoid(r.placa, { center: [0, 0.136, -0.008], radii: [0.134, 0.078, 0.118], exponent: 0.66 });
+    pushFrustum(r.acento, { center: [0, 0.204, -0.012], length: 0.036, bottom: [0.185, 0.145], top: [0.132, 0.104] });
+    // Grupo de olhos aracnídeos (2 principais grandes + 4 secundários laterais/superiores)
+    const eyeSpec: readonly [number, number, number, number][] = [
+      [-0.034, 0.144, 0.104, 0.022],
+      [0.034, 0.144, 0.104, 0.022],
+      [-0.076, 0.15, 0.084, 0.015],
+      [0.076, 0.15, 0.084, 0.015],
+      [-0.048, 0.176, 0.086, 0.014],
+      [0.048, 0.176, 0.086, 0.014],
+    ];
+    for (const [ex, ey, ez, er] of eyeSpec) {
+      pushEllipsoid(r.junta, { center: [ex, ey, ez - 0.006], radii: [er * 1.15, er * 1.15, er] });
+      pushEllipsoid(r.emissivo, { center: [ex, ey, ez + 0.004], radii: [er * 0.85, er * 0.85, er * 0.78] });
+    }
+    // Quelíceras / pinças bucais articuladas frontais
+    for (const side of [-1, 1]) {
+      pushBeam(r.junta, [side * 0.044, 0.102, 0.088], [side * 0.056, 0.078, 0.154], [0.028, 0.028], [0.018, 0.018]);
+      pushBeam(r.acento, [side * 0.056, 0.078, 0.154], [side * 0.018, 0.058, 0.172], [0.018, 0.016], [0.003, 0.003]);
+      if (fam === 'escorpiao') {
+        // Antenas-pinças frontais de escorpião acima da testa
+        pushBeam(r.acento, [side * 0.068, 0.194, 0.016], [side * 0.118, 0.278, 0.068], [0.024, 0.024], [0.016, 0.016]);
+        pushBeam(r.acento, [side * 0.118, 0.278, 0.068], [side * 0.058, 0.336, 0.104], [0.016, 0.016], [0.005, 0.006]);
+      }
+    }
+    addPoint(sketch, spec.eyeId, [0, 0.148, 0.125], [0, 0, 1]);
+    addPoint(sketch, spec.napeId, [0, 0.136, -0.126], [0, 0, -1], true);
+    return;
+  }
+
+  // TARTARUGA: crânio blindado abobadado de tartaruga-mordedora com bico adunco robusto e placa occipital hexagonal.
+  pushEllipsoid(r.placa, { center: [0, 0.15, -0.012], radii: [0.124, 0.094, 0.136], exponent: 0.72 });
+  pushCylinder(r.acento, { center: [0, 0.236, -0.014], length: 0.044, radiusBottom: 0.104, radiusTop: 0.078, sides: 6 });
+  // Bico adunco blindado de tartaruga-mordedora
+  pushFrustum(r.placa, { center: [0, 0.126, 0.124], length: 0.098, axis: 'z', bottom: [0.132, 0.068], top: [0.068, 0.042] });
+  pushBeam(r.acento, [0, 0.128, 0.142], [0, 0.088, 0.184], [0.058, 0.036], [0.01, 0.012]);
+  pushFrustum(r.junta, { center: [0, 0.086, 0.108], length: 0.096, axis: 'z', bottom: [0.108, 0.028], top: [0.054, 0.018] });
+  for (const side of [-1, 1]) {
+    pushBeam(r.placa, [side * 0.02, 0.172, 0.106], [side * 0.096, 0.186, 0.034], [0.024, 0.02], [0.02, 0.018]);
+    pushBeam(r.junta, [side * 0.034, 0.156, 0.108], [side * 0.088, 0.166, 0.052], [0.018, 0.016], [0.014, 0.014]);
+    pushBeam(r.emissivo, [side * 0.038, 0.156, 0.112], [side * 0.084, 0.164, 0.058], [0.012, 0.011], [0.009, 0.009]);
+    pushBeam(r.junta, [side * 0.07, 0.23, -0.044], [side * 0.088, 0.312, -0.066], [0.018, 0.018], [0.01, 0.01]);
+  }
+  addPoint(sketch, spec.eyeId, [0, 0.16, 0.124], [0, 0, 1]);
+  addPoint(sketch, spec.napeId, [0, 0.15, -0.148], [0, 0, -1], true);
 }
 
 /** Olhos com moldura óptica escura (junta) + lente emissiva para contraste nítido. */

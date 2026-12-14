@@ -16,7 +16,7 @@ import {
   pushVentGrille,
 } from '../../core/geometry/mecha-details.ts';
 import type { Vec3 } from '../../model/contract.ts';
-import type { BackPodType, BodyPlan, TailCustom, TorsoCustom, WingCustom } from '../../model/customization.ts';
+import type { BackPodCustom, BackPodType, BodyPlan, TailCustom, TorsoCustom, WingCustom } from '../../model/customization.ts';
 import { addPoint, sides, type PartSketch } from '../sketch.ts';
 import type { BodyBuildOptions } from '../parts/body.ts';
 
@@ -464,7 +464,8 @@ export function buildPelvicTail(sketch: PartSketch, tail: TailCustom): void {
   // - Vértebras articuladas com tambores rotativos + placas dorsais sobrepostas + quilha ventral
   // - Pontas esculpidas de assinatura (pluma em camadas, lâmina de plasma, clava com espinhos, garra preênsil!)
   const segments = tail.tipo === 'preensil' || tail.tipo === 'felina' ? 6 : 5;
-  const baseThick = tail.tipo === 'reptil' || tail.tipo === 'clava' ? 0.09 : tail.tipo === 'mecanica' ? 0.076 : 0.056;
+  const thickScale = Math.max(0.7, Math.min(1.4, tail.espessura ?? 1));
+  const baseThick = (tail.tipo === 'reptil' || tail.tipo === 'clava' ? 0.09 : tail.tipo === 'mecanica' ? 0.076 : 0.056) * thickScale;
   const totalLen = (tail.tipo === 'preensil' ? 0.7 : tail.tipo === 'reptil' ? 0.66 : 0.58) * len;
 
   // Capuz blindado de transição na raiz da pelve (elimina aspecto de "tubo colado na bunda")
@@ -648,9 +649,11 @@ export function buildDorsalWings(sketch: PartSketch, wing: WingCustom): void {
   const r = sketch.regions;
   const hi = sketch.lod < 2;
   const span = wing.envergadura;
+  const wingTiltRad = ((wing.inclinacao ?? 0) * Math.PI) / 180;
 
   // Ponte dorsal de fixação das asas (entra 2 cm nas costas para conexão total).
   pushBox(r.junta, [0, 0, 0.008], [0.16, 0.09, 0.05]);
+  const wingVertStarts = Object.values(r).map((builder) => ({ builder, start: builder.positions.length }));
 
   const pushWeb = (builder: MeshBuilder, p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, halfThick = 0.006): void => {
     const e1: Vec3 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
@@ -768,33 +771,61 @@ export function buildDorsalWings(sketch: PartSketch, wing: WingCustom): void {
       }
     }
   }
+
+  // Inclinação customizada das asas ao redor do pivô dorsal (mantém a ponte de acoplamento fixa nas costas).
+  if (Math.abs(wingTiltRad) > 1e-4) {
+    const cosW = Math.cos(wingTiltRad);
+    const sinW = Math.sin(wingTiltRad);
+    const py = 0.01;
+    const pz = -0.01;
+    for (const { builder, start } of wingVertStarts) {
+      for (let i = start; i < builder.positions.length; i += 3) {
+        const dy = builder.positions[i + 1]! - py;
+        const dz = builder.positions[i + 2]! - pz;
+        builder.positions[i + 1] = py + dy * cosW - dz * sinW;
+        builder.positions[i + 2] = pz + dy * sinW + dz * cosW;
+        const ny = builder.normals[i + 1]!;
+        const nz = builder.normals[i + 2]!;
+        builder.normals[i + 1] = ny * cosW - nz * sinW;
+        builder.normals[i + 2] = ny * sinW + nz * cosW;
+      }
+    }
+  }
 }
 
 /** Pod funcional no socket_back (centro das costas — NUNCA cauda!). */
-export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
+export function buildBackPod(sketch: PartSketch, podInput: BackPodType | BackPodCustom): void {
+  const pod: BackPodType = typeof podInput === 'string' ? podInput : podInput.tipo;
   if (pod === 'nenhum' || pod === 'padrao') return;
+  const abertura = typeof podInput === 'string' ? 1 : Math.max(0.75, Math.min(1.45, podInput.abertura ?? 1));
+  const tiltDeg = typeof podInput === 'string' ? 0 : Math.max(-25, Math.min(35, podInput.inclinacao ?? 0));
   const r = sketch.regions;
   const hi = sketch.lod < 2;
 
   // Placa de acoplamento dorsal (entra 2 cm nas costas)
-  pushBox(r.junta, [0, 0, 0.006], [0.14, 0.16, 0.036]);
+  pushBox(r.junta, [0, 0, 0.006], [0.14 * Math.max(1, abertura * 0.92), 0.16, 0.036]);
 
   switch (pod) {
     case 'mochila':
-      pushFrustum(r.placa, { center: [0, -0.01, -0.072], length: 0.25, bottom: [0.21, 0.12], top: [0.24, 0.13] });
-      pushBox(r.acento, [0, 0.04, -0.132], [0.15, 0.07, 0.024]);
+      pushFrustum(r.placa, { center: [0, -0.01, -0.072], length: 0.25, bottom: [0.21 * abertura, 0.12], top: [0.24 * abertura, 0.13] });
+      pushBox(r.acento, [0, 0.04, -0.132], [0.15 * abertura, 0.07, 0.024]);
       if (sketch.lod === 0) {
-        pushVentGrille(sketch, [0, -0.055, -0.134], [0.14, 0.065, 0.016], 'z', 3);
+        pushVentGrille(sketch, [0, -0.055, -0.134], [0.14 * abertura, 0.065, 0.016], 'z', 3);
       }
-      pushBox(r.emissivo, [0, 0.095, -0.125], [0.11, 0.02, 0.014]);
+      pushBox(r.emissivo, [0, 0.095, -0.125], [0.11 * abertura, 0.02, 0.014]);
       return;
-    case 'propulsor':
-      pushFrustum(r.placa, { center: [0, 0, -0.065], length: 0.22, bottom: [0.22, 0.11], top: [0.24, 0.12] });
+    case 'propulsor': {
+      const podW = 0.22 * Math.max(0.9, abertura);
+      pushFrustum(r.placa, { center: [0, 0, -0.065], length: 0.22, bottom: [podW, 0.11], top: [podW + 0.02, 0.12] });
       if (sketch.lod === 0) {
-        pushVentGrille(sketch, [0, 0.01, -0.122], [0.15, 0.088, 0.016], 'z', 4);
+        pushVentGrille(sketch, [0, 0.01, -0.122], [0.15 * Math.max(0.88, abertura), 0.088, 0.016], 'z', 4);
       }
+      const thrStarts = Object.values(r).map((builder) => ({ builder, start: builder.positions.length }));
       for (const side of [-1, 1]) {
-        const x = side * 0.08;
+        const x = side * 0.08 * abertura;
+        if (abertura > 1.05) {
+          pushBox(r.junta, [side * 0.04 * abertura, -0.07, -0.082], [0.08 * abertura, 0.06, 0.05]);
+        }
         if (sketch.lod === 0) {
           pushThrusterBell(sketch, {
             center: [x, -0.145, -0.088],
@@ -812,33 +843,79 @@ export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
         }
         if (hi) pushCylinder(r.acento, { center: [x, 0.08, -0.088], length: 0.09, radiusBottom: 0.03, radiusTop: 0.024, sides: sides(sketch, 8) });
       }
-      return;
-    case 'tanque':
-      pushBox(r.placa, [0, 0, -0.055], [0.18, 0.18, 0.09]);
-      for (const side of [-1, 1]) {
-        pushBox(r.junta, [side * 0.11, 0, -0.075], [0.06, 0.06, 0.05]);
-        pushCylinder(r.acento, { center: [side * 0.155, -0.01, -0.082], length: 0.28, radiusBottom: 0.046, radiusTop: 0.046, sides: sides(sketch, 14) });
-        pushEllipsoid(r.junta, { center: [side * 0.155, 0.13, -0.082], radii: [0.044, 0.03, 0.044], dome: true });
-        if (sketch.lod === 0) {
-          pushBand(r.junta, [side * 0.155, 0.06, -0.082], 0.05, 0.018);
-          pushBand(r.junta, [side * 0.155, -0.08, -0.082], 0.05, 0.018);
+      if (Math.abs(tiltDeg) > 0.5) {
+        const rad = (tiltDeg * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const py = -0.08;
+        const pz = -0.088;
+        for (const { builder, start } of thrStarts) {
+          for (let i = start; i < builder.positions.length; i += 3) {
+            const dy = builder.positions[i + 1]! - py;
+            const dz = builder.positions[i + 2]! - pz;
+            builder.positions[i + 1] = py + dy * c - dz * s;
+            builder.positions[i + 2] = pz + dy * s + dz * c;
+            const ny = builder.normals[i + 1]!;
+            const nz = builder.normals[i + 2]!;
+            builder.normals[i + 1] = ny * c - nz * s;
+            builder.normals[i + 2] = ny * s + nz * c;
+          }
         }
       }
       return;
-    case 'radar':
-      pushBox(r.placa, [0, 0, -0.06], [0.16, 0.16, 0.09]);
-      pushBeam(r.junta, [0.05, 0.05, -0.06], [0.08, 0.22, -0.09], [0.032, 0.032], [0.022, 0.022]);
-      pushCylinder(r.acento, { center: [0.08, 0.24, -0.06], length: 0.032, radiusBottom: 0.095, radiusTop: 0.068, sides: sides(sketch, 16), axis: 'z' });
-      pushOpticLens(sketch, [0.08, 0.24, -0.032], 0.018, 0.036, 'z', 1);
+    }
+    case 'tanque': {
+      const tankX = 0.155 * abertura;
+      pushBox(r.placa, [0, 0, -0.055], [Math.max(0.18, tankX * 1.4), 0.18, 0.09]);
+      for (const side of [-1, 1]) {
+        pushBox(r.junta, [side * (tankX * 0.65), 0, -0.075], [tankX * 0.72, 0.06, 0.05]);
+        pushCylinder(r.acento, { center: [side * tankX, -0.01, -0.082], length: 0.28, radiusBottom: 0.046, radiusTop: 0.046, sides: sides(sketch, 14) });
+        pushEllipsoid(r.junta, { center: [side * tankX, 0.13, -0.082], radii: [0.044, 0.03, 0.044], dome: true });
+        if (sketch.lod === 0) {
+          pushBand(r.junta, [side * tankX, 0.06, -0.082], 0.05, 0.018);
+          pushBand(r.junta, [side * tankX, -0.08, -0.082], 0.05, 0.018);
+        }
+      }
       return;
+    }
+    case 'radar': {
+      const dishX = 0.08 * abertura;
+      pushBox(r.placa, [0, 0, -0.06], [0.16, 0.16, 0.09]);
+      pushBeam(r.junta, [0.05, 0.05, -0.06], [dishX, 0.22, -0.09], [0.032, 0.032], [0.022, 0.022]);
+      const radStarts = Object.values(r).map((builder) => ({ builder, start: builder.positions.length }));
+      pushCylinder(r.acento, { center: [dishX, 0.24, -0.06], length: 0.032, radiusBottom: 0.095, radiusTop: 0.068, sides: sides(sketch, 16), axis: 'z' });
+      pushOpticLens(sketch, [dishX, 0.24, -0.032], 0.018, 0.036, 'z', 1);
+      if (Math.abs(tiltDeg) > 0.5) {
+        const rad = -(tiltDeg * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const py = 0.23;
+        const pz = -0.075;
+        for (const { builder, start } of radStarts) {
+          for (let i = start; i < builder.positions.length; i += 3) {
+            const dy = builder.positions[i + 1]! - py;
+            const dz = builder.positions[i + 2]! - pz;
+            builder.positions[i + 1] = py + dy * c - dz * s;
+            builder.positions[i + 2] = pz + dy * s + dz * c;
+            const ny = builder.normals[i + 1]!;
+            const nz = builder.normals[i + 2]!;
+            builder.normals[i + 1] = ny * c - nz * s;
+            builder.normals[i + 2] = ny * s + nz * c;
+          }
+        }
+      }
+      return;
+    }
     case 'canhao_dorsal': {
-      // Canhão duplo dorsal elevado (estilo Zoids Command Wolf / Liger): torres mais altas com junta de elevação
-      // e canos inclinados ~16° para cima, passando totalmente acima da cabeça/orelhas sem mirar na nuca!
-      pushBox(r.placa, [0, 0.03, -0.06], [0.22, 0.14, 0.11]);
+      // Canhão duplo dorsal elevado (estilo Zoids Command Wolf / Liger): largura e elevação personalizáveis,
+      // mantendo os canos limpos acima da cabeça sem mirar na nuca!
+      const barrelX = 0.096 * abertura;
+      const baseW = Math.max(0.22, barrelX * 2 + 0.056);
+      pushBox(r.placa, [0, 0.03, -0.06], [baseW, 0.14, 0.11]);
       const pivotY = 0.3;
       const pivotZ = -0.055;
       for (const side of [-1, 1]) {
-        const x = side * 0.096;
+        const x = side * barrelX;
         // Pilar estrutural elevado + tambor de articulação + pistão hidráulico traseiro de elevação
         pushBeam(r.junta, [x, 0.05, -0.065], [x, pivotY, pivotZ], [0.044, 0.046], [0.038, 0.04]);
         if (sketch.lod === 0) {
@@ -854,7 +931,7 @@ export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
       }));
 
       for (const side of [-1, 1]) {
-        const x = side * 0.096;
+        const x = side * barrelX;
         pushBox(r.acento, [x, pivotY + 0.015, -0.015], [0.072, 0.078, 0.18]);
         pushCylinder(r.junta, {
           center: [x, pivotY + 0.015, 0.225],
@@ -879,8 +956,8 @@ export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
         });
       }
 
-      // Inclina os canos ~16° para cima (rotação negativa em X eleva +Z em direção a +Y)
-      const pitchRad = -0.28;
+      // Inclina os canos: base ~16° para cima (-0.28 rad) + elevação customizada (inclinacao positiva eleva ainda mais!)
+      const pitchRad = -0.28 - (tiltDeg * Math.PI) / 180;
       const cosP = Math.cos(pitchRad);
       const sinP = Math.sin(pitchRad);
       for (const { builder, start } of regionStarts) {
@@ -899,8 +976,8 @@ export function buildBackPod(sketch: PartSketch, pod: BackPodType): void {
       return;
     }
     case 'capa':
-      pushBox(r.junta, [0, 0.08, -0.045], [0.3, 0.045, 0.055]);
-      pushBeam(r.acento, [0, 0.08, -0.058], [0, -0.74, -0.2], [0.32, 0.018], [0.5, 0.016]);
+      pushBox(r.junta, [0, 0.08, -0.045], [0.3 * abertura, 0.045, 0.055]);
+      pushBeam(r.acento, [0, 0.08, -0.058], [0, -0.74, -0.2], [0.32 * abertura, 0.018], [0.5 * abertura, 0.016]);
       return;
   }
 }

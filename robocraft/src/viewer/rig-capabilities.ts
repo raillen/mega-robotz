@@ -73,7 +73,8 @@ export type LocomotionProfile =
   | 'aquatico'
   | 'tentaculos'
   | 'cobra'
-  | 'mola';
+  | 'mola'
+  | 'palafita';
 
 export type RangedWeaponKind = 'none' | 'bazooka' | 'canhao' | 'rajada' | 'tiro' | 'explosivo' | 'optico' | 'cone' | 'suporte';
 
@@ -252,7 +253,7 @@ function resolveLocomotionProfile(
   ) {
     return 'flutuante';
   }
-  if (locomotion === 'padrao' && classicLegLoc === 'multipernas') return 'aranha';
+  if (locomotion === 'padrao' && classicLegLoc === 'multipernas') return 'palafita';
 
   // Primata / Macaco: pés preênseis de macaco ou mãos de macaco com braços alongados
   if (footType === 'macaco' || ((leftHand === 'macaco' || rightHand === 'macaco') && armLenAvg >= 1.12)) {
@@ -283,6 +284,7 @@ const PROFILE_LABELS: Readonly<Record<LocomotionProfile, string>> = {
   tentaculos: 'Abissal / Tentáculos',
   cobra: 'Serpentino / Cobra',
   mola: 'Saltador / Molas',
+  palafita: 'Palafita / Pogobol',
 };
 
 /** Resolve o contexto anatômico e o arsenal completo de um robô para condicionar animações e VFX. */
@@ -981,6 +983,16 @@ function locomotionCopy(p: LocomotionProfile): {
         runDesc: 'Quiques longos e velozes com grande impulsão vertical',
         jumpLabel: 'Super Salto (Mola)',
         jumpDesc: 'Compressão máxima das molas lançando o robô às alturas',
+      };
+    case 'palafita':
+      return {
+        idle: 'Equilíbrio alto sobre hastes-palafita com leve amortecimento pneumático e braços em contrapeso',
+        walkLabel: 'Passo de Palafita',
+        walkDesc: 'Marcha alta em pernas de pau com pêndulo rígido, transferência lateral de peso e contrapeso dos braços',
+        runLabel: 'Saltos Pogobol',
+        runDesc: 'Quiques rítmicos de pogobol com compressão pneumática das hastes, impulso vertical e voo elástico',
+        jumpLabel: 'Super Quique',
+        jumpDesc: 'Compressão funda das hastes, disparo vertical reto em pogobol e aterrissagem com duplo quique amortecido',
       };
     case 'humanoide':
     default:
