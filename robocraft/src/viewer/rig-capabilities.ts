@@ -24,11 +24,14 @@ import {
   type BodyPlan,
   type CrestType,
   type EarType,
+  type EyeCountOption,
   type EyeShape,
   type FootType,
+  type HandType,
   type HornType,
   type LegLocomotion,
   type MouthType,
+  type SkullShape,
   type TailType,
   type WingType,
 } from '../model/customization.ts';
@@ -119,12 +122,16 @@ export interface RigContext {
   readonly headAttackKind: HeadAttackKind;
   readonly hasShield: boolean;
   readonly profileLabel: string;
-  /** Elementos reais equipados na cabeça, dorso, asas, cauda e blindagem para condicionar 100% das poses. */
+  /** Elementos reais equipados na cabeça, mãos, dorso, asas, cauda e blindagem para condicionar 100% das poses. */
+  readonly headSkull?: SkullShape | undefined;
   readonly headMouth?: MouthType | undefined;
   readonly headHorn?: HornType | undefined;
   readonly headEar?: EarType | undefined;
   readonly headCrest?: CrestType | undefined;
   readonly headEyeShape?: EyeShape | undefined;
+  readonly headEyeCount?: EyeCountOption | undefined;
+  readonly leftHandType?: HandType | undefined;
+  readonly rightHandType?: HandType | undefined;
   readonly wingType?: WingType | undefined;
   readonly backPodType?: BackPodType | undefined;
   readonly tailType?: TailType | undefined;
@@ -412,6 +419,95 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     sobrecarga: peso.sobrecarga,
   };
 
+  const effectiveHeadMouth: MouthType =
+    mouth !== 'padrao'
+      ? mouth
+      : motifHead.mascara === 'bico'
+        ? 'bico_rapina'
+        : motifHead.mascara === 'focinho'
+          ? 'presas'
+          : motifHead.mascara === 'mandibula'
+            ? 'mandibula'
+            : 'padrao';
+
+  const effectiveHeadHorn: HornType =
+    horn !== 'padrao'
+      ? horn
+      : motifHead.coroa === 'chifre'
+        ? 'unico'
+        : motifHead.coroa === 'pincas'
+          ? 'pincas'
+          : motifHead.coroa === 'chifres_curvos'
+            ? 'curvo'
+            : 'nenhum';
+
+  const effectiveHeadEar: EarType =
+    custom.cabeca.orelha !== 'padrao'
+      ? custom.cabeca.orelha
+      : motifHead.coroa === 'antenas'
+        ? 'antena'
+        : motifHead.coroa === 'orelhas'
+          ? 'pontuda'
+          : 'nenhuma';
+
+  const effectiveHeadCrest: CrestType =
+    custom.cabeca.crista !== 'padrao'
+      ? custom.cabeca.crista
+      : motifHead.coroa === 'crista' || motifHead.coroa === 'crista_v'
+        ? 'moicano'
+        : motifHead.coroa === 'pluma'
+          ? 'pluma'
+          : 'nenhuma';
+
+  const effectiveEyeShape: EyeShape =
+    eyeShape !== 'padrao'
+      ? eyeShape
+      : motifHead.olhos === 'visor'
+        ? 'visor'
+        : motifHead.olhos === 'fenda'
+          ? 'fenda'
+          : motifHead.olhos === 'olhos_compostos'
+            ? 'composto'
+            : 'redondo';
+
+  const effectiveEyeCount: EyeCountOption =
+    eyeCount !== 'padrao'
+      ? eyeCount
+      : motifHead.olhos === 'monoolho'
+        ? '1'
+        : '2';
+
+  const effectiveWingType: WingType =
+    custom.asas.tipo !== 'padrao'
+      ? custom.asas.tipo
+      : classicBackKind === 'asas_ave'
+        ? 'penas'
+        : classicBackKind === 'asas_morcego'
+          ? 'membrana'
+          : classicBackKind === 'asas_inseto'
+            ? 'inseto'
+            : classicBackKind === 'elitro'
+              ? 'elitro'
+              : 'nenhuma';
+
+  const effectiveBackPodType: BackPodType =
+    custom.dorso.tipo !== 'padrao'
+      ? custom.dorso.tipo
+      : classicBackKind === 'capa'
+        ? 'capa'
+        : classicBackKind === 'tanques'
+          ? 'tanque'
+          : 'nenhum';
+
+  const effectiveTailType: TailType =
+    custom.cauda.tipo !== 'padrao'
+      ? custom.cauda.tipo
+      : hasTail
+        ? backFam === 'hidra'
+          ? 'reptil'
+          : 'felina'
+        : 'nenhuma';
+
   return {
     bodyPlan,
     locomotion,
@@ -432,14 +528,18 @@ export function resolveRobotAnimationProfile(robot: Robot): RigContext {
     headAttackKind,
     hasShield,
     profileLabel: PROFILE_LABELS[locomotionProfile],
-    headMouth: mouth,
-    headHorn: horn,
-    headEar: custom.cabeca.orelha,
-    headCrest: custom.cabeca.crista,
-    headEyeShape: eyeShape,
-    wingType: custom.asas.tipo,
-    backPodType: custom.dorso.tipo,
-    tailType: custom.cauda.tipo,
+    headSkull: custom.cabeca.cranio,
+    headMouth: effectiveHeadMouth,
+    headHorn: effectiveHeadHorn,
+    headEar: effectiveHeadEar,
+    headCrest: effectiveHeadCrest,
+    headEyeShape: effectiveEyeShape,
+    headEyeCount: effectiveEyeCount,
+    leftHandType: custom.bracoEsquerdo.mao,
+    rightHandType: custom.bracoDireito.mao,
+    wingType: effectiveWingType,
+    backPodType: effectiveBackPodType,
+    tailType: effectiveTailType,
     armorTier: custom.tronco.blindagem,
     weightPhysics,
   };

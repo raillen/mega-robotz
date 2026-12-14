@@ -5,7 +5,7 @@ import { exportRobotGlb } from '../export/glb.ts';
 import { robotThumbnailRgba } from '../export/thumbnail.ts';
 import { buildRobot, ROBOT_TRIANGLE_BUDGET, type Robot } from '../generators/robot.ts';
 import type { Lod } from '../generators/sketch.ts';
-import type { SlotId, Vec3, VisualFamily } from '../model/contract.ts';
+import type { MaterialRegion, SlotId, Vec3, VisualFamily } from '../model/contract.ts';
 import {
   ARCHETYPE_PRESETS,
   ARM_MODES,
@@ -653,8 +653,21 @@ searchInput.addEventListener('keydown', (event) => {
 });
 
 function resetAllToDefault(): void {
+  if (sound.isMuted()) {
+    sound.toggleMuted();
+    renderAudioButton();
+  }
   sound.playUiClick();
   lod = 0;
+  zenMode = false;
+  renderZenButton();
+  searchInput.value = '';
+  searchDropdown.hidden = true;
+  helpBackdrop.hidden = true;
+  infoBackdrop.hidden = true;
+  setFileMenu(false);
+  setShaderMenu(false);
+  setActionMenu(false);
   panel.resetUiState();
   studio.dispatch({ type: 'robo.restaurar' });
   if (viewport) {
@@ -670,10 +683,11 @@ function resetAllToDefault(): void {
     viewport.setTurntable(false);
     viewport.setSelfCollision(true);
     viewport.setShowSkeleton(false);
+    viewport.setView('iso');
     viewport.reframe();
   }
   refresh();
-  toast('Robô e ajustes restaurados ao padrão.');
+  toast('Todas as configurações e o robô foram restaurados ao padrão.');
 }
 
 // ---------- Botões globais ----------
@@ -896,7 +910,7 @@ const panel = createPanel(el('side-panel'), studio, toast, {
   rigStats: () => viewport?.rigStats() ?? null,
   getShader: () => viewport?.options().estilo ?? 'pbr',
   setShader: (style) => setShader(style, false),
-  focusPart: (target) => viewport?.focusPart(target),
+  focusPart: (target, region) => viewport?.focusPart(target, region),
   onResetAll: resetAllToDefault,
   sound,
 });
@@ -926,7 +940,7 @@ function refresh(): void {
   resetAll: resetAllToDefault,
   setView: (view: ViewName) => viewport?.setView(view),
   focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
-  focusPart: (target: FocusTarget) => viewport?.focusPart(target),
+  focusPart: (target: FocusTarget, region?: MaterialRegion) => viewport?.focusPart(target, region),
   focusState: () => viewport?.focusState() ?? null,
   reframe: () => viewport?.reframe(),
   setAnimation: (id: AnimationId) => setAnimationMode(id, false),

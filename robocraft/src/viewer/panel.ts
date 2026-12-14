@@ -372,7 +372,7 @@ export interface AnimationControls {
   readonly rigStats: () => RigStats | null;
   readonly getShader?: () => RenderStyle;
   readonly setShader?: (style: RenderStyle) => void;
-  readonly focusPart?: (target: FocusTarget) => void;
+  readonly focusPart?: (target: FocusTarget, region?: MaterialRegion) => void;
   readonly onResetAll?: () => void;
   readonly sound?: SoundEngine;
 }
@@ -393,7 +393,7 @@ export function createPanel(
   let tab: TabId = 'modelos';
   let modelFilter: ModelFilterId = 'todos';
   let activeArmSlot: 'bracoDireito' | 'bracoEsquerdo' = 'bracoDireito';
-  const open = new Set<string>([
+  const DEFAULT_OPEN_SECTIONS = [
     'corpo-peso',
     'corpo-plano',
     'corpo-locomocao',
@@ -406,7 +406,8 @@ export function createPanel(
     'pintura-pbr',
     'anim-acoes',
     'anim-fisica',
-  ]);
+  ] as const;
+  const open = new Set<string>(DEFAULT_OPEN_SECTIONS);
   let paintTarget: LootSlotId | 'robo' = 'robo';
   let pbrRegion: PbrRegionScope = 'todas';
   let quiet = false;
@@ -434,43 +435,72 @@ export function createPanel(
 
   const sound = animControls?.sound;
 
-  function inferFocusTarget(command: StudioCommand): FocusTarget | null {
+  function inferFocusTarget(
+    command: StudioCommand,
+  ): { readonly target: FocusTarget; readonly region?: MaterialRegion } | null {
+    const slotTarget = (slot?: SlotId): FocusTarget => {
+      if (!slot) return 'robo';
+      return slot === 'acessorio' ? 'dorso' : slot;
+    };
+    const pbrFocusRegion = (regiao?: PbrRegionScope): MaterialRegion | undefined =>
+      regiao && regiao !== 'todas' ? regiao : undefined;
+
     switch (command.type) {
       case 'personalizacao.definir': {
         const p = command.patch;
-        if (p.cabeca) return 'cabeca';
-        if (p.bracoDireito) return 'bracoDireito';
-        if (p.bracoEsquerdo) return 'bracoEsquerdo';
-        if (p.pernas) return 'pernas';
-        if (p.cauda) return 'cauda';
-        if (p.asas) return 'asas';
-        if (p.dorso) return 'dorso';
-        if (p.tronco) return 'tronco';
+        if (p.cabeca) return { target: 'cabeca' };
+        if (p.bracoDireito) return { target: 'bracoDireito' };
+        if (p.bracoEsquerdo) return { target: 'bracoEsquerdo' };
+        if (p.pernas) return { target: 'pernas' };
+        if (p.cauda) return { target: 'cauda' };
+        if (p.asas) return { target: 'asas' };
+        if (p.dorso) return { target: 'dorso' };
+        if (p.tronco) return { target: 'tronco' };
         return null;
       }
       case 'proporcao.definir': {
         const k = command.chave;
-        if (k === 'cabecaEscala') return 'cabeca';
-        if (k === 'troncoLargura' || k === 'troncoAltura' || k === 'troncoProfundidade') return 'tronco';
-        if (k === 'bracoComprimento' || k === 'bracoGrossura') return activeArmSlot;
-        if (k === 'pernaComprimento' || k === 'pernaGrossura') return 'pernas';
+        if (k === 'cabeca') return { target: 'cabeca' };
+        if (k === 'tronco' || k === 'ombros') return { target: 'tronco' };
+        if (k === 'bracos') return { target: 'bracos' };
+        if (k === 'pernas') return { target: 'pernas' };
+        if (k === 'altura' || k === 'membros') return { target: 'robo' };
         return null;
       }
       case 'peca.trocar':
-        return command.slot === 'acessorio' ? 'dorso' : command.slot;
+      case 'peca.sortear':
+      case 'peca.raridade':
+      case 'peca.travar':
+        return { target: slotTarget(command.slot) };
+      case 'robo.armacao':
+        return { target: 'tronco' };
       case 'cores.definir':
+      case 'cores.limparRegiao':
+        return { target: slotTarget(command.slot), region: command.regiao };
       case 'cores.limpar':
+        return { target: slotTarget(command.slot) };
+      case 'cores.paleta':
+      case 'cores.modo':
+      case 'cores.sortear':
+      case 'acabamento.definir':
+        return { target: 'robo', region: 'placa' };
       case 'pbr.definir':
       case 'pbr.preset':
       case 'pbr.imagem':
-      case 'pbr.limpar':
-        if (command.slot) return command.slot === 'acessorio' ? 'dorso' : command.slot;
-        return null;
+      case 'pbr.limpar': {
+        const t = slotTarget(command.slot);
+        const r = pbrFocusRegion(command.regiao);
+        if (t === 'robo') return { target: 'robo', region: r ?? 'placa' };
+        return r ? { target: t, region: r } : { target: t };
+      }
+      case 'proporcao.padrao':
+      case 'proporcao.sortear':
+      case 'personalizacao.padrao':
       case 'robo.restaurar':
       case 'robo.gerarAleatorio':
       case 'personalizacao.preset':
       case 'robo.familia':
-        return 'robo';
+        return { target: 'robo' };
       default:
         return null;
     }
@@ -483,7 +513,7 @@ export function createPanel(
       return;
     }
     const focus = inferFocusTarget(command);
-    if (focus) animControls?.focusPart?.(focus);
+    if (focus) animControls?.focusPart?.(focus.target, focus.region);
     if (options?.mergeKey) {
       sound?.playSliderTick();
     } else if (command.type === 'personalizacao.preset' || command.type === 'pbr.preset') {
@@ -1658,6 +1688,9 @@ export function createPanel(
             pbrRegion,
             (next) => {
               pbrRegion = next;
+              const focusTarget = paintTarget === 'robo' ? 'robo' : paintTarget;
+              const region = next === 'todas' ? (focusTarget === 'robo' ? 'placa' : undefined) : next;
+              animControls?.focusPart?.(focusTarget, region);
               render();
             },
           ),
@@ -1910,10 +1943,14 @@ export function createPanel(
   });
 
   function resetUiState(): void {
+    tab = 'modelos';
     paintTarget = 'robo';
     pbrRegion = 'todas';
     activeArmSlot = 'bracoDireito';
     modelFilter = 'todos';
+    open.clear();
+    for (const id of DEFAULT_OPEN_SECTIONS) open.add(id);
+    body.scrollTop = 0;
   }
 
   return { render, setTab, getTab: () => tab, resetUiState };

@@ -1301,7 +1301,134 @@ function applyWeightPhysicsToPose(pose: RigPose, animId: AnimationId, ctx: RigCo
   };
 }
 
-/** Condiciona continuamente a pose de repouso, marcha, corrida, combate e defesa aos elementos reais do corpo, cabeça e armas. */
+/** Garante que animações de ação (disparo, ataque de cauda, investida, defesa e voo) preservem a anatomia real do corpo inferior (cobra, tentáculos, centopeia, tanque, flutuante, aquático, foguete, alado). */
+function applySpeciesBaseStance(
+  pose: RigPose,
+  animId: AnimationId,
+  time: number,
+  ctx: RigContext,
+): RigPose {
+  if (animId === 'parado' || animId === 'caminhar' || animId === 'correr' || animId === 'pular') {
+    return pose;
+  }
+  const lp = ctx.locomotionProfile;
+  const activeEnergy = Math.max(
+    pose.strikePulse,
+    pose.firePulseL,
+    pose.firePulseR,
+    pose.firePulseDorsal,
+    pose.tailStrikePulse,
+    pose.headStrikePulse,
+  );
+
+  if (lp === 'cobra' && !pose.snake) {
+    const isFlight = animId === 'voo';
+    return {
+      ...pose,
+      rootOffset: [pose.rootOffset[0], isFlight ? pose.rootOffset[1] : 0, pose.rootOffset[2]],
+      pelvis: { x: isFlight ? pose.pelvis.x : 0, y: pose.pelvis.y * 0.45, z: 0 },
+      legL: { ...pose.legL, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      legR: { ...pose.legR, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      snake: {
+        phase: time * (4.4 + activeEnergy * 3.2),
+        waveAmp: 0.36 + activeEnergy * 0.32,
+        phaseLag: 1.0,
+        coilAmount: animId === 'defesa' ? 0.92 : isFlight ? 0.15 : 0.65 - activeEnergy * 0.25,
+        strikePitch: isFlight ? 0.18 : 0,
+        rattleBuzz: Math.sin(time * 42) * (0.06 + activeEnergy * 0.14),
+      },
+    };
+  }
+
+  if (lp === 'tentaculos' && !pose.octopus) {
+    const isDefense = animId === 'defesa';
+    const isFlight = animId === 'voo';
+    return {
+      ...pose,
+      rootOffset: [
+        pose.rootOffset[0],
+        isFlight ? pose.rootOffset[1] : Math.max(0.02, pose.rootOffset[1] + 0.12 + Math.sin(time * 2.4) * 0.025),
+        pose.rootOffset[2],
+      ],
+      legL: { ...pose.legL, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      legR: { ...pose.legR, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      octopus: {
+        mode: isFlight ? 'jet' : activeEnergy > 0.35 ? 'lash' : 'idle',
+        phase: time * (isFlight ? 6.2 : 4.2 + activeEnergy * 3.0),
+        jetStreamline: isFlight ? 0.78 : 0,
+        mantlePulse: Math.sin(time * 2.8) * 0.6 + activeEnergy * 0.5,
+        flare: isDefense ? 0.65 : activeEnergy * 0.3,
+        lashIntensity: activeEnergy * 0.85,
+      },
+    };
+  }
+
+  if (lp === 'centopeia' && !pose.centipede) {
+    const isDefense = animId === 'defesa';
+    const isFlight = animId === 'voo';
+    return {
+      ...pose,
+      rootOffset: [pose.rootOffset[0], isFlight ? pose.rootOffset[1] : Math.max(-0.02, pose.rootOffset[1] + 0.04), pose.rootOffset[2]],
+      pelvis: isFlight ? pose.pelvis : { x: pose.pelvis.x * 0.35, y: pose.pelvis.y * 0.45, z: 0 },
+      legL: { ...pose.legL, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      legR: { ...pose.legR, hip: ZERO_EULER, knee: 0, ankle: 0, toes: 0 },
+      centipede: {
+        phase: time * (5.2 + activeEnergy * 5.0),
+        dutyFactor: 0.72,
+        phaseLag: 1.12,
+        sweepAmp: isFlight ? 0.18 : 0.14 + activeEnergy * 0.2,
+        liftAmp: isFlight ? 0.16 : 0.08 + activeEnergy * 0.12,
+        bodyUndulationAmp: 0.018 + activeEnergy * 0.024,
+        rearUpPitch: isDefense ? 0.16 : animId === 'investida' ? 0.34 : activeEnergy * 0.22,
+        sidePhaseOffset: Math.PI,
+      },
+    };
+  }
+
+  if (lp === 'tanque' || lp === 'rodas') {
+    const isFlight = animId === 'voo';
+    if (!isFlight) {
+      return {
+        ...pose,
+        rootOffset: [pose.rootOffset[0], Math.max(-0.025, pose.rootOffset[1] * 0.25), pose.rootOffset[2]],
+        legL: { ...pose.legL, hip: { x: 0, y: 0, z: 0 }, knee: 0, ankle: 0, toes: 0 },
+        legR: { ...pose.legR, hip: { x: 0, y: 0, z: 0 }, knee: 0, ankle: 0, toes: 0 },
+      };
+    }
+  }
+
+  if (
+    (lp === 'foguete' || lp === 'flutuante' || lp === 'voo_alado' || lp === 'aquatico') &&
+    animId !== 'voo'
+  ) {
+    const hoverBase = lp === 'voo_alado' ? 0.3 : lp === 'foguete' ? 0.28 : lp === 'flutuante' ? 0.24 : 0.18;
+    const hoverWave = Math.sin(time * 2.8) * 0.035;
+    return {
+      ...pose,
+      rootOffset: [pose.rootOffset[0], hoverBase + hoverWave + pose.rootOffset[1] * 0.35, pose.rootOffset[2]],
+      thrusterPulse: Math.max(pose.thrusterPulse, lp === 'foguete' ? 0.62 : lp === 'aquatico' ? 0.45 : 0.3),
+      airHeight: Math.max(pose.airHeight, 0.35),
+    };
+  }
+
+  if (lp === 'quadrupede' && (animId === 'disparar' || animId === 'defesa' || animId === 'ataque_cauda' || animId === 'investida')) {
+    // Mantém as 4 patas plantadas com firmeza sem agachamento bípede artificial
+    return {
+      ...pose,
+      rootOffset: [pose.rootOffset[0], Math.max(-0.05, pose.rootOffset[1] * 0.55), pose.rootOffset[2]],
+      armL: ctx.leftArmMode === 'pata'
+        ? { shoulder: { x: -0.14, y: 0.06, z: 0.1 }, elbow: 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS }
+        : pose.armL,
+      armR: ctx.rightArmMode === 'pata'
+        ? { shoulder: { x: -0.14, y: -0.06, z: -0.1 }, elbow: 0.12, wrist: ZERO_EULER, fingers: CLAW_FINGERS }
+        : pose.armR,
+    };
+  }
+
+  return pose;
+}
+
+/** Condiciona continuamente TODAS as animações aos elementos reais do corpo, cabeça, mãos, cauda, asas, dorso e armas. */
 function applyElementConditioning(
   pose: RigPose,
   animId: AnimationId,
@@ -1309,91 +1436,186 @@ function applyElementConditioning(
   ctx: RigContext,
 ): RigPose {
   const isLocomotion = animId === 'parado' || animId === 'caminhar' || animId === 'correr';
-  const isAction = animId === 'combate' || animId === 'defesa' || animId === 'pular';
+  const isAction =
+    animId === 'combate' ||
+    animId === 'defesa' ||
+    animId === 'pular' ||
+    animId === 'ataque_cauda' ||
+    animId === 'investida';
 
-  // --- 1. Condicionamento de braços pelas armas/acessórios equipados ---
-  const conditionArm = (arm: ArmPose, mode: ArmMode, sideSign: 1 | -1): ArmPose => {
-    if (!isLocomotion && animId !== 'pular') return arm;
-    if (mode === 'escudo') {
-      // Braço com escudo mantido dobrado em guarda protetora à frente do torso
+  // --- 1. Condicionamento de braços pelas armas/acessórios e mãos reais equipadas ---
+  const conditionArm = (
+    arm: ArmPose,
+    mode: ArmMode,
+    ranged: RangedWeaponKind,
+    melee: MeleeWeaponKind,
+    handType: string | undefined,
+    sideSign: 1 | -1,
+  ): ArmPose => {
+    // Em disparo/combate dedicados, mantém a coreografia principal mas preserva estilo de mão/vibração da arma
+    if (animId === 'combate' || animId === 'disparar') {
+      if ((mode === 'serra' || mode === 'broca' || melee === 'serra' || melee === 'broca') && animId === 'combate') {
+        const buzz = Math.sin(time * 34 + sideSign) * 0.022;
+        return { ...arm, wrist: { x: arm.wrist.x + buzz, y: arm.wrist.y, z: arm.wrist.z + buzz } };
+      }
+      if (handType === 'garra' || melee === 'garra') {
+        return { ...arm, fingers: CLAW_FINGERS };
+      }
+      return arm;
+    }
+
+    // Não sobrescreve a marcha quadrúpede quando os membros dianteiros sustentam o trote/galope!
+    if (ctx.locomotionProfile === 'quadrupede' && (animId === 'caminhar' || animId === 'correr' || mode === 'pata')) {
+      return mode === 'pata' ? { ...arm, fingers: CLAW_FINGERS } : arm;
+    }
+
+    // Firmeza de empunhadura preserva a diferença biomecânica entre caminhar (mais relaxado) e correr (punho fechado)
+    const grippedFingers = (boost: number): FingerPose => ({
+      thumb: Math.min(1.25, arm.fingers.thumb + boost * 0.7),
+      index: Math.min(1.45, arm.fingers.index + boost),
+      middle: Math.min(1.5, arm.fingers.middle + boost),
+      ring: Math.min(1.5, arm.fingers.ring + boost),
+      pinky: Math.min(1.45, arm.fingers.pinky + boost),
+      spread: arm.fingers.spread * 0.65,
+    });
+
+    // Guarda de escudo sempre presente (inclusive em caminhar, correr, pular, ataque_cauda e investida)
+    if (mode === 'escudo' || melee === 'escudo') {
+      if (animId === 'defesa') return arm;
       return {
         ...arm,
         shoulder: {
-          x: arm.shoulder.x * 0.45 - 0.36,
-          y: arm.shoulder.y * 0.4 + sideSign * 0.24,
-          z: arm.shoulder.z + sideSign * 0.12,
+          x: arm.shoulder.x * 0.42 - 0.38,
+          y: arm.shoulder.y * 0.4 + sideSign * 0.26,
+          z: arm.shoulder.z + sideSign * 0.14,
         },
-        elbow: Math.min(arm.elbow, -0.68),
-        wrist: { x: arm.wrist.x, y: sideSign * 0.14, z: arm.wrist.z },
+        elbow: Math.min(arm.elbow, -0.72),
+        wrist: { x: arm.wrist.x, y: sideSign * 0.16, z: arm.wrist.z },
+        fingers: grippedFingers(0.24),
       };
     }
-    if (mode === 'martelo') {
-      // Martelo pesado: braço mais aberto e baixo com firmeza no pulso
+
+    if (!isLocomotion && animId !== 'pular' && animId !== 'ataque_cauda' && animId !== 'investida') {
+      return arm;
+    }
+
+    if (mode === 'bazooka' || ranged === 'bazooka') {
+      // Bazooka apoiada no ombro com cano nivelado e recuo estabilizado
+      const bob = animId === 'correr' ? Math.sin(time * 8) * 0.04 : Math.sin(time * 2.2) * 0.018;
       return {
         ...arm,
         shoulder: {
-          x: arm.shoulder.x * 0.65 - 0.14,
-          y: arm.shoulder.y,
+          x: arm.shoulder.x * 0.25 - 0.18 + bob,
+          y: arm.shoulder.y * 0.35 + sideSign * 0.06,
           z: arm.shoulder.z + sideSign * 0.16,
         },
-        elbow: arm.elbow - 0.18,
+        elbow: Math.min(arm.elbow, -0.46),
+        wrist: { x: 0.06, y: 0, z: 0 },
+        fingers: grippedFingers(0.22),
       };
     }
-    if (mode === 'serra' || mode === 'broca') {
-      // Serra / Broca: ponta à frente pronta para corte + micro-vibração mecânica do motor
-      const motorBuzz = Math.sin(time * 28 + sideSign) * 0.016;
+
+    if (mode === 'martelo' || melee === 'martelo') {
+      // Martelo pesado: braço mais aberto e firme carregando peso
+      return {
+        ...arm,
+        shoulder: {
+          x: arm.shoulder.x * 0.62 - 0.14,
+          y: arm.shoulder.y,
+          z: arm.shoulder.z + sideSign * 0.18,
+        },
+        elbow: arm.elbow - 0.18,
+        fingers: grippedFingers(0.24),
+      };
+    }
+
+    if (mode === 'serra' || mode === 'broca' || melee === 'serra' || melee === 'broca') {
+      // Serra / Broca: ponta à frente pronta para corte + micro-vibração do motor
+      const motorBuzz = Math.sin(time * 28 + sideSign) * 0.018;
       return {
         ...arm,
         shoulder: {
           x: arm.shoulder.x * 0.55 - 0.28,
           y: arm.shoulder.y,
-          z: arm.shoulder.z + sideSign * 0.14,
+          z: arm.shoulder.z + sideSign * 0.15,
         },
         elbow: Math.min(arm.elbow, -0.44),
         wrist: { x: arm.wrist.x + motorBuzz, y: arm.wrist.y, z: arm.wrist.z + motorBuzz },
+        fingers: grippedFingers(0.22),
       };
     }
-    if (mode === 'lamina') {
-      // Lâmina: postura elegante de espadachim com ponta angulada
+
+    if (mode === 'lamina' || melee === 'lamina') {
+      // Lâmina: postura de espadachim com ponta angulada para fora
       return {
         ...arm,
         shoulder: {
-          x: arm.shoulder.x * 0.72 - 0.16,
-          y: arm.shoulder.y - sideSign * 0.06,
+          x: arm.shoulder.x * 0.72 - 0.18,
+          y: arm.shoulder.y - sideSign * 0.08,
+          z: arm.shoulder.z + sideSign * 0.15,
+        },
+        elbow: arm.elbow - 0.18,
+        wrist: { x: arm.wrist.x + 0.16, y: arm.wrist.y, z: arm.wrist.z },
+        fingers: grippedFingers(0.2),
+      };
+    }
+
+    if (mode === 'pinca' || melee === 'pinca') {
+      // Pinça: guarda aberta de caranguejo/louva-a-deus com estalos rítmicos
+      const snap = Math.sin(time * 3.4 + sideSign) > 0.84 ? 0.09 : 0;
+      return {
+        ...arm,
+        shoulder: {
+          x: arm.shoulder.x * 0.6 - 0.3,
+          y: arm.shoulder.y + sideSign * 0.12,
+          z: arm.shoulder.z + sideSign * 0.21,
+        },
+        elbow: Math.min(arm.elbow, -0.5),
+        wrist: { x: arm.wrist.x + snap, y: arm.wrist.y, z: arm.wrist.z },
+        fingers: CLAW_FINGERS,
+      };
+    }
+
+    if (mode === 'pedipalpo' || melee === 'pedipalpo') {
+      // Pedipalpos sensoriais: tateio rítmico à frente
+      const probe = Math.sin(time * 4.2 + sideSign * 1.1) * 0.1;
+      return {
+        ...arm,
+        shoulder: {
+          x: arm.shoulder.x * 0.5 - 0.36 + probe,
+          y: arm.shoulder.y + sideSign * 0.16,
           z: arm.shoulder.z + sideSign * 0.14,
         },
-        elbow: arm.elbow - 0.16,
-        wrist: { x: arm.wrist.x + 0.14, y: arm.wrist.y, z: arm.wrist.z },
+        elbow: Math.min(arm.elbow, -0.62),
+        fingers: CLAW_FINGERS,
       };
     }
-    if (mode === 'pinca') {
-      // Pinça: guarda aberta de caranguejo/louva-a-deus com estalos sutis
-      const snap = Math.sin(time * 3.4 + sideSign) > 0.85 ? 0.08 : 0;
+
+    if (
+      mode === 'canhao' ||
+      ranged === 'canhao' ||
+      ranged === 'explosivo' ||
+      ranged === 'tiro' ||
+      ranged === 'rajada' ||
+      ranged === 'optico'
+    ) {
+      // Arma de fogo (tanto custom quanto clássica do catálogo): mira estabilizada pronta para disparo
+      const heavyGun = mode === 'canhao' || ranged === 'canhao' || ranged === 'explosivo';
+      const aimFactor = animId === 'parado' ? 0.45 : heavyGun ? 0.52 : 0.62;
+      const aimPitch = heavyGun ? -0.34 : ranged === 'optico' ? -0.4 : -0.28;
       return {
         ...arm,
         shoulder: {
-          x: arm.shoulder.x * 0.6 - 0.28,
-          y: arm.shoulder.y + sideSign * 0.1,
-          z: arm.shoulder.z + sideSign * 0.2,
+          x: arm.shoulder.x * aimFactor + aimPitch,
+          y: arm.shoulder.y * 0.48,
+          z: arm.shoulder.z + sideSign * (heavyGun ? 0.14 : 0.1),
         },
-        elbow: Math.min(arm.elbow, -0.48),
-        wrist: { x: arm.wrist.x + snap, y: arm.wrist.y, z: arm.wrist.z },
+        elbow: Math.min(arm.elbow, heavyGun ? -0.38 : -0.32),
+        fingers: grippedFingers(0.16),
       };
     }
-    if (mode === 'canhao' || mode === 'blaster' || mode === 'metralhadora' || mode === 'lanca_misseis') {
-      // Arma de fogo: postura estabilizada de mira pronta (oscilação reduzida na marcha)
-      const aimFactor = animId === 'parado' ? 0.5 : 0.62;
-      return {
-        ...arm,
-        shoulder: {
-          x: arm.shoulder.x * aimFactor - 0.28,
-          y: arm.shoulder.y * 0.5,
-          z: arm.shoulder.z + sideSign * 0.1,
-        },
-        elbow: Math.min(arm.elbow, -0.34),
-      };
-    }
-    if (mode === 'asa') {
+
+    if (mode === 'asa' || melee === 'asa') {
       // Braço-asa: abertura aerodinâmica ampla com batida sutil
       const glide = Math.sin(time * (animId === 'correr' ? 7.5 : 2.8)) * (animId === 'parado' ? 0.06 : 0.16);
       return {
@@ -1406,62 +1628,115 @@ function applyElementConditioning(
         elbow: arm.elbow * 0.5 - 0.14,
       };
     }
+
+    if (handType === 'garra' || melee === 'garra') {
+      return {
+        ...arm,
+        shoulder: {
+          x: arm.shoulder.x - 0.06,
+          y: arm.shoulder.y,
+          z: arm.shoulder.z + sideSign * 0.06,
+        },
+        fingers: CLAW_FINGERS,
+      };
+    }
+
     return arm;
   };
 
-  let armL = conditionArm(pose.armL, ctx.leftArmMode, 1);
-  let armR = conditionArm(pose.armR, ctx.rightArmMode, -1);
+  let armL = conditionArm(pose.armL, ctx.leftArmMode, ctx.rangedLeft, ctx.meleeLeft, ctx.leftHandType, 1);
+  let armR = conditionArm(pose.armR, ctx.rightArmMode, ctx.rangedRight, ctx.meleeRight, ctx.rightHandType, -1);
 
-  // Blindagem pesada afasta levemente os ombros para folga visual e postura de tanque
+  // Blindagem do chassi condiciona postura dos ombros e leveza/peso dos movimentos
+  let rootY = pose.rootOffset[1];
+  let spineX = pose.spine.x;
   if (ctx.armorTier === 'pesada') {
-    armL = { ...armL, shoulder: { ...armL.shoulder, z: armL.shoulder.z + 0.075 } };
-    armR = { ...armR, shoulder: { ...armR.shoulder, z: armR.shoulder.z - 0.075 } };
+    armL = { ...armL, shoulder: { ...armL.shoulder, z: armL.shoulder.z + 0.08 } };
+    armR = { ...armR, shoulder: { ...armR.shoulder, z: armR.shoulder.z - 0.08 } };
+    if (isLocomotion && ctx.locomotionProfile !== 'cobra') rootY -= 0.01;
+  } else if (ctx.armorTier === 'reforcada') {
+    armL = { ...armL, shoulder: { ...armL.shoulder, z: armL.shoulder.z + 0.035 } };
+    armR = { ...armR, shoulder: { ...armR.shoulder, z: armR.shoulder.z - 0.035 } };
+  } else if (ctx.armorTier === 'leve' && (animId === 'caminhar' || animId === 'correr')) {
+    rootY += Math.abs(Math.sin(time * (animId === 'correr' ? 8.2 : 4.4))) * 0.016;
   }
 
-  // --- 2. Condicionamento da cabeça pelos elementos faciais/sensoriais ---
+  // --- 2. Condicionamento da cabeça pelos elementos faciais, sensoriais, chifres, orelhas e crista ---
   let headX = pose.head.x;
   let headY = pose.head.y;
   let headZ = pose.head.z;
 
-  if (ctx.headMouth === 'bico' || ctx.headMouth === 'bico_rapina') {
+  if (ctx.headMouth === 'bico_galinha' || ctx.headMouth === 'bico_rapina') {
+    // Bico de ave / rapina: giros rápidos alertas no idle e head-bob característico na locomoção
     if (animId === 'parado' && ctx.locomotionProfile !== 'ave') {
-      const s = Math.sin(time * 1.65);
-      headY += Math.sign(s) * Math.pow(Math.abs(s), 0.45) * 0.18;
-    } else if (animId === 'caminhar' || animId === 'correr') {
-      headX += Math.sin(time * (animId === 'correr' ? 12 : 7)) * 0.08;
+      const s = Math.sin(time * 1.75);
+      headY += Math.sign(s) * Math.pow(Math.abs(s), 0.42) * 0.2;
+    } else if ((animId === 'caminhar' || animId === 'correr') && ctx.locomotionProfile !== 'ave') {
+      headX += Math.sin(time * (animId === 'correr' ? 12 : 7)) * 0.095;
     }
   } else if (ctx.headMouth === 'presas' || ctx.headMouth === 'queliceras' || ctx.headMouth === 'mandibula') {
     if (isLocomotion || animId === 'combate') {
       // Predador: queixo mais baixo e varredura lateral de caça
-      headX += 0.08;
-      if (animId === 'parado') headY += Math.sin(time * 1.15) * 0.12;
+      headX += 0.09;
+      if (animId === 'parado') headY += Math.sin(time * 1.25) * 0.13;
     }
   } else if (ctx.headMouth === 'tromba') {
     // Tromba articulada: balanço rítmico e aceno pesado da cabeça
-    headX += Math.sin(time * 2.2) * 0.07;
-    headZ += Math.sin(time * 1.4) * 0.06;
+    headX += Math.sin(time * 2.2) * 0.08;
+    headZ += Math.sin(time * 1.45) * 0.065;
+  } else if (ctx.headMouth === 'grade') {
+    // Máscara gradeada tática: cabeça mais firme e estável em combate/tiro
+    headZ *= 0.65;
   }
 
-  if (ctx.headHorn && ctx.headHorn !== 'nenhum') {
+  if (ctx.headHorn && ctx.headHorn !== 'nenhum' && ctx.headHorn !== 'padrao') {
+    const heavyHorn = ctx.headHorn === 'galhada' || ctx.headHorn === 'besouro' || ctx.headHorn === 'curvo';
     if (animId === 'correr') {
       // Com chifres, abaixa a cabeça ao correr em postura de aríete!
-      headX += 0.18;
+      headX += heavyHorn ? 0.22 : 0.16;
     } else if (animId === 'parado') {
-      headX -= 0.05;
+      // Ergue levemente a coroa/chifre com imponência
+      headX -= heavyHorn ? 0.065 : 0.045;
+    } else if (animId === 'defesa') {
+      // Abaixa os chifres em proteção frontal
+      headX += 0.12;
     }
   }
 
-  if (ctx.headEar === 'antena' || ctx.headEar === 'radar' || ctx.headCrest === 'barbatana') {
-    if (animId === 'parado') {
+  if (ctx.headEar === 'antena' || ctx.backPodType === 'radar') {
+    if (animId === 'parado' || animId === 'caminhar') {
       // Varredura tática de radar/antena
-      headY += Math.sin(time * 0.95) * 0.1;
+      headY += Math.sin(time * 0.98) * (animId === 'parado' ? 0.13 : 0.06);
+    }
+  } else if (ctx.headEar === 'pontuda' || ctx.headEar === 'grande') {
+    if (animId === 'parado') {
+      // Orelhas alertas com leve inclinação curiosa de escuta
+      headZ += Math.sin(time * 1.6) * 0.055;
+      headY += Math.sin(time * 1.1) * 0.07;
+    }
+  }
+
+  if (ctx.headCrest && ctx.headCrest !== 'nenhuma' && ctx.headCrest !== 'padrao') {
+    if (ctx.headCrest === 'crista_galinha' || ctx.headCrest === 'pluma') {
+      headX += Math.sin(time * (animId === 'correr' ? 10 : 3.6)) * 0.045;
+    } else if (ctx.headCrest === 'moicano' || ctx.headCrest === 'juba' || ctx.headCrest === 'gola') {
+      if (animId === 'parado') headX -= 0.035;
     }
   }
 
   if (ctx.headEyeShape === 'pedunculo' && isLocomotion) {
-    // Olhos em pedúnculo fazem pequenos giros curiosos de observação
-    headY += Math.sin(time * 2.6) * 0.08;
-    headZ += Math.cos(time * 1.8) * 0.04;
+    // Olhos em pedúnculo fazem giros curiosos de observação
+    headY += Math.sin(time * 2.6) * 0.09;
+    headZ += Math.cos(time * 1.8) * 0.045;
+  } else if (ctx.headEyeShape === 'visor' && (animId === 'caminhar' || animId === 'disparar')) {
+    // Visor óptico trava no horizonte com menor oscilação lateral
+    headZ *= 0.55;
+  } else if (ctx.headEyeShape === 'composto' || ctx.headEyeCount === '6' || ctx.headEyeCount === '8') {
+    // Olhos compostos/múltiplos: micro-varreduras rápidas de inseto/aracnídeo
+    if (animId === 'parado') {
+      const twitch = Math.sin(time * 4.8);
+      headY += Math.sign(twitch) * Math.pow(Math.abs(twitch), 3) * 0.09;
+    }
   }
 
   // --- 3. Condicionamento de asas, dorso, cauda e fluxo de capa ---
@@ -1469,14 +1744,12 @@ function applyElementConditioning(
   let wingR = pose.wingR;
   let thrusterPulse = pose.thrusterPulse;
   let clothAirflow: Vec3 = pose.clothAirflow;
-  let rootY = pose.rootOffset[1];
-  let spineX = pose.spine.x;
   let tail = pose.tail;
 
-  if (ctx.wingType && ctx.wingType !== 'nenhuma' && animId !== 'voo') {
+  if (ctx.wingType && ctx.wingType !== 'nenhuma' && ctx.wingType !== 'padrao' && animId !== 'voo') {
     if (ctx.wingType === 'inseto' || ctx.wingType === 'elitro') {
       // Asas de inseto/élitro vibram em alta frequência durante corrida, salto e combate!
-      const buzzAmp = animId === 'parado' ? 0.07 : animId === 'correr' || animId === 'pular' ? 0.28 : 0.15;
+      const buzzAmp = animId === 'parado' ? 0.08 : animId === 'correr' || animId === 'pular' ? 0.3 : 0.17;
       const buzz = Math.sin(time * 26) * buzzAmp;
       wingL = { x: wingL.x + 0.06, y: wingL.y - 0.14 - buzz, z: wingL.z + 0.18 + buzz * 0.85 };
       wingR = { x: wingR.x + 0.06, y: wingR.y + 0.14 + buzz, z: wingR.z - 0.18 - buzz * 0.85 };
@@ -1484,58 +1757,100 @@ function applyElementConditioning(
       // Asas a jato rígidas e enflechadas para trás com pós-combustor em corrida/salto
       wingL = { x: 0.04, y: -0.52, z: 0.08 };
       wingR = { x: 0.04, y: 0.52, z: -0.08 };
-      if (animId === 'correr') thrusterPulse = Math.max(thrusterPulse, 0.55);
-      if (animId === 'pular') thrusterPulse = Math.max(thrusterPulse, 0.8);
+      if (animId === 'correr') thrusterPulse = Math.max(thrusterPulse, 0.58);
+      if (animId === 'pular') thrusterPulse = Math.max(thrusterPulse, 0.82);
     } else if (ctx.wingType === 'membrana') {
-      // Asas membranosas de dragão/morcego: abertura dramática mais larga
-      const beat = Math.sin(time * (animId === 'correr' ? 6.5 : 2.2)) * (animId === 'parado' ? 0.07 : 0.22);
+      // Asas membranosas de dragão/morcego: abertura dramática ampla
+      const beat = Math.sin(time * (animId === 'correr' ? 6.5 : 2.2)) * (animId === 'parado' ? 0.08 : 0.24);
       wingL = { x: wingL.x + 0.08, y: wingL.y - 0.12 - beat * 0.5, z: wingL.z + 0.14 + beat };
       wingR = { x: wingR.x + 0.08, y: wingR.y + 0.12 + beat * 0.5, z: wingR.z - 0.14 - beat };
+    } else if (ctx.wingType === 'penas') {
+      // Asas de penas: batimento elegante de equilíbrio em movimento e leve abertura no repouso
+      const sway = Math.sin(time * (animId === 'correr' ? 7.2 : 2.6)) * (animId === 'parado' ? 0.05 : 0.19);
+      wingL = { x: wingL.x + 0.05, y: wingL.y - 0.1 - sway * 0.45, z: wingL.z + 0.1 + sway * 0.8 };
+      wingR = { x: wingR.x + 0.05, y: wingR.y + 0.1 + sway * 0.45, z: wingR.z - 0.1 - sway * 0.8 };
     }
   }
 
   if (ctx.backPodType === 'propulsor') {
     if (animId === 'correr') {
-      thrusterPulse = Math.max(thrusterPulse, 0.52);
+      thrusterPulse = Math.max(thrusterPulse, 0.55);
       spineX += 0.06;
     } else if (animId === 'pular') {
-      thrusterPulse = Math.max(thrusterPulse, 0.78);
+      thrusterPulse = Math.max(thrusterPulse, 0.8);
     } else if (animId === 'combate') {
-      thrusterPulse = Math.max(thrusterPulse, 0.28);
+      thrusterPulse = Math.max(thrusterPulse, 0.3);
     }
   } else if (ctx.backPodType === 'capa') {
     // Capa esvoaça de forma mais expressiva com velocidade e golpes
-    const boost = animId === 'correr' || animId === 'voo' ? 1.45 : isAction ? 1.35 : 1.15;
+    const boost = animId === 'correr' || animId === 'voo' ? 1.45 : isAction ? 1.35 : 1.18;
     clothAirflow = [
       clothAirflow[0] * boost + Math.sin(time * 2.1) * 0.35,
       clothAirflow[1] * boost,
-      clothAirflow[2] * boost - (animId === 'parado' ? 0.45 : 0.9),
+      clothAirflow[2] * boost - (animId === 'parado' ? 0.45 : 0.95),
     ];
   } else if (ctx.backPodType === 'tanque') {
     rootY -= animId === 'parado' || animId === 'caminhar' ? 0.012 : 0;
-    spineX += 0.035;
+    spineX += 0.038;
+  } else if (ctx.backPodType === 'canhao_dorsal') {
+    // Canhão dorsal pesado: leve inclinação de contrapeso e estabilidade de tiro
+    spineX += animId === 'disparar' ? 0.04 : 0.025;
+  } else if (ctx.backPodType === 'mochila') {
+    spineX += 0.02;
   }
 
-  if (ctx.tailType === 'escorpiao' && animId !== 'ataque_cauda') {
-    // Cauda de escorpião permanece erguida e tensa atrás do dorso com balanço venenoso sutil
-    const sway = Math.sin(time * (animId === 'correr' ? 4.8 : 2.1)) * 0.09;
-    tail = [
-      { x: -0.14, y: sway * 0.5, z: 0 },
-      { x: -0.1, y: sway * 0.7, z: 0 },
-      { x: -0.06, y: sway * 0.9, z: 0 },
-      { x: -0.02, y: sway, z: 0 },
-      { x: 0.04, y: sway * 1.1, z: 0 },
-    ];
-  } else if (ctx.tailType === 'leque_penas' && animId !== 'ataque_cauda') {
-    // Leque de penas ereto que balança orgulhosamente no passo
-    const fanBob = Math.sin(time * (animId === 'correr' ? 9 : 3.2)) * 0.1;
-    tail = [
-      { x: -0.22 + fanBob, y: 0, z: 0 },
-      { x: -0.12 + fanBob * 0.8, y: 0, z: 0 },
-      { x: -0.06, y: 0, z: 0 },
-      { x: 0, y: 0, z: 0 },
-      { x: 0, y: 0, z: 0 },
-    ];
+  if (ctx.tailType && ctx.tailType !== 'nenhuma' && ctx.tailType !== 'padrao' && animId !== 'ataque_cauda') {
+    if (ctx.tailType === 'escorpiao') {
+      // Cauda de escorpião permanece erguida e tensa atrás do dorso com balanço venenoso sutil
+      const sway = Math.sin(time * (animId === 'correr' ? 4.8 : 2.1)) * 0.09;
+      tail = [
+        { x: -0.14, y: sway * 0.5, z: 0 },
+        { x: -0.1, y: sway * 0.7, z: 0 },
+        { x: -0.06, y: sway * 0.9, z: 0 },
+        { x: -0.02, y: sway, z: 0 },
+        { x: 0.04, y: sway * 1.1, z: 0 },
+      ];
+    } else if (ctx.tailType === 'leque_penas') {
+      // Leque de penas ereto que balança orgulhosamente no passo
+      const fanBob = Math.sin(time * (animId === 'correr' ? 9 : 3.2)) * 0.1;
+      tail = [
+        { x: -0.22 + fanBob, y: 0, z: 0 },
+        { x: -0.12 + fanBob * 0.8, y: 0, z: 0 },
+        { x: -0.06, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+      ];
+    } else if (ctx.tailType === 'clava') {
+      // Cauda-clava pesada: oscilação mais lenta, grave e rente ao chão
+      const heavySway = Math.sin(time * (animId === 'correr' ? 4.2 : 1.5)) * 0.12;
+      tail = [
+        { x: 0.1, y: heavySway * 0.45, z: 0 },
+        { x: 0.08, y: heavySway * 0.65, z: 0 },
+        { x: 0.04, y: heavySway * 0.8, z: 0 },
+        { x: 0.02, y: heavySway * 0.95, z: 0 },
+        { x: 0, y: heavySway, z: 0 },
+      ];
+    } else if (ctx.tailType === 'lamina') {
+      // Cauda-lâmina: esticada e ágil como lâmina pronta para varrer
+      const slashSway = Math.sin(time * (animId === 'correr' ? 7.6 : 3.0)) * 0.2;
+      tail = [
+        { x: -0.04, y: slashSway * 0.6, z: 0 },
+        { x: -0.02, y: slashSway * 0.85, z: 0 },
+        { x: 0, y: slashSway, z: 0 },
+        { x: 0.02, y: slashSway * 1.15, z: 0 },
+        { x: 0.04, y: slashSway * 1.25, z: 0 },
+      ];
+    } else if (ctx.tailType === 'preensil') {
+      // Cauda preênsil (macaco): ponta curvada para cima atuando em equilíbrio ágil
+      const curl = Math.sin(time * (animId === 'correr' ? 6.8 : 2.5)) * 0.22;
+      tail = [
+        { x: -0.08, y: curl * 0.5, z: 0 },
+        { x: -0.06, y: curl * 0.75, z: 0 },
+        { x: 0.1, y: curl * 0.9, z: 0 },
+        { x: 0.2, y: curl, z: 0 },
+        { x: 0.26, y: curl * 0.8, z: 0 },
+      ];
+    }
   }
 
   return {
@@ -1562,9 +1877,10 @@ export function evaluateAnimationPose(
   const wp = ctx.weightPhysics;
   const effTime = wp ? time * clamp(wp.animSpeedMultiplier, 0.45, 1.45) : time;
   const raw = evaluateRawPose(animId, effTime, ctx);
-  const armL = adaptArmPoseForMode(raw.armL, ctx.leftArmMode, animId, raw.firePulseL, 1);
-  const armR = adaptArmPoseForMode(raw.armR, ctx.rightArmMode, animId, raw.firePulseR, -1);
-  const adapted = armL === raw.armL && armR === raw.armR ? raw : { ...raw, armL, armR };
+  const speciesSafe = applySpeciesBaseStance(raw, animId, effTime, ctx);
+  const armL = adaptArmPoseForMode(speciesSafe.armL, ctx.leftArmMode, animId, speciesSafe.firePulseL, 1);
+  const armR = adaptArmPoseForMode(speciesSafe.armR, ctx.rightArmMode, animId, speciesSafe.firePulseR, -1);
+  const adapted = armL === speciesSafe.armL && armR === speciesSafe.armR ? speciesSafe : { ...speciesSafe, armL, armR };
   const conditioned = applyElementConditioning(adapted, animId, effTime, ctx);
   return wp ? applyWeightPhysicsToPose(conditioned, animId, ctx) : conditioned;
 }
@@ -3480,7 +3796,7 @@ function evalFlight(time: number, ctx: RigContext): RigPose {
     (isJet || isInsect ? 0 : flap * (isMembrane ? 0.08 : 0.05));
   const bank = Math.sin(time * (isJetWings ? 2.4 : 1.8)) * (isJetWings ? 0.24 : 0.16);
 
-  const wingL: Vec3Euler = isJetWings
+  const wingL: EulerPose = isJetWings
     ? { x: 0.05, y: -0.58, z: 0.06 - bank * 0.15 }
     : isInsect
       ? { x: 0.16, y: -0.26 - flap * 0.42, z: 0.28 + flap * 0.48 }
@@ -3488,7 +3804,7 @@ function evalFlight(time: number, ctx: RigContext): RigPose {
         ? { x: 0.14, y: -0.36 - flap * 0.72, z: 0.24 + flap * 0.68 }
         : { x: 0.12, y: -0.32 - flap * 0.58, z: 0.22 + flap * 0.56 };
 
-  const wingR: Vec3Euler = isJetWings
+  const wingR: EulerPose = isJetWings
     ? { x: 0.05, y: 0.58, z: -0.06 - bank * 0.15 }
     : isInsect
       ? { x: 0.16, y: 0.26 + flap * 0.42, z: -0.28 - flap * 0.48 }
@@ -3746,8 +4062,11 @@ export interface TorsoRigBones {
 
 export interface RigCollisionDimensions {
   readonly torsoRadius: number;
+  readonly torsoWidth?: number | undefined;
+  readonly torsoDepth?: number | undefined;
   readonly headRadius: number;
   readonly headHeight: number;
+  readonly headSnoutOffset?: number | undefined;
   readonly armRadiusL: number;
   readonly armRadiusR: number;
   readonly weaponReachL: number;
