@@ -19,10 +19,14 @@ import {
   computeWeightIkFactors,
   createIkRuntimeState,
   evaluateAndApplyAnimation,
+  evaluateAvianHeadBob,
   evaluateFootLockCycle,
+  evaluateStrikeEnvelope,
+  evaluateWingFigure8Stroke,
   solveFABRIK,
   solvePelvisDropForFeet,
   solveTwoBoneIK,
+  stepSecondOrder,
 } from '../src/viewer/ik-engine.ts';
 import {
   buildAvailableAnimations,
@@ -623,4 +627,100 @@ test('createTorsoBones cria sockets cinemáticos (cervical, dorsal, caudal) vál
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// 7. Biomecânica IK v2 (Joelho de Ave, Zero Foot-Popping, Foot-Roll 4 Fases,
+//    Hildebrand, 2ª Ordem, Asas Figura-8, Envelopes de Golpe, Cobra/Polvo)
+// ---------------------------------------------------------------------------
+test('IK v2 corrige o polo do joelho aviário (sem inversão de 60° em parado) e executa head-bobbing Hold & Thrust', () => {
+  const studio = createStudio('avian-ik-v2');
+  studio.dispatch({ type: 'personalizacao.preset', id: 'galinha_guerra' });
+  const birdCtx = resolveRobotAnimationProfile(studio.robot());
+  const birdRig = makeMinimalRig(birdCtx, 'humanoide', 'ave_reversa', 'asa', false, true);
+  const ikState = createIkRuntimeState();
+
+  evaluateAndApplyAnimation('ik', 'parado', 0.25, 1 / 60, birdRig, ikState);
+  // Antes do fix, poleZ = -0.58 forçava deltaKnee ≈ -1.09 rad (-62°) mesmo parado!
+  assert.ok(
+    Math.abs(birdRig.legL!.shin.rotation.x) < 0.35 && Math.abs(birdRig.legR!.shin.rotation.x) < 0.35,
+    `Joelho aviário em parado não pode inverter (L=${birdRig.legL!.shin.rotation.x}, R=${birdRig.legR!.shin.rotation.x})`,
+  );
+
+  // Head-bobbing Hold (0..0.62) vs Thrust (0.62..1.0): thrust avança rapidamente em Z
+  const hHoldStart = evaluateAvianHeadBob(0.05);
+  const hHoldEnd = evaluateAvianHeadBob(0.58);
+  const hThrustEnd = evaluateAvianHeadBob(0.95);
+  assert.ok(hHoldEnd.thrustZ < hHoldStart.thrustZ, 'Durante fase Hold a cabeça recua relativamente ao tronco');
+  assert.ok(hThrustEnd.thrustZ > hHoldEnd.thrustZ + 0.5, 'Durante fase Thrust a cabeça dispara rapidamente para frente');
+});
+
+test('Foot-Lock IK v2 tem rolagem de 4 fases (heel-strike -> plano -> toe-off -> swing) e zero popping na transição', () => {
+  const duty = 0.6;
+  const heelStrike = evaluateFootLockCycle(0.01, duty, 0.26, 0.14, 0.02);
+  const midStance = evaluateFootLockCycle(0.3, duty, 0.26, 0.14, 0.02);
+  const toeOff = evaluateFootLockCycle(duty - 0.01, duty, 0.26, 0.14, 0.02);
+  const midSwing = evaluateFootLockCycle(duty + (1 - duty) * 0.42, duty, 0.26, 0.14, 0.02);
+
+  assert.ok((heelStrike.anklePitch ?? 0) < -0.1, `Heel-strike deve dorsifletir tornozelo (${heelStrike.anklePitch})`);
+  assert.equal(midStance.anklePitch, 0, 'Mid-stance deve manter pé 100% plano');
+  assert.ok((toeOff.anklePitch ?? 0) > 0.2, `Toe-off deve plantarfletir tornozelo (${toeOff.anklePitch})`);
+  assert.ok((toeOff.toeBend ?? 0) < -0.2, `Toe-off deve manter dedos cravados no solo (${toeOff.toeBend})`);
+  assert.ok(midSwing.offset[1] > 0.1, `Mid-swing deve elevar pé acima do solo (${midSwing.offset[1]})`);
+
+  // Continuidade real sem popping no espaço 3D durante transição stance <-> swing!
+  const ctx = makeRigContext({ locomotionProfile: 'humanoide' });
+  const rig = makeMinimalRig(ctx, 'humanoide', 'padrao', 'padrao');
+  const state = createIkRuntimeState();
+  let prevFootLY: number | null = null;
+  let maxJumpY = 0;
+  for (let step = 0; step < 120; step += 1) {
+    const t = step * (1 / 60);
+    evaluateAndApplyAnimation('ik', 'caminhar', t, 1 / 60, rig, state);
+    const fy = state.lastMarkers.footL?.[1] ?? 0;
+    if (prevFootLY !== null && step > 3) {
+      maxJumpY = Math.max(maxJumpY, Math.abs(fy - prevFootLY));
+    }
+    prevFootLY = fy;
+  }
+  assert.ok(maxJumpY < 0.04, `Pé não pode dar estalo/popping vertical entre quadros (maior salto=${maxJumpY.toFixed(4)}m)`);
+});
+
+test('Dinâmica de 2ª Ordem, Asas Figura-8, Envelopes de Golpe e Cobra/Polvo IK v2', () => {
+  // 1. Second-order spring convergence & stability across variable dt
+  const spring = { x: 0, y: 0, yd: 0, initialized: false };
+  stepSecondOrder(spring, 0, 1 / 60, 4.0, 0.65, 0.25);
+  let val = 0;
+  for (let i = 0; i < 90; i += 1) {
+    val = stepSecondOrder(spring, 1.0, i % 3 === 0 ? 0.033 : 0.016, 4.0, 0.65, 0.25);
+    assert.ok(Number.isFinite(val), 'Second-order spring não pode divergir');
+  }
+  assert.ok(Math.abs(val - 1.0) < 0.05, `Second-order spring deve convergir para o alvo (obtido ${val})`);
+
+  // 2. Figure-8 aerodynamic wing stroke: downstroke unfolds & creates lift, upstroke folds & feathers
+  const downMid = evaluateWingFigure8Stroke(0.25, 'penas', 1.0);
+  const upMid = evaluateWingFigure8Stroke(0.75, 'penas', 1.0);
+  assert.ok(downMid.liftImpulse > 0.7, `Downstroke deve gerar alto empuxo (${downMid.liftImpulse})`);
+  assert.ok(downMid.fold < 0.08, `Downstroke deve manter asa estendida (${downMid.fold})`);
+  assert.ok(upMid.fold > 0.35, `Upstroke deve dobrar asa para reduzir arrasto (${upMid.fold})`);
+  assert.ok(upMid.pitch < downMid.pitch, 'Upstroke deve supinar (feathering) comparado à pronação do downstroke');
+
+  // 3. Strike envelope: windup -> snappy strike -> hold -> recover
+  assert.ok(evaluateStrikeEnvelope(0.2).windup > 0.7);
+  assert.ok(evaluateStrikeEnvelope(0.52).hold > 0.6);
+  assert.ok(evaluateStrikeEnvelope(0.78).recover > 0.7);
+
+  // 4. Cobra 'pular' (Bote de Serpente) e Kraken 'correr' (Torpedo a Jato) preservam cinemática de espécie!
+  const studio = createStudio('cobra-kraken-ik-v2');
+  studio.dispatch({ type: 'personalizacao.preset', id: 'naga_serpente' });
+  const cobraCtx = resolveRobotAnimationProfile(studio.robot());
+  const cobraStrike = computeIkTargets('pular', 0.56, cobraCtx);
+  assert.equal(cobraStrike.pelvisPitch, 0, 'Serpente nunca inclina a pelve em pitch no solo');
+  assert.ok(Math.abs(cobraStrike.pelvisOffset[2]) > 0.02, 'Bote de serpente deve avançar/enrolar em Z');
+
+  studio.dispatch({ type: 'personalizacao.preset', id: 'kraken_abissal' });
+  const krakenCtx = resolveRobotAnimationProfile(studio.robot());
+  const krakenJet = computeIkTargets('correr', 0.4, krakenCtx);
+  assert.ok(krakenJet.pelvisPitch > 0.5, `Polvo em Propulsão a Jato deve assumir postura horizontal de torpedo (${krakenJet.pelvisPitch})`);
+});
+
 
