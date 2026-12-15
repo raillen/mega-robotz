@@ -345,6 +345,63 @@ export function evaluateFootLockCycle(
   };
 }
 
+export interface WeightIkFactors {
+  /** Multiplicador de cadência temporal (leve = ágil, pesado/sobrecarga = cadência densa). */
+  readonly speed: number;
+  /** Fator normalizado [0..1] de massa pesada acima da carga nominal. */
+  readonly heavy: number;
+  /** 1 quando o robô excede a capacidade de carga das pernas (`sobrecarga`), 0 caso contrário. */
+  readonly overload: number;
+  /** Escala do comprimento de passada (robôs pesados dão passos mais curtos e plantados). */
+  readonly strideScale: number;
+  /** Escala de elevação do pé no balanço (pesados arrastam rente ao solo; leves saltitam). */
+  readonly stepHeightScale: number;
+  /** Aumento da fração de apoio no solo (duty factor) para massa elevada. */
+  readonly dutyBoost: number;
+  /** Rebaixamento postural contínuo (agachamento sob peso próprio, <= 0). */
+  readonly squatDrop: number;
+  /** Escala da altura de salto / impulso aéreo. */
+  readonly jumpScale: number;
+  /** Escala de torque e recuo em ataques/impactos. */
+  readonly recoilScale: number;
+  /** Escala de sustentação em voo/flutuação/nado (pesados voam mais baixos e batem asas com mais esforço). */
+  readonly flightLiftScale: number;
+}
+
+/** Deriva os moduladores físicos de peso para o motor IK a partir de `ctx.weightPhysics`. */
+export function computeWeightIkFactors(ctx: RigContext): WeightIkFactors {
+  const wp = ctx.weightPhysics;
+  if (!wp) {
+    return {
+      speed: 1,
+      heavy: 0,
+      overload: 0,
+      strideScale: 1,
+      stepHeightScale: 1,
+      dutyBoost: 0,
+      squatDrop: 0,
+      jumpScale: 1,
+      recoilScale: 1,
+      flightLiftScale: 1,
+    };
+  }
+  const speed = clamp(wp.animSpeedMultiplier, 0.45, 1.45);
+  const heavy = clamp((wp.loadRatio - 0.68) / 0.58, 0, 1);
+  const overload = wp.sobrecarga ? 1 : 0;
+  return {
+    speed,
+    heavy,
+    overload,
+    strideScale: clamp(1.12 - heavy * 0.24 - overload * 0.14, 0.64, 1.18),
+    stepHeightScale: clamp(1.14 - heavy * 0.30 - overload * 0.18, 0.52, 1.2),
+    dutyBoost: heavy * 0.1 + overload * 0.08,
+    squatDrop: -(heavy * 0.036 + overload * 0.042),
+    jumpScale: clamp(wp.jumpHeightMultiplier, 0.35, 1.35),
+    recoilScale: clamp(wp.meleeImpactMultiplier, 0.85, 1.38),
+    flightLiftScale: clamp(1.14 - heavy * 0.22 - overload * 0.16, 0.68, 1.18),
+  };
+}
+
 /** Converte um vetor unitário de membro (repouso em (0, -1, 0)) em ângulos Euler exatos (rx, rz) sem torção lateral. */
 function upperLimbEulerFromDir(dir: Vec3): { rx: number; rz: number } {
   const u = norm3(dir, [0, -1, 0]);
@@ -353,7 +410,17 @@ function upperLimbEulerFromDir(dir: Vec3): { rx: number; rz: number } {
   return { rx, rz };
 }
 
-/** Aplica a solução analítica 2-Bone IK diretamente a uma perna pareada (quadril -> joelho -> tornozelo). */
+/** Ângulo sagital assinalado do segmento inferior `v` relativo ao superior `u` (+ = joelho humanoide, - = joelho reverso). */
+function signedSagittalBend(u: Vec3, v: Vec3): number {
+  const angU = Math.atan2(-u[2], -u[1]);
+  const angV = Math.atan2(-v[2], -v[1]);
+  let diff = angV - angU;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+/** Aplica a solução analítica 2-Bone IK a uma perna pareada preservando exatamente o repouso 3D (humanoide, ave reversa, quadrúpede, palafita, mola). */
 function applyTwoBoneIkToLeg(
   bones: LegRigBones,
   targetOffsetFromRestFoot: Vec3,
@@ -361,35 +428,46 @@ function applyTwoBoneIkToLeg(
   levelAnkle: number,
   isReverseKnee: boolean,
   weight: number,
+  pelvisPitch = 0,
 ): { error: number; worldTarget: Vec3 } {
-  const l1 = Math.max(0.08, Math.abs(bones.shin.position.y));
-  const l2 = Math.max(0.08, Math.abs(bones.foot.position.y));
-  const restFootY = -(l1 + l2);
+  const upperRest: Vec3 = [bones.shin.position.x, bones.shin.position.y, bones.shin.position.z];
+  const lowerRest: Vec3 = [bones.foot.position.x, bones.foot.position.y, bones.foot.position.z];
+  const l1 = Math.max(0.08, len3(upperRest));
+  const l2 = Math.max(0.08, len3(lowerRest));
+  const restFoot = add3(upperRest, lowerRest);
 
-  // Alvo no espaço local do quadril (hip.parent): pé em repouso está em (0, -(l1+l2), 0)
+  const uRest = norm3(upperRest, [0, -1, 0]);
+  const vRest = norm3(lowerRest, [0, -1, 0]);
+  const { rx: restHipRx, rz: restHipRz } = upperLimbEulerFromDir(uRest);
+  const restKnee = signedSagittalBend(uRest, vRest);
+
+  // Alvo no espaço local do quadril (hip.parent), deslocado a partir da posição exata do tornozelo em repouso!
   const localTarget: Vec3 = [
-    targetOffsetFromRestFoot[0],
-    restFootY + targetOffsetFromRestFoot[1],
-    targetOffsetFromRestFoot[2],
+    restFoot[0] + targetOffsetFromRestFoot[0],
+    restFoot[1] + targetOffsetFromRestFoot[1],
+    restFoot[2] + targetOffsetFromRestFoot[2],
   ];
 
   // Polo do joelho: +Z para bípede/quadrúpede/palafita, -Z para joelho reverso de ave!
-  const poleZ = isReverseKnee ? -0.55 : 0.55;
-  const localPole: Vec3 = [bones.sideSign * 0.08, restFootY * 0.5, poleZ];
+  const poleZ = isReverseKnee ? -0.58 : 0.58;
+  const localPole: Vec3 = [bones.sideSign * 0.09, restFoot[1] * 0.5, poleZ];
 
   const sol = solveTwoBoneIK([0, 0, 0], localTarget, localPole, l1, l2, 0.005);
   const u = norm3(sub3(sol.mid, sol.root), [0, -1, 0]);
   const v = norm3(sub3(sol.end, sol.mid), [0, -1, 0]);
   const { rx: hipRx, rz: hipRz } = upperLimbEulerFromDir(u);
-  const interior = Math.acos(clamp(dot3(u, v), -1, 1));
-  const kneeAngle = isReverseKnee ? -interior : interior;
-  const ankleAngle = -(hipRx + kneeAngle) * levelAnkle + (grounded ? 0 : 0.14);
+  const solvedKnee = signedSagittalBend(u, v);
+
+  const deltaHipRx = clamp(hipRx - restHipRx, -1.45, 1.45);
+  const deltaHipRz = clamp(hipRz - restHipRz, -0.75, 0.75);
+  const deltaKnee = clamp(solvedKnee - restKnee, -1.55, 1.55);
+  const ankleAngle = -(pelvisPitch + deltaHipRx + deltaKnee) * levelAnkle + (grounded ? 0 : 0.16);
 
   const w = clamp(weight, 0, 1);
-  bones.hip.rotation.x = bones.hip.rotation.x * (1 - w) + hipRx * w;
-  bones.hip.rotation.z = bones.hip.rotation.z * (1 - w) + hipRz * w;
-  bones.shin.rotation.x = bones.shin.rotation.x * (1 - w) + kneeAngle * w;
-  bones.foot.rotation.x = bones.foot.rotation.x * (1 - w) + clamp(ankleAngle, -0.75, 0.75) * w;
+  bones.hip.rotation.x = bones.hip.rotation.x * (1 - w) + deltaHipRx * w;
+  bones.hip.rotation.z = bones.hip.rotation.z * (1 - w) + deltaHipRz * w;
+  bones.shin.rotation.x = bones.shin.rotation.x * (1 - w) + deltaKnee * w;
+  bones.foot.rotation.x = bones.foot.rotation.x * (1 - w) + clamp(ankleAngle, -0.82, 0.82) * w;
   bones.toes.rotation.x = grounded ? 0 : -0.18 * w;
 
   const worldPt = new THREE.Vector3(sol.end[0], sol.end[1], sol.end[2]);
@@ -399,7 +477,47 @@ function applyTwoBoneIkToLeg(
   return { error: sol.error, worldTarget: [worldPt.x, worldPt.y, worldPt.z] };
 }
 
-/** Aplica a solução analítica 2-Bone IK diretamente a um braço (ombro -> cotovelo -> punho). */
+/** Aplica controle aerodinâmico de braço-asa (`armMode === 'asa'`) sem dobrar como cotovelo humanoide! */
+function applyWingArmIk(
+  bones: ArmRigBones,
+  animId: AnimationId,
+  time: number,
+  wf: WeightIkFactors,
+  airborne: boolean,
+): { error: number; worldTarget: Vec3 } {
+  const s = bones.sideSign;
+  const f = time * (airborne ? 5.6 : animId === 'correr' ? 7.2 : animId === 'caminhar' ? 4.4 : 2.1) * wf.speed;
+  const flap = Math.sin(f);
+  const effort = 1 + wf.heavy * 0.16;
+
+  if (airborne || animId === 'voo' || animId === 'pular') {
+    bones.shoulder.rotation.set(0.18 + Math.cos(f) * 0.12, -s * 0.1, s * (0.28 + flap * 0.62 * effort));
+    bones.forearm.rotation.set(0, 0, s * (-0.18 + Math.sin(f - 0.55) * 0.34));
+    bones.hand.rotation.set(0, 0, s * Math.sin(f - 1.0) * 0.22);
+  } else if (animId === 'combate' || animId === 'investida') {
+    const slash = Math.sin(time * 5.2 * wf.speed);
+    bones.shoulder.rotation.set(-0.22 + slash * 0.35, s * 0.22, s * (0.48 + Math.abs(slash) * 0.35));
+    bones.forearm.rotation.set(0, 0, s * (-0.15 + slash * 0.24));
+    bones.hand.rotation.set(0, 0, 0);
+  } else if (animId === 'correr' || animId === 'caminhar') {
+    // Equilíbrio aviário durante corrida/marcha: asas semi-abertas batendo para estabilizar o tronco!
+    const spread = animId === 'correr' ? 0.52 : 0.22;
+    bones.shoulder.rotation.set(0.14, -s * 0.14, s * (spread + flap * (animId === 'correr' ? 0.34 : 0.14)));
+    bones.forearm.rotation.set(0, 0, -s * (animId === 'correr' ? 0.18 : 0.32));
+    bones.hand.rotation.set(0, 0, 0);
+  } else {
+    // Repouso/defesa: asas recolhidas naturalmente junto ao flanco
+    bones.shoulder.rotation.set(0.12, -s * 0.16, -s * (0.14 - flap * 0.05));
+    bones.forearm.rotation.set(0, 0, -s * 0.24);
+    bones.hand.rotation.set(0, 0, 0);
+  }
+
+  const worldPt = new THREE.Vector3(0, 0, 0);
+  bones.hand.getWorldPosition(worldPt);
+  return { error: 0, worldTarget: [worldPt.x, worldPt.y, worldPt.z] };
+}
+
+/** Aplica a solução analítica 2-Bone IK a um braço (ombro -> cotovelo -> punho), com respeito à geometria de pata/asa/primate. */
 function applyTwoBoneIkToArm(
   bones: ArmRigBones,
   targetOffsetFromRestHand: Vec3,
@@ -407,39 +525,58 @@ function applyTwoBoneIkToArm(
   weight: number,
   isQuadPaw = false,
   chestPitchSum = 0,
+  knuckleGround = false,
 ): { error: number; worldTarget: Vec3 } {
-  const l1 = Math.max(0.08, Math.abs(bones.forearm.position.y));
-  const l2 = Math.max(0.08, Math.abs(bones.hand.position.y));
-  const restHandY = -(l1 + l2);
+  const upperRest: Vec3 = [bones.forearm.position.x, bones.forearm.position.y, bones.forearm.position.z];
+  const lowerRest: Vec3 = [bones.hand.position.x, bones.hand.position.y, bones.hand.position.z];
+  const l1 = Math.max(0.08, len3(upperRest));
+  const l2 = Math.max(0.08, len3(lowerRest));
+  const restHand = add3(upperRest, lowerRest);
+
+  const uRest = norm3(upperRest, [0, -1, 0]);
+  const vRest = norm3(lowerRest, [0, -1, 0]);
+  const { rx: restShRx, rz: restShRz } = upperLimbEulerFromDir(uRest);
+  const restElbow = signedSagittalBend(uRest, vRest);
 
   const localTarget: Vec3 = [
-    targetOffsetFromRestHand[0],
-    restHandY + targetOffsetFromRestHand[1],
-    targetOffsetFromRestHand[2],
+    restHand[0] + targetOffsetFromRestHand[0],
+    restHand[1] + targetOffsetFromRestHand[1],
+    restHand[2] + targetOffsetFromRestHand[2],
   ];
 
   const sol = solveTwoBoneIK([0, 0, 0], localTarget, pole, l1, l2, 0.005);
   const u = norm3(sub3(sol.mid, sol.root), [0, -1, 0]);
   const v = norm3(sub3(sol.end, sol.mid), [0, -1, 0]);
   const { rx: shRx, rz: shRz } = upperLimbEulerFromDir(u);
-  const interior = Math.acos(clamp(dot3(u, v), -1, 1));
-  // Cotovelo do braço dobra negativo (-interior -> antebraço para +Z)
-  const elbowAngle = -interior;
+  const solvedElbow = signedSagittalBend(u, v);
+
+  const deltaShRx = clamp(shRx - restShRx, -2.1, 1.8);
+  const deltaShRz = clamp(shRz - restShRz, -1.25, 1.25);
+  const deltaElbow = clamp(solvedElbow - restElbow, -2.25, 0.35);
 
   const w = clamp(weight, 0, 1);
-  bones.shoulder.rotation.x = bones.shoulder.rotation.x * (1 - w) + shRx * w;
-  bones.shoulder.rotation.z = bones.shoulder.rotation.z * (1 - w) + shRz * w;
-  bones.forearm.rotation.x = bones.forearm.rotation.x * (1 - w) + elbowAngle * w;
+  bones.shoulder.rotation.x = bones.shoulder.rotation.x * (1 - w) + deltaShRx * w;
+  bones.shoulder.rotation.z = bones.shoulder.rotation.z * (1 - w) + deltaShRz * w;
+  bones.forearm.rotation.x = bones.forearm.rotation.x * (1 - w) + deltaElbow * w;
 
   if (isQuadPaw) {
-    // Mantém a pata dianteira quadrúpede 100% plana no solo durante o apoio (sem torção lateral)
+    // Mantém a pata dianteira quadrúpede 100% plana no solo durante o apoio (zero torção lateral!)
     const flatWrist = -(chestPitchSum + bones.shoulder.rotation.x + bones.forearm.rotation.x);
-    bones.hand.rotation.set(clamp(flatWrist, -0.85, 0.85), 0, 0);
+    bones.hand.rotation.set(clamp(flatWrist, -0.95, 0.95), 0, 0);
     bones.thumb.rotation.set(0, 0, 0);
     bones.index.rotation.set(0, 0, 0);
     bones.middle.rotation.set(0, 0, 0);
     bones.ring.rotation.set(0, 0, 0);
     bones.pinky.rotation.set(0, 0, 0);
+  } else if (knuckleGround) {
+    // Apoio de nós dos dedos (knuckle-walk de símio): punho nivela com o solo e dedos fecham em apoio!
+    const flatKnuckle = -(chestPitchSum + bones.shoulder.rotation.x + bones.forearm.rotation.x) * 0.72 + 0.18;
+    bones.hand.rotation.set(clamp(flatKnuckle, -0.75, 0.75), 0, 0);
+    const s = bones.sideSign;
+    bones.index.rotation.set(0, 0, -s * 0.92);
+    bones.middle.rotation.set(0, 0, -s * 0.96);
+    bones.ring.rotation.set(0, 0, -s * 0.98);
+    bones.pinky.rotation.set(0, 0, -s * 1.0);
   }
 
   const worldPt = new THREE.Vector3(sol.end[0], sol.end[1], sol.end[2]);
@@ -447,6 +584,155 @@ function applyTwoBoneIkToArm(
     bones.shoulder.parent.localToWorld(worldPt);
   }
   return { error: sol.error, worldTarget: [worldPt.x, worldPt.y, worldPt.z] };
+}
+
+/** Solucionador IK tetrapodal de 8 pernas para aracnídeos (`aranha` / escorpião) com suporte real ao solo e peso! */
+function applySpiderMultiLegIk(
+  legL: LegRigBones | undefined,
+  legR: LegRigBones | undefined,
+  animId: AnimationId,
+  time: number,
+  wf: WeightIkFactors,
+): { chains: number; lockedL: boolean; lockedR: boolean } {
+  const applySide = (bones: LegRigBones | undefined, sideOffset: number): { count: number; groundedAny: boolean } => {
+    if (!bones?.multiLegs || bones.multiLegs.length < 4) return { count: 0, groundedAny: false };
+    const s = bones.sideSign;
+    // Padrão tetrapodal alternado real de aranha: (L0, R1, L2, R3) vs (R0, L1, R2, L3)
+    const phaseOffsets = [0, 0.5, 0.25, 0.75];
+    const isMoving = animId === 'caminhar' || animId === 'correr' || animId === 'investida';
+    const isAirborne = animId === 'voo' || animId === 'pular';
+    const freq = (animId === 'correr' || animId === 'investida' ? 2.15 : animId === 'caminhar' ? 1.35 : 0.55) * wf.speed;
+    const duty = clamp((animId === 'correr' ? 0.48 : 0.62) + wf.dutyBoost, 0.38, 0.82);
+    const sweepMax = (isMoving ? (animId === 'correr' ? 0.44 : 0.32) : 0.06) * wf.strideScale;
+    const liftMax = (isMoving ? (animId === 'correr' ? 0.34 : 0.24) : 0.04) * wf.stepHeightScale;
+    const squatRoll = -wf.heavy * 0.08 - wf.overload * 0.08;
+
+    bones.hip.rotation.set(0, 0, 0);
+    let groundedAny = false;
+
+    for (let i = 0; i < bones.multiLegs.length; i += 1) {
+      const lb = bones.multiLegs[i]!;
+      const u = (((time * freq + phaseOffsets[i % 4]! + sideOffset) % 1) + 1) % 1;
+      if (isAirborne) {
+        // Pernas recolhidas sob o abdômen em voo/salto (nunca travadas no chão!)
+        const flutter = Math.sin(time * 7.5 * wf.speed + i * 1.1 + sideOffset * Math.PI);
+        lb.rotation.set(0.18, -s * (0.14 + flutter * 0.08), -s * (0.34 + flutter * 0.1));
+      } else if (animId === 'combate' && i === 0) {
+        // Par dianteiro de patas ergue ameaçadoramente em combate aracnídeo!
+        const strike = Math.max(0, Math.sin(time * 5.6 * wf.speed + sideOffset * Math.PI));
+        lb.rotation.set(-0.35 - strike * 0.25, s * 0.22, s * (0.48 + strike * 0.28));
+      } else if (u < duty || !isMoving) {
+        // Stance travado no chão: varredura linear contínua empanando o corpo para frente!
+        groundedAny = true;
+        const frac = isMoving ? u / duty : 0.5 + Math.sin(time * 1.8 + i) * 0.08;
+        const sweep = sweepMax * (1 - 2 * frac);
+        const brace = animId === 'defesa' ? -0.14 : 0;
+        lb.rotation.set(0, -s * sweep, s * (squatRoll + brace));
+      } else {
+        // Swing em arco Bézier erguendo e avançando a pata sem arrastar no solo
+        const frac = (u - duty) / Math.max(0.05, 1 - duty);
+        const smooth = frac * frac * (3 - 2 * frac);
+        const sweep = -sweepMax + 2 * sweepMax * smooth;
+        const lift = Math.sin(frac * Math.PI) * liftMax;
+        lb.rotation.set(0, -s * sweep, s * (lift + squatRoll * 0.3));
+      }
+    }
+    return { count: bones.multiLegs.length, groundedAny };
+  };
+
+  const l = applySide(legL, 0);
+  const r = applySide(legR, 0.5);
+  return { chains: l.count + r.count, lockedL: l.groundedAny, lockedR: r.groundedAny };
+}
+
+/** Solucionador IK equino de 4 patas (2 cadeias 2-Bone por lado) para `centauro` com peso e trote/galope reais! */
+function applyCentaurEquineIk(
+  legL: LegRigBones | undefined,
+  legR: LegRigBones | undefined,
+  animId: AnimationId,
+  time: number,
+  wf: WeightIkFactors,
+  pelvisYOffset: number,
+): { chains: number; err: number; lockedL: boolean; lockedR: boolean } {
+  const isAirborne = animId === 'voo';
+  const isJump = animId === 'pular';
+  const isRun = animId === 'correr' || animId === 'investida';
+  const isWalk = animId === 'caminhar';
+  const freq = (isRun ? 1.7 : isWalk ? 1.15 : 0.7) * wf.speed;
+  const duty = clamp((isRun ? 0.4 : 0.58) + wf.dutyBoost, 0.3, 0.78);
+  const strideZ = (isRun ? 0.3 : isWalk ? 0.22 : 0.03) * wf.strideScale;
+  const stepH = (isRun ? 0.19 : isWalk ? 0.12 : 0.01) * wf.stepHeightScale;
+
+  let chains = 0;
+  let totalErr = 0;
+  let lockedL = false;
+  let lockedR = false;
+
+  const solveOneEquineLeg = (
+    hipBone: THREE.Bone,
+    kneeBone: THREE.Bone,
+    sideSign: 1 | -1,
+    phaseOffset: number,
+    isRear: boolean,
+  ): boolean => {
+    const l1 = Math.max(0.18, len3([kneeBone.position.x, kneeBone.position.y, kneeBone.position.z]));
+    const l2 = 0.34;
+    const restFootY = -(l1 + l2);
+    let target: Vec3;
+    let grounded = false;
+
+    if (isAirborne) {
+      const flutter = Math.sin(time * 4.2 * wf.speed + phaseOffset * Math.PI * 2) * 0.05;
+      target = [sideSign * 0.02, restFootY + 0.16 + flutter, isRear ? -0.18 : 0.1];
+    } else if (isJump) {
+      const cyc = (time * 0.72 * wf.speed) % 1;
+      const inAir = cyc >= 0.22 && cyc < 0.78;
+      if (inAir) {
+        const s = (cyc - 0.22) / 0.56;
+        const tuck = 4 * s * (1 - s) * 0.22;
+        target = [sideSign * 0.02, restFootY + tuck, isRear ? -0.14 : 0.16];
+      } else {
+        grounded = true;
+        target = [sideSign * 0.02, restFootY + Math.max(0, -pelvisYOffset), isRear ? -0.04 : 0.04];
+      }
+    } else if (isWalk || isRun) {
+      const ft = evaluateFootLockCycle((time * freq + phaseOffset) % 1, duty, strideZ, stepH, sideSign * 0.015);
+      grounded = ft.grounded;
+      const compY = grounded ? Math.max(0, -pelvisYOffset) : 0;
+      target = [ft.offset[0], restFootY + ft.offset[1] + compY, ft.offset[2]];
+    } else {
+      grounded = true;
+      const stanceZ = animId === 'combate' || animId === 'defesa' ? (isRear ? -0.08 : 0.08) : 0;
+      target = [sideSign * 0.02, restFootY + Math.max(0, -pelvisYOffset) + 0.02, stanceZ];
+    }
+
+    const pole: Vec3 = [sideSign * 0.04, restFootY * 0.45, isRear ? -0.45 : 0.48];
+    const sol = solveTwoBoneIK([0, 0, 0], target, pole, l1, l2, 0.005);
+    const u = norm3(sub3(sol.mid, sol.root), [0, -1, 0]);
+    const v = norm3(sub3(sol.end, sol.mid), [0, -1, 0]);
+    const { rx, rz } = upperLimbEulerFromDir(u);
+    const kneeBend = signedSagittalBend(u, v);
+    hipBone.rotation.set(clamp(rx, -1.2, 1.2), 0, clamp(rz, -0.35, 0.35));
+    kneeBone.rotation.set(clamp(kneeBend, -1.1, 1.35), 0, 0);
+    chains += 1;
+    totalErr += sol.error;
+    return grounded;
+  };
+
+  if (legL?.multiLegs && legL.multiLegs.length >= 4) {
+    legL.hip.rotation.set(0, 0, 0);
+    // Trote diagonal: frontL com rearR (fase 0 / 0.5); galope: 4 tempos (0, 0.25, 0.55, 0.8)
+    const gF = solveOneEquineLeg(legL.multiLegs[0]!, legL.multiLegs[1]!, 1, 0, false);
+    const gR = solveOneEquineLeg(legL.multiLegs[2]!, legL.multiLegs[3]!, 1, isRun ? 0.55 : 0.5, true);
+    lockedL = gF || gR;
+  }
+  if (legR?.multiLegs && legR.multiLegs.length >= 4) {
+    legR.hip.rotation.set(0, 0, 0);
+    const gF = solveOneEquineLeg(legR.multiLegs[0]!, legR.multiLegs[1]!, -1, isRun ? 0.22 : 0.5, false);
+    const gR = solveOneEquineLeg(legR.multiLegs[2]!, legR.multiLegs[3]!, -1, isRun ? 0.78 : 0, true);
+    lockedR = gF || gR;
+  }
+  return { chains, err: totalErr, lockedL, lockedR };
 }
 
 /** Aplica o solucionador FABRIK às 5 vértebras da cauda buscando um alvo 3D suave no espaço local da raiz caudal. */
@@ -503,20 +789,35 @@ function applyFabrikToTail(
   return { error: sol.error, worldTarget: [worldPt.x, worldPt.y, worldPt.z] };
 }
 
-function supportsTwoBoneLegs(profile: LocomotionProfile): boolean {
-  return (
-    profile === 'humanoide' ||
-    profile === 'ave' ||
-    profile === 'macaco' ||
-    profile === 'quadrupede' ||
-    profile === 'palafita' ||
-    profile === 'mola' ||
-    profile === 'voo_alado' ||
-    profile === 'aquatico'
-  );
+/** True apenas quando o rig de perna tem uma cadeia 2-Bone articulada compatível (joelho/tornozelo reais, nunca rodas/tanque/flutuante/cobra/tentáculos/sereia). */
+function supportsTwoBoneLegChain(ctx: RigContext): boolean {
+  const loc = ctx.locomotion;
+  if (
+    loc === 'esteira' ||
+    loc === 'rodas' ||
+    loc === 'monoroda' ||
+    loc === 'flutuante' ||
+    loc === 'anel_orbital' ||
+    loc === 'pods_flutuantes' ||
+    loc === 'aranha' ||
+    loc === 'centopeia' ||
+    loc === 'centauro' ||
+    loc === 'tentaculos' ||
+    loc === 'cauda_cobra' ||
+    loc === 'sereia' ||
+    loc === 'espiral_energia'
+  ) {
+    return false;
+  }
+  return true;
 }
 
-interface IkPlan {
+/** Perfis que operam em suspensão aérea ou aquática (NUNCA travam os pés no chão!). */
+function isAerialOrAquaticProfile(profile: LocomotionProfile): boolean {
+  return profile === 'voo_alado' || profile === 'foguete' || profile === 'flutuante' || profile === 'aquatico';
+}
+
+export interface IkPlan {
   readonly footL?: FootIkTarget;
   readonly footR?: FootIkTarget;
   readonly handL?: HandIkTarget;
@@ -524,7 +825,11 @@ interface IkPlan {
   readonly tailTarget?: Vec3;
   readonly tailWeight: number;
   readonly pelvisOffset: Vec3;
+  /** Inclinação sagital (pitch X) da pelve — essencial para voo, nado horizontal, aves e símios! */
+  readonly pelvisPitch: number;
   readonly pelvisYaw: number;
+  /** Inclinação lateral (roll Z) da pelve — essencial para curvas de voo, patinação de rodas e nado! */
+  readonly pelvisRoll: number;
   readonly spinePitch: number;
   readonly spineYaw: number;
   readonly headPitch: number;
@@ -532,236 +837,698 @@ interface IkPlan {
   readonly stepPulseL: number;
   readonly stepPulseR: number;
   readonly airHeight: number;
+  /** Quando true, mantém a pose base de tronco/pelve/pernas especiais da espécie e sobrepõe apenas IK refinado nos braços/cauda/modulação. */
+  readonly preserveSpeciesLowerBody?: boolean;
+  /** Indica apoio de nós dos dedos (knuckle-walk de símio) nos braços. */
+  readonly knuckleWalk?: boolean;
+}
+
+/** Gera alvos IK específicos para braços em ação (combate, disparo, defesa, investida) adaptados à espécie e peso. */
+function buildActionArmsIk(
+  animId: AnimationId,
+  time: number,
+  ctx: RigContext,
+  wf: WeightIkFactors,
+  airborne: boolean,
+): { handL: HandIkTarget; handR: HandIkTarget; spineYaw: number; pelvisYaw: number; spinePitchBoost: number; pelvisZ: number } {
+  const lp = ctx.locomotionProfile;
+  const isQuad = lp === 'quadrupede' && !airborne;
+  const isApe = lp === 'macaco';
+  const isSpider = lp === 'aranha' || lp === 'centopeia';
+  const isAquatic = lp === 'aquatico';
+  const torque = wf.recoilScale;
+
+  if (animId === 'combate') {
+    const cyc = (time * 1.15 * wf.speed) % 1;
+    const swing = Math.sin(cyc * Math.PI * 2);
+    const lunge = Math.max(0, Math.sin(cyc * Math.PI * 2 - 0.4));
+    if (isQuad) {
+      return {
+        handL: { offset: [0.04, 0.02 + lunge * 0.28, 0.08 + lunge * 0.26], pole: [0.08, -0.25, -0.5], weight: 1, grounded: lunge < 0.14 },
+        handR: { offset: [-0.04, 0.02, 0.04], pole: [-0.08, -0.3, -0.5], weight: 1, grounded: true },
+        spineYaw: lunge * 0.24 * torque,
+        pelvisYaw: -0.1 + lunge * 0.16,
+        spinePitchBoost: -0.06 * lunge,
+        pelvisZ: lunge * 0.06,
+      };
+    }
+    if (isApe) {
+      // Golpe duplo martelo de gorila (esmagamento descendente com braços longos!)
+      const slam = Math.sin(cyc * Math.PI * 2);
+      const liftY = 0.48 + slam * 0.28;
+      const reachZ = 0.34 + Math.max(0, -slam) * 0.24;
+      return {
+        handL: { offset: [0.16, liftY, reachZ], pole: [0.42, 0.05, -0.35], weight: 1 },
+        handR: { offset: [-0.16, liftY, reachZ], pole: [-0.42, 0.05, -0.35], weight: 1 },
+        spineYaw: swing * 0.18 * torque,
+        pelvisYaw: swing * 0.1,
+        spinePitchBoost: -slam * 0.22 * torque,
+        pelvisZ: Math.max(0, -slam) * 0.08,
+      };
+    }
+    if (isSpider) {
+      // Pinças/pedipalpos atacando em tesoura alternada à frente
+      return {
+        handL: { offset: [0.12 - lunge * 0.14, 0.34 + swing * 0.08, 0.36 + lunge * 0.24], pole: [0.4, -0.1, -0.35], weight: 0.95 },
+        handR: { offset: [-0.12 + lunge * 0.14, 0.34 - swing * 0.08, 0.36 + (1 - lunge) * 0.2], pole: [-0.4, -0.1, -0.35], weight: 0.95 },
+        spineYaw: swing * 0.14,
+        pelvisYaw: 0,
+        spinePitchBoost: 0.06,
+        pelvisZ: lunge * 0.05,
+      };
+    }
+    const slashX = -0.12 + swing * 0.28 * torque;
+    const slashY = 0.28 + Math.cos(cyc * Math.PI * 2) * 0.22;
+    const slashZ = 0.26 + lunge * 0.34;
+    return {
+      handL: { offset: [0.14, 0.28 - lunge * 0.06, 0.26 + (1 - lunge) * 0.08], pole: [0.35, -0.15, -0.4], weight: 0.95 },
+      handR: { offset: [slashX, slashY, slashZ], pole: [-0.36, -0.1, -0.42], weight: 1 },
+      spineYaw: (-0.18 + lunge * 0.44) * torque,
+      pelvisYaw: -0.22 + lunge * 0.34,
+      spinePitchBoost: 0.08 + lunge * 0.08,
+      pelvisZ: lunge * 0.06,
+    };
+  }
+
+  if (animId === 'disparar') {
+    const recoilL = Math.max(0, Math.sin(time * 7.2 * wf.speed)) ** 3;
+    const recoilR = Math.max(0, Math.sin(time * 7.2 * wf.speed + Math.PI)) ** 3;
+    const aimL = ctx.rangedLeft !== 'none';
+    const aimR = ctx.rangedRight !== 'none';
+    const recDamp = 1 / Math.max(0.75, torque);
+    return {
+      handL: isQuad
+        ? { offset: [0.02, 0.02, 0.02], pole: [0.05, -0.3, -0.5], weight: 1, grounded: true }
+        : aimL
+          ? { offset: [0.04, 0.44 + recoilL * 0.06 * recDamp, 0.48 - recoilL * 0.11 * recDamp], pole: [0.28, -0.25, -0.35], weight: 1 }
+          : { offset: [0.12, 0.24, 0.22], pole: [0.28, -0.2, -0.45], weight: 0.9 },
+      handR: isQuad
+        ? { offset: [-0.02, 0.02, 0.02], pole: [-0.05, -0.3, -0.5], weight: 1, grounded: true }
+        : aimR
+          ? { offset: [-0.04, 0.44 + recoilR * 0.06 * recDamp, 0.48 - recoilR * 0.11 * recDamp], pole: [-0.28, -0.25, -0.35], weight: 1 }
+          : { offset: [-0.12, 0.24, 0.22], pole: [-0.28, -0.2, -0.45], weight: 0.9 },
+      spineYaw: 0,
+      pelvisYaw: aimR && !aimL ? -0.16 : aimL && !aimR ? 0.16 : 0,
+      spinePitchBoost: -0.04 - (recoilL + recoilR) * 0.05 * recDamp,
+      pelvisZ: -(recoilL + recoilR) * 0.028 * recDamp,
+    };
+  }
+
+  if (animId === 'defesa') {
+    const brace = Math.sin(time * 2.1 * wf.speed) * 0.015;
+    return {
+      handL: isQuad
+        ? { offset: [0.04, 0.03, 0.04], pole: [0.06, -0.3, -0.5], weight: 1, grounded: true }
+        : { offset: [-0.04, 0.36 + brace, 0.34], pole: [0.36, -0.12, -0.25], weight: 1 },
+      handR: isQuad
+        ? { offset: [-0.04, 0.03, 0.04], pole: [-0.06, -0.3, -0.5], weight: 1, grounded: true }
+        : { offset: [0.04, 0.32 - brace, 0.3], pole: [-0.36, -0.12, -0.25], weight: 1 },
+      spineYaw: -0.14,
+      pelvisYaw: 0.22,
+      spinePitchBoost: 0.12,
+      pelvisZ: -0.02,
+    };
+  }
+
+  // 'investida' ou 'ataque_cauda'
+  const rush = Math.max(0, Math.sin(time * 4.5 * wf.speed));
+  return {
+    handL: isQuad
+      ? { offset: [0.03, 0.02, -0.04], pole: [0.06, -0.3, -0.5], weight: 1, grounded: true }
+      : isAquatic
+        ? { offset: [0.24, 0.14, -0.12 - rush * 0.14], pole: [0.38, -0.1, -0.5], weight: 0.9 }
+        : { offset: [0.16, 0.18, -0.1 - rush * 0.12], pole: [0.3, -0.2, -0.5], weight: 0.9 },
+    handR: isQuad
+      ? { offset: [-0.03, 0.02, -0.04], pole: [-0.06, -0.3, -0.5], weight: 1, grounded: true }
+      : isAquatic
+        ? { offset: [-0.24, 0.14, -0.12 - rush * 0.14], pole: [-0.38, -0.1, -0.5], weight: 0.9 }
+        : { offset: [-0.16, 0.18, -0.1 - rush * 0.12], pole: [-0.3, -0.2, -0.5], weight: 0.9 },
+    spineYaw: 0,
+    pelvisYaw: 0,
+    spinePitchBoost: 0.14 + rush * 0.22,
+    pelvisZ: rush * 0.14,
+  };
 }
 
 /**
- * Gera os alvos 3D no espaço do corpo (pés travados no chão, mãos/armas, cauda FABRIK e pelve)
- * para qualquer `AnimationId` e `RigContext` no motor IK.
+ * Gera os alvos 3D no espaço do corpo (pés, patas, mãos/armas, cauda FABRIK e pelve)
+ * adaptados à ESPÉCIE (`LocomotionProfile`), ao PESO (`weightPhysics`) e ao MEIO (solo, ar, água)!
  */
 export function computeIkTargets(animId: AnimationId, time: number, ctx: RigContext): IkPlan {
   const lp = ctx.locomotionProfile;
-  const spd = ctx.weightPhysics?.animSpeedMultiplier ?? 1;
-  const jmp = ctx.weightPhysics?.jumpHeightMultiplier ?? 1;
-  const isQuad = lp === 'quadrupede';
-  const isStilt = lp === 'palafita';
-  const isBird = lp === 'ave';
-  const hasLegs = supportsTwoBoneLegs(lp);
+  const wf = computeWeightIkFactors(ctx);
+  const hasTwoBoneLegs = supportsTwoBoneLegChain(ctx);
 
-  // Frequências e amplitudes calibradas por perfil para IK orgânico e responsivo
-  const walkFreq = (isStilt ? 0.85 : isQuad ? 1.15 : 0.95) * spd;
-  const runFreq = (isStilt ? 1.45 : isQuad ? 1.75 : 1.55) * spd;
+  // =========================================================================
+  // 1. VOO REAL (animId === 'voo' OU perfis aéreos voo_alado / foguete / flutuante)
+  //    NUNCA trava pés no chão! Preserva altitude, inclinação aerodinâmica, banking e peso!
+  // =========================================================================
+  if (animId === 'voo' || lp === 'voo_alado' || lp === 'foguete' || lp === 'flutuante') {
+    const isJet = lp === 'foguete' || ctx.flightMode === 'foguete';
+    const isSprint = animId === 'correr' || animId === 'investida';
+    const isCruise = animId === 'caminhar' || animId === 'voo';
+    const isHoverIdle = animId === 'parado' || animId === 'defesa';
+    const flapFreq = (isSprint ? 5.6 : isCruise ? 4.2 : 2.8) * wf.speed;
+    const flapWave = Math.sin(time * flapFreq);
+    const bank = Math.sin(time * (isSprint ? 2.4 : 1.55) * wf.speed);
 
-  if (animId === 'parado') {
-    const breath = Math.sin(time * 2.0);
-    const sway = Math.sin(time * 1.1);
-    const footSpreadX = isStilt ? 0.035 : 0.015;
-    const footStanceY = isStilt ? 0.008 : 0.028; // ligeira flexão natural dos joelhos em IK!
+    const baseAlt =
+      animId === 'voo'
+        ? 0.44
+        : isSprint
+          ? 0.4
+          : isCruise
+            ? 0.3
+            : animId === 'pular'
+              ? 0.52
+              : 0.18;
+    const alt = Math.max(0.1, baseAlt * wf.flightLiftScale + flapWave * (isJet ? 0.035 : 0.065) * wf.flightLiftScale);
+    const forwardPitch =
+      isSprint ? 0.56 : animId === 'voo' ? (isJet ? 0.46 : 0.34) : isCruise ? 0.32 : isHoverIdle ? 0.1 : 0.22;
+    const bankRoll = -bank * (isSprint ? 0.26 : isCruise ? 0.16 : 0.07) * (1 - wf.heavy * 0.25);
+
+    const actionArms =
+      animId === 'combate' || animId === 'disparar' || animId === 'defesa' || animId === 'investida'
+        ? buildActionArmsIk(animId, time, ctx, wf, true)
+        : null;
+
+    // Pernas aerodinâmicas retraídas no ar (grounded: FALSE sempre!)
+    const tuckY = isSprint ? 0.22 : isCruise ? 0.16 : 0.1;
+    const trailZ = isSprint ? -0.26 : isCruise ? -0.18 : -0.08;
+    const legFlutter = Math.sin(time * flapFreq * 0.5) * 0.04;
+    const quadDragonAir = lp === 'quadrupede';
+
+    const defaultHandL: HandIkTarget = quadDragonAir
+      ? { offset: [0.06, 0.18 + legFlutter, -0.14], pole: [0.12, -0.2, -0.6], weight: 0.9, grounded: false }
+      : {
+          offset: [0.22 + bank * 0.03, 0.22 + flapWave * 0.05, isSprint ? -0.14 : 0.1],
+          pole: [0.36, -0.15, -0.5],
+          weight: 0.88,
+        };
+    const defaultHandR: HandIkTarget = quadDragonAir
+      ? { offset: [-0.06, 0.18 - legFlutter, -0.14], pole: [-0.12, -0.2, -0.6], weight: 0.9, grounded: false }
+      : {
+          offset: [-0.22 + bank * 0.03, 0.22 - flapWave * 0.05, isSprint ? -0.14 : 0.1],
+          pole: [-0.36, -0.15, -0.5],
+          weight: 0.88,
+        };
+
     return {
-      ...(hasLegs
+      ...(hasTwoBoneLegs
         ? {
-            footL: { offset: [footSpreadX, footStanceY, isQuad ? 0.01 : 0.03], grounded: true, weight: 1, levelAnkle: 1 },
-            footR: { offset: [-footSpreadX, footStanceY, isQuad ? -0.01 : -0.02], grounded: true, weight: 1, levelAnkle: 1 },
+            footL: { offset: [0.05, tuckY + legFlutter, trailZ], grounded: false, weight: 0.9, levelAnkle: 0.15 },
+            footR: { offset: [-0.05, tuckY * 0.78 - legFlutter, trailZ - 0.06], grounded: false, weight: 0.9, levelAnkle: 0.15 },
           }
         : {}),
+      handL: actionArms?.handL ?? defaultHandL,
+      handR: actionArms?.handR ?? defaultHandR,
+      tailTarget: [bank * 0.22, -0.06 + flapWave * 0.09, -0.54],
+      tailWeight: 0.92,
+      pelvisOffset: [bank * (isSprint ? 0.09 : 0.05), alt, actionArms?.pelvisZ ?? 0],
+      pelvisPitch: forwardPitch,
+      pelvisYaw: (actionArms?.pelvisYaw ?? 0) - bank * 0.1,
+      pelvisRoll: bankRoll,
+      spinePitch: (actionArms?.spinePitchBoost ?? 0.1) + (isSprint ? 0.12 : 0.04),
+      spineYaw: actionArms?.spineYaw ?? bank * 0.08,
+      headPitch: -forwardPitch * 0.78,
+      headYaw: bank * 0.14,
+      stepPulseL: 0,
+      stepPulseR: 0,
+      airHeight: clamp(alt / 0.55, 0.25, 1),
+      preserveSpeciesLowerBody: !hasTwoBoneLegs,
+    };
+  }
+
+  // =========================================================================
+  // 2. NADO AQUÁTICO REAL (lp === 'aquatico': tubarão hidrojato, sereia, nadador)
+  //    NUNCA trava pés no chão! Inclinação hidrodinâmica horizontal, ondulação lateral e propulsão caudal!
+  // =========================================================================
+  if (lp === 'aquatico') {
+    const isSprint = animId === 'correr' || animId === 'investida';
+    const isSwim = animId === 'caminhar' || isSprint;
+    const isJump = animId === 'pular';
+    const swimFreq = (isSprint ? 5.8 : isSwim ? 3.8 : 2.1) * wf.speed;
+    const wave = Math.sin(time * swimFreq);
+    const cosW = Math.cos(time * swimFreq);
+    const buoyancyY =
+      (isJump ? 0.34 * Math.max(0, Math.sin(time * 3.8 * wf.speed)) + 0.1 : isSprint ? 0.16 : isSwim ? 0.14 : 0.1) *
+      wf.flightLiftScale;
+    const torpedoPitch = isSprint ? 0.68 : isSwim ? 0.5 : animId === 'defesa' ? 0.14 : 0.22;
+
+    const actionArms =
+      animId === 'combate' || animId === 'disparar' || animId === 'defesa' || animId === 'investida'
+        ? buildActionArmsIk(animId, time, ctx, wf, true)
+        : null;
+
+    // Pernas em batida hidrodinâmica alternada (flutter-kick), nunca travadas no chão!
+    const kickAmp = (isSprint ? 0.22 : isSwim ? 0.16 : 0.06) * wf.strideScale;
+    const strokeL = Math.sin(time * swimFreq * 0.5);
+    const defaultHandL: HandIkTarget = {
+      offset: [0.22 + Math.max(0, strokeL) * 0.08, 0.18 + cosW * 0.05, isSprint ? -0.14 : 0.04 + strokeL * 0.16],
+      pole: [0.42, -0.05, -0.45],
+      weight: 0.9,
+    };
+    const defaultHandR: HandIkTarget = {
+      offset: [-0.22 - Math.max(0, -strokeL) * 0.08, 0.18 - cosW * 0.05, isSprint ? -0.14 : 0.04 - strokeL * 0.16],
+      pole: [-0.42, -0.05, -0.45],
+      weight: 0.9,
+    };
+
+    return {
+      ...(hasTwoBoneLegs
+        ? {
+            footL: { offset: [0.05, 0.14 + wave * kickAmp * 0.65, -0.22 + wave * kickAmp], grounded: false, weight: 0.92, levelAnkle: 0.1 },
+            footR: { offset: [-0.05, 0.14 - wave * kickAmp * 0.65, -0.22 - wave * kickAmp], grounded: false, weight: 0.92, levelAnkle: 0.1 },
+          }
+        : {}),
+      handL: actionArms?.handL ?? defaultHandL,
+      handR: actionArms?.handR ?? defaultHandR,
+      tailTarget: [wave * (isSprint ? 0.44 : 0.3), -0.02 + cosW * 0.06, -0.52],
+      tailWeight: 0.98,
+      pelvisOffset: [wave * (isSprint ? 0.06 : 0.035), buoyancyY + Math.sin(time * 2.1 * wf.speed) * 0.03, actionArms?.pelvisZ ?? 0],
+      pelvisPitch: torpedoPitch,
+      pelvisYaw: (actionArms?.pelvisYaw ?? 0) - wave * (isSprint ? 0.24 : 0.15),
+      pelvisRoll: wave * (isSprint ? 0.18 : 0.1),
+      spinePitch: (actionArms?.spinePitchBoost ?? 0.06) + (isSprint ? 0.1 : 0),
+      spineYaw: (actionArms?.spineYaw ?? 0) + wave * (isSprint ? 0.28 : 0.18),
+      headPitch: -torpedoPitch * 0.72,
+      headYaw: -wave * 0.14,
+      stepPulseL: 0,
+      stepPulseR: 0,
+      airHeight: clamp(buoyancyY / 0.45, 0.18, 0.85),
+      preserveSpeciesLowerBody: !hasTwoBoneLegs,
+    };
+  }
+
+  // =========================================================================
+  // 3. RODAS & MONORRODA (`rodas`) + TANQUE (`tanque`)
+  //    Preserva rodas girando continuamente (`wheelSpin`) ou lagartas, aplica suspensão por peso e 2-Bone IK completo nos braços!
+  // =========================================================================
+  if (lp === 'rodas' || lp === 'tanque') {
+    const isWheels = lp === 'rodas';
+    const isRun = animId === 'correr' || animId === 'investida';
+    const isWalk = animId === 'caminhar';
+    const isJump = animId === 'pular';
+    const carve = Math.sin(time * (isRun ? 4.4 : 2.5) * wf.speed);
+    const rumble = Math.sin(time * (isRun ? 24 : 15)) * (isWheels ? 0.004 : 0.007);
+
+    let yOff = wf.squatDrop * 0.6 + rumble;
+    let air = 0;
+    if (isJump) {
+      const cyc = (time * 0.74 * wf.speed) % 1;
+      if (cyc < 0.22) yOff -= Math.sin((cyc / 0.22) * Math.PI) * 0.11;
+      else if (cyc < 0.76) {
+        const s = (cyc - 0.22) / 0.54;
+        air = 4 * s * (1 - s);
+        yOff += air * (isWheels ? 0.42 : 0.22) * wf.jumpScale;
+      } else {
+        yOff -= Math.sin(((cyc - 0.76) / 0.24) * Math.PI) * 0.12 * wf.recoilScale;
+      }
+    }
+
+    const actionArms =
+      animId === 'combate' || animId === 'disparar' || animId === 'defesa' || animId === 'investida'
+        ? buildActionArmsIk(animId, time, ctx, wf, false)
+        : null;
+
+    const leanPitch = isWheels ? (isRun ? 0.28 : isWalk ? 0.14 : 0.04) : isRun ? 0.1 : 0.03;
+    const roll = isWheels && (isWalk || isRun) ? -carve * (isRun ? 0.22 : 0.13) : 0;
+
+    return {
+      handL:
+        actionArms?.handL ??
+        (isWheels && (isWalk || isRun)
+          ? { offset: [0.16, 0.18 + Math.abs(carve) * 0.05, isRun ? -0.18 : 0.04 - carve * 0.18], pole: [0.32, -0.18, -0.5], weight: 0.92 }
+          : { offset: [0.1, 0.18 + rumble * 2, 0.16], pole: [0.28, -0.22, -0.45], weight: 0.9 }),
+      handR:
+        actionArms?.handR ??
+        (isWheels && (isWalk || isRun)
+          ? { offset: [-0.16, 0.18 + Math.abs(carve) * 0.05, isRun ? -0.18 : 0.04 + carve * 0.18], pole: [-0.32, -0.18, -0.5], weight: 0.92 }
+          : { offset: [-0.1, 0.18 - rumble * 2, 0.16], pole: [-0.28, -0.22, -0.45], weight: 0.9 }),
+      tailTarget: [carve * 0.22, 0.05 + air * 0.1, -0.5],
+      tailWeight: 0.88,
+      pelvisOffset: [isWheels && (isWalk || isRun) ? carve * (isRun ? 0.1 : 0.06) : 0, yOff, actionArms?.pelvisZ ?? 0],
+      pelvisPitch: leanPitch,
+      pelvisYaw: (actionArms?.pelvisYaw ?? 0) - (isWheels && (isWalk || isRun) ? carve * 0.12 : 0),
+      pelvisRoll: roll,
+      spinePitch: (actionArms?.spinePitchBoost ?? 0.06) + leanPitch * 0.45,
+      spineYaw: (actionArms?.spineYaw ?? 0) + (isWheels && (isWalk || isRun) ? carve * 0.12 : 0),
+      headPitch: -leanPitch * 0.85,
+      headYaw: isWheels && (isWalk || isRun) ? -carve * 0.08 : Math.sin(time * 0.9) * 0.14,
+      stepPulseL: 0,
+      stepPulseR: 0,
+      airHeight: air,
+      preserveSpeciesLowerBody: true,
+    };
+  }
+
+  // =========================================================================
+  // 4. ARANHA / ESCORPIÃO (`aranha`), CENTOPEIA (`centopeia`), CENTAURO (`centauro`),
+  //    POLVO (`tentaculos`) e COBRA (`cobra`)
+  // =========================================================================
+  if (lp === 'aranha' || lp === 'centopeia' || lp === 'centauro' || lp === 'tentaculos' || lp === 'cobra') {
+    const isRun = animId === 'correr' || animId === 'investida';
+    const isWalk = animId === 'caminhar';
+    const isJump = animId === 'pular';
+    const freq = (isRun ? 1.85 : isWalk ? 1.2 : 0.7) * wf.speed;
+    const phase = time * freq * Math.PI * 2;
+    const actionArms =
+      animId === 'combate' || animId === 'disparar' || animId === 'defesa' || animId === 'investida'
+        ? buildActionArmsIk(animId, time, ctx, wf, false)
+        : null;
+
+    let yOff = wf.squatDrop * (lp === 'cobra' ? 0 : 0.75);
+    let air = 0;
+    if (isJump) {
+      const cyc = (time * 0.72 * wf.speed) % 1;
+      if (cyc < 0.22) yOff -= Math.sin((cyc / 0.22) * Math.PI) * 0.12;
+      else if (cyc < 0.78) {
+        const s = (cyc - 0.22) / 0.56;
+        air = 4 * s * (1 - s);
+        yOff += air * (lp === 'centauro' ? 0.52 : 0.36) * wf.jumpScale;
+      } else {
+        yOff -= Math.sin(((cyc - 0.78) / 0.22) * Math.PI) * 0.11 * wf.recoilScale;
+      }
+    } else if (lp === 'tentaculos') {
+      yOff += 0.06 + Math.sin(phase * 0.5) * 0.035 * wf.flightLiftScale;
+    } else if (lp === 'centauro' && (isWalk || isRun)) {
+      yOff += Math.max(0, Math.cos(phase)) * (isRun ? 0.065 : 0.025) * wf.jumpScale - 0.03;
+    } else if (lp === 'aranha' && (isWalk || isRun)) {
+      yOff += Math.sin(phase * 2) * 0.012 - 0.015;
+    }
+
+    const isScorpion = ctx.tailAttackKind === 'escorpiao';
+    const tailStrike = animId === 'ataque_cauda' ? Math.sin(time * 7.2 * wf.speed) : 0;
+    const tailTarget: Vec3 =
+      animId === 'ataque_cauda' && isScorpion
+        ? [0, 0.48 + Math.max(0, tailStrike) * 0.2, -0.04 + Math.max(0, tailStrike) * 0.38]
+        : animId === 'ataque_cauda'
+          ? [tailStrike * 0.48, 0.14 + Math.abs(tailStrike) * 0.12, -0.26 + Math.max(0, tailStrike) * 0.24]
+          : isScorpion
+            ? [Math.sin(phase * 0.5) * 0.08, 0.42 + Math.cos(phase) * 0.05, -0.22]
+            : [Math.sin(phase * 0.6) * 0.22, 0.08 + Math.cos(phase) * 0.04, -0.48];
+
+    const spiderGuard = lp === 'aranha' || lp === 'centopeia';
+    const defaultHandL: HandIkTarget = spiderGuard
+      ? { offset: [0.14, 0.26 + Math.sin(phase) * 0.04, 0.28], pole: [0.38, -0.1, -0.35], weight: 0.92 }
+      : {
+          offset: [0.1, 0.18 + Math.max(0, Math.sin(phase)) * 0.06, 0.14 - Math.cos(phase) * (isRun ? 0.24 : 0.14)],
+          pole: [0.3, -0.2, -0.45],
+          weight: 0.92,
+        };
+    const defaultHandR: HandIkTarget = spiderGuard
+      ? { offset: [-0.14, 0.26 - Math.sin(phase) * 0.04, 0.28], pole: [-0.38, -0.1, -0.35], weight: 0.92 }
+      : {
+          offset: [-0.1, 0.18 + Math.max(0, -Math.sin(phase)) * 0.06, 0.14 + Math.cos(phase) * (isRun ? 0.24 : 0.14)],
+          pole: [-0.3, -0.2, -0.45],
+          weight: 0.92,
+        };
+
+    return {
+      handL: actionArms?.handL ?? defaultHandL,
+      handR: actionArms?.handR ?? defaultHandR,
+      tailTarget,
+      tailWeight: animId === 'ataque_cauda' ? 1 : 0.9,
+      pelvisOffset: [lp === 'cobra' ? Math.sin(phase * 0.5) * 0.03 : 0, yOff, actionArms?.pelvisZ ?? 0],
+      // Cobra SEMPRE mantém pelvisPitch = 0 no solo (zero penetração da cauda no piso!)
+      pelvisPitch: lp === 'cobra' ? 0 : lp === 'centauro' && isRun ? 0.1 + Math.sin(phase) * 0.06 : 0.04,
+      pelvisYaw: actionArms?.pelvisYaw ?? (lp === 'cobra' ? Math.cos(phase * 0.5) * 0.08 : 0),
+      pelvisRoll: lp === 'centauro' && isWalk ? Math.sin(phase) * 0.04 : 0,
+      spinePitch: (actionArms?.spinePitchBoost ?? 0.06) + (lp === 'centauro' && isRun ? 0.14 : 0),
+      spineYaw: actionArms?.spineYaw ?? (lp === 'centauro' ? -Math.cos(phase) * 0.14 : Math.sin(phase * 0.5) * 0.08),
+      headPitch: -0.06,
+      headYaw: Math.sin(time * 1.1) * 0.16,
+      stepPulseL: 0,
+      stepPulseR: 0,
+      airHeight: air,
+      preserveSpeciesLowerBody: lp === 'cobra' || lp === 'tentaculos' || lp === 'centopeia',
+    };
+  }
+
+  // =========================================================================
+  // 5. ESPÉCIES TERRESTRES COM CADEIAS 2-BONE REAIS:
+  //    `humanoide`, `ave`, `macaco`, `quadrupede`, `palafita`, `mola`
+  //    Todas com trava no solo, geometria anatômica própria e física de peso!
+  // =========================================================================
+  const isQuad = lp === 'quadrupede';
+  const isBird = lp === 'ave';
+  const isApe = lp === 'macaco';
+  const isStilt = lp === 'palafita';
+  const isSpring = lp === 'mola';
+
+  // Cadências e características anatômicas próprias por espécie moduladas pelo peso (`wf`)
+  const walkFreq = (isStilt ? 0.85 : isSpring ? 1.05 : isBird ? 1.25 : isQuad ? 1.15 : isApe ? 0.92 : 0.95) * wf.speed;
+  const runFreq = (isStilt ? 1.45 : isSpring ? 1.55 : isBird ? 2.05 : isQuad ? 1.75 : isApe ? 1.48 : 1.55) * wf.speed;
+
+  // Postura base sagital por espécie (aves inclinam à frente, símios corcundas/agachados, pesados dobram mais o tronco)
+  const speciesPelvisPitch = isApe ? 0.28 : isBird ? 0.18 : isQuad ? 0.03 : 0.02;
+  const weightSpineLean = wf.heavy * 0.06 + wf.overload * 0.09;
+
+  if (animId === 'parado') {
+    const breath = Math.sin(time * 2.0 * wf.speed);
+    const sway = Math.sin(time * 1.15 * wf.speed);
+    const birdSnap = isBird ? Math.sign(Math.sin(time * 1.45)) * Math.pow(Math.abs(Math.sin(time * 1.45)), 0.38) * 0.36 : 0;
+    const footSpreadX = isApe ? 0.075 : isStilt ? 0.04 : isBird ? 0.03 : 0.018;
+    const footStanceY = (isApe ? 0.075 : isStilt ? 0.008 : isBird ? 0.022 : 0.028) - wf.squatDrop * 0.85;
+
+    return {
+      footL: { offset: [footSpreadX, footStanceY, isQuad ? 0.01 : isApe ? 0.04 : 0.03], grounded: true, weight: 1, levelAnkle: 1 },
+      footR: { offset: [-footSpreadX, footStanceY, isQuad ? -0.01 : isApe ? -0.02 : -0.02], grounded: true, weight: 1, levelAnkle: 1 },
       handL: isQuad
-        ? { offset: [0.015, 0.022, 0.01], pole: [0.04, -0.35, -0.5], weight: 1, grounded: true }
-        : {
-            offset: [0.07 + sway * 0.015, 0.14 + breath * 0.018, 0.17],
-            pole: [0.25, -0.25, -0.45],
-            weight: 0.92,
-          },
+        ? { offset: [0.015, 0.02 + Math.max(0, -wf.squatDrop * 0.5), 0.01], pole: [0.04, -0.35, -0.5], weight: 1, grounded: true }
+        : isApe
+          ? { offset: [0.06, -0.06 + breath * 0.015, 0.16], pole: [0.34, -0.15, -0.4], weight: 0.95 }
+          : {
+              offset: [0.07 + sway * 0.015, 0.14 + breath * 0.018, 0.17],
+              pole: [0.25, -0.25, -0.45],
+              weight: 0.92,
+            },
       handR: isQuad
-        ? { offset: [-0.015, 0.022, 0.01], pole: [-0.04, -0.35, -0.5], weight: 1, grounded: true }
-        : {
-            offset: [-0.07 + sway * 0.015, 0.14 - breath * 0.015, 0.18],
-            pole: [-0.25, -0.25, -0.45],
-            weight: 0.92,
-          },
-      tailTarget: [Math.sin(time * 1.6) * 0.16, 0.04 + Math.cos(time * 2.1) * 0.05, -0.46],
-      tailWeight: 0.85,
-      pelvisOffset: [sway * 0.018, -footStanceY + breath * 0.01, 0],
+        ? { offset: [-0.015, 0.02 + Math.max(0, -wf.squatDrop * 0.5), 0.01], pole: [-0.04, -0.35, -0.5], weight: 1, grounded: true }
+        : isApe
+          ? { offset: [-0.06, -0.06 - breath * 0.015, 0.15], pole: [-0.34, -0.15, -0.4], weight: 0.95 }
+          : {
+              offset: [-0.07 + sway * 0.015, 0.14 - breath * 0.015, 0.18],
+              pole: [-0.25, -0.25, -0.45],
+              weight: 0.92,
+            },
+      tailTarget: isApe
+        ? [sway * 0.24, 0.28 + Math.cos(time * 1.8) * 0.08, -0.36]
+        : isBird
+          ? [0, 0.16 + breath * 0.04, -0.42]
+          : [Math.sin(time * 1.6) * 0.16, 0.04 + Math.cos(time * 2.1) * 0.05, -0.46],
+      tailWeight: 0.88,
+      pelvisOffset: [sway * (isApe ? 0.028 : 0.018), -footStanceY + breath * 0.01, 0],
+      pelvisPitch: speciesPelvisPitch,
       pelvisYaw: sway * 0.04,
-      spinePitch: breath * 0.025 + (isBird ? 0.08 : 0),
+      pelvisRoll: -sway * (isApe ? 0.05 : 0.025),
+      spinePitch: breath * 0.025 + weightSpineLean + (isApe ? 0.14 : isBird ? 0.08 : 0),
       spineYaw: -sway * 0.03,
-      headPitch: -breath * 0.02,
-      headYaw: Math.sin(time * 0.85) * 0.22,
+      headPitch: -(speciesPelvisPitch + weightSpineLean) * 0.72 - breath * 0.02,
+      headYaw: isBird ? birdSnap : Math.sin(time * 0.85) * 0.22,
       stepPulseL: 0,
       stepPulseR: 0,
       airHeight: 0,
+      knuckleWalk: isApe,
     };
   }
 
   if (animId === 'caminhar') {
     const cycL = (time * walkFreq) % 1;
     const cycR = (time * walkFreq + 0.5) % 1;
-    const strideZ = isStilt ? 0.21 : isQuad ? 0.24 : isBird ? 0.25 : 0.27;
-    const stepH = isStilt ? 0.15 : isQuad ? 0.12 : 0.14;
-    const duty = isStilt ? 0.62 : 0.58;
-    const fL = evaluateFootLockCycle(cycL, duty, strideZ, stepH, isStilt ? 0.04 : 0.015);
-    const fR = evaluateFootLockCycle(cycR, duty, strideZ, stepH, isStilt ? -0.04 : -0.015);
+    const baseStride = isStilt ? 0.21 : isSpring ? 0.22 : isQuad ? 0.24 : isBird ? 0.26 : isApe ? 0.23 : 0.27;
+    const baseStepH = isStilt ? 0.15 : isSpring ? 0.2 : isQuad ? 0.12 : isBird ? 0.17 : isApe ? 0.11 : 0.14;
+    const strideZ = baseStride * wf.strideScale;
+    const stepH = baseStepH * wf.stepHeightScale;
+    const duty = clamp((isStilt ? 0.62 : isSpring ? 0.46 : isBird ? 0.54 : 0.58) + wf.dutyBoost, 0.36, 0.8);
+    const latX = isApe ? 0.075 : isStilt ? 0.042 : isBird ? 0.032 : 0.016;
 
-    // Pulso de passo quando o pé acabou de plantar (início do stance)
+    const fL = evaluateFootLockCycle(cycL, duty, strideZ, stepH, latX);
+    const fR = evaluateFootLockCycle(cycR, duty, strideZ, stepH, -latX);
     const stepPulseL = cycL < 0.09 ? 1 - cycL / 0.09 : 0;
     const stepPulseR = cycR < 0.09 ? 1 - cycR / 0.09 : 0;
 
-    // Pata dianteira em trote diagonal (oposta à traseira do mesmo lado)
-    const qForeL = evaluateFootLockCycle(cycR, 0.58, 0.23, 0.11, 0.015);
-    const qForeR = evaluateFootLockCycle(cycL, 0.58, 0.23, 0.11, -0.015);
+    // Quadrúpede: trote diagonal (pata dianteira oposta à traseira); Símio: knuckle-walk alternado tocando o solo!
+    const qForeL = evaluateFootLockCycle(cycR, duty, strideZ * 0.94, stepH * 0.92, isApe ? 0.07 : 0.015);
+    const qForeR = evaluateFootLockCycle(cycL, duty, strideZ * 0.94, stepH * 0.92, isApe ? -0.07 : -0.015);
 
     const phaseRad = time * walkFreq * Math.PI * 2;
-    const hipSwayX = Math.sin(phaseRad) * (isStilt ? 0.048 : 0.028);
-    const doubleBobY = -Math.abs(Math.sin(phaseRad)) * (isStilt ? 0.02 : 0.032) - 0.03;
+    const hipSwayX = Math.sin(phaseRad) * (isApe ? 0.052 : isStilt ? 0.048 : isBird ? 0.038 : 0.028);
+    const springBounce = isSpring ? Math.max(0, Math.cos(phaseRad * 2)) * 0.075 * wf.jumpScale : 0;
+    const doubleBobY = -Math.abs(Math.sin(phaseRad)) * (isStilt ? 0.02 : 0.032) - (isApe ? 0.07 : 0.03) + wf.squatDrop + springBounce;
+    // Cabeça de ave avança/recua estabilizada a cada passo (head-bobbing aviário real!)
+    const birdHeadBob = isBird ? Math.sin(phaseRad * 2) * 0.14 : 0;
 
     return {
-      ...(hasLegs ? { footL: fL, footR: fR } : {}),
+      footL: fL,
+      footR: fR,
       handL: isQuad
         ? { offset: qForeL.offset, pole: [0.05, -0.3, -0.55], weight: 1, grounded: qForeL.grounded }
-        : {
-            offset: [
-              isStilt ? 0.16 + Math.sin(phaseRad) * 0.03 : 0.08,
-              isStilt ? 0.22 : 0.14 + Math.max(0, Math.sin(phaseRad)) * 0.06,
-              0.1 - Math.cos(phaseRad) * 0.2,
-            ],
-            pole: [0.28, -0.2, -0.5],
-            weight: 0.9,
-          },
+        : isApe
+          ? { offset: [0.06, -0.08 + qForeL.offset[1] * 1.1, 0.16 + qForeL.offset[2]], pole: [0.36, -0.15, -0.45], weight: 0.98, grounded: qForeL.grounded }
+          : {
+              offset: [
+                isStilt ? 0.16 + Math.sin(phaseRad) * 0.03 : 0.08,
+                isStilt ? 0.22 : 0.14 + Math.max(0, Math.sin(phaseRad)) * 0.06,
+                0.1 - Math.cos(phaseRad) * 0.2 * wf.strideScale,
+              ],
+              pole: [0.28, -0.2, -0.5],
+              weight: 0.9,
+            },
       handR: isQuad
         ? { offset: qForeR.offset, pole: [-0.05, -0.3, -0.55], weight: 1, grounded: qForeR.grounded }
-        : {
-            offset: [
-              isStilt ? -0.16 + Math.sin(phaseRad) * 0.03 : -0.08,
-              isStilt ? 0.22 : 0.14 + Math.max(0, -Math.sin(phaseRad)) * 0.06,
-              0.1 + Math.cos(phaseRad) * 0.2,
-            ],
-            pole: [-0.28, -0.2, -0.5],
-            weight: 0.9,
-          },
-      tailTarget: [Math.sin(phaseRad) * 0.2, 0.06 + Math.cos(phaseRad * 2) * 0.04, -0.48],
+        : isApe
+          ? { offset: [-0.06, -0.08 + qForeR.offset[1] * 1.1, 0.16 + qForeR.offset[2]], pole: [-0.36, -0.15, -0.45], weight: 0.98, grounded: qForeR.grounded }
+          : {
+              offset: [
+                isStilt ? -0.16 + Math.sin(phaseRad) * 0.03 : -0.08,
+                isStilt ? 0.22 : 0.14 + Math.max(0, -Math.sin(phaseRad)) * 0.06,
+                0.1 + Math.cos(phaseRad) * 0.2 * wf.strideScale,
+              ],
+              pole: [-0.28, -0.2, -0.5],
+              weight: 0.9,
+            },
+      tailTarget: isApe
+        ? [Math.sin(phaseRad) * 0.24, 0.28 + Math.cos(phaseRad * 2) * 0.06, -0.38]
+        : isBird
+          ? [Math.sin(phaseRad) * 0.1, 0.16 - Math.abs(Math.sin(phaseRad)) * 0.08, -0.46]
+          : [Math.sin(phaseRad) * 0.2, 0.06 + Math.cos(phaseRad * 2) * 0.04, -0.48],
       tailWeight: 0.9,
-      pelvisOffset: [hipSwayX, doubleBobY, 0],
-      pelvisYaw: Math.cos(phaseRad) * 0.1,
-      spinePitch: (isQuad ? 0.02 : 0.08) + Math.abs(Math.sin(phaseRad)) * 0.03,
+      pelvisOffset: [hipSwayX, doubleBobY, isBird ? Math.sin(phaseRad * 2) * 0.025 : 0],
+      pelvisPitch: speciesPelvisPitch + (isApe ? 0.1 : isBird ? 0.06 : 0.03),
+      pelvisYaw: Math.cos(phaseRad) * (isApe ? 0.14 : 0.1),
+      pelvisRoll: -hipSwayX * (isApe ? 1.3 : 0.85),
+      spinePitch: (isQuad ? 0.02 : isApe ? 0.16 : isBird ? 0.1 : 0.08) + weightSpineLean + Math.abs(Math.sin(phaseRad)) * 0.03,
       spineYaw: -Math.cos(phaseRad) * 0.14,
-      headPitch: -0.04,
+      headPitch: -(speciesPelvisPitch + weightSpineLean) * 0.7 + birdHeadBob,
       headYaw: Math.cos(phaseRad) * 0.05,
       stepPulseL,
       stepPulseR,
-      airHeight: 0,
+      airHeight: isSpring ? clamp(springBounce / 0.12, 0, 0.45) : 0,
+      knuckleWalk: isApe,
     };
   }
 
   if (animId === 'correr') {
-    if (isStilt) {
-      // Pogobol IK: dois pés unidos comprimem e saltam juntos com aterrissagem amortecida!
+    if (isStilt || isSpring) {
+      // Pogobol / Molas IK: compressão elástica proporcional ao peso e salto sincronizado!
       const cyc = (time * runFreq) % 1;
       const airPhase = cyc > 0.36 ? Math.sin(((cyc - 0.36) / 0.64) * Math.PI) : 0;
       const compress = cyc <= 0.36 ? Math.sin((cyc / 0.36) * Math.PI) : 0;
-      const hopY = airPhase * 0.32 * jmp;
-      const footLift = Math.max(0, hopY * 0.35);
-      const stride = Math.sin(cyc * Math.PI * 2) * 0.1;
+      const hopY = airPhase * (isSpring ? 0.42 : 0.32) * wf.jumpScale;
+      const footLift = Math.max(0, hopY * (isSpring ? 0.42 : 0.32));
+      const stride = Math.sin(cyc * Math.PI * 2) * 0.1 * wf.strideScale;
+      const compDepth = (0.11 + wf.heavy * 0.05) * compress;
       return {
         footL: { offset: [0.05, footLift, stride], grounded: airPhase < 0.08, weight: 1, levelAnkle: 1 },
         footR: { offset: [-0.05, footLift, -stride], grounded: airPhase < 0.08, weight: 1, levelAnkle: 1 },
-        handL: { offset: [0.22, 0.26 + airPhase * 0.14, 0.12], pole: [0.35, -0.2, -0.4], weight: 0.92 },
-        handR: { offset: [-0.22, 0.26 + airPhase * 0.14, 0.12], pole: [-0.35, -0.2, -0.4], weight: 0.92 },
-        tailTarget: [0, -0.08 + airPhase * 0.22, -0.46],
+        handL: { offset: [0.22, 0.26 + airPhase * 0.16, 0.12], pole: [0.35, -0.2, -0.4], weight: 0.92 },
+        handR: { offset: [-0.22, 0.26 + airPhase * 0.16, 0.12], pole: [-0.35, -0.2, -0.4], weight: 0.92 },
+        tailTarget: [0, -0.08 + airPhase * 0.24, -0.46],
         tailWeight: 0.9,
-        pelvisOffset: [0, hopY - compress * 0.11, 0],
+        pelvisOffset: [0, hopY - compDepth + wf.squatDrop * 0.4, 0],
+        pelvisPitch: 0.06 + compress * 0.1 - airPhase * 0.06,
         pelvisYaw: 0,
-        spinePitch: 0.12 + compress * 0.14 - airPhase * 0.08,
+        pelvisRoll: 0,
+        spinePitch: 0.12 + compress * 0.14 - airPhase * 0.08 + weightSpineLean,
         spineYaw: 0,
         headPitch: -0.08,
         headYaw: 0,
         stepPulseL: cyc < 0.1 ? 1 - cyc / 0.1 : 0,
         stepPulseR: cyc < 0.1 ? 1 - cyc / 0.1 : 0,
-        airHeight: clamp(hopY / 0.34, 0, 1),
+        airHeight: clamp(hopY / 0.38, 0, 1),
       };
     }
 
     const cycL = (time * runFreq) % 1;
-    const cycR = (time * runFreq + (isQuad ? 0.18 : 0.5)) % 1;
-    const strideZ = isQuad ? 0.34 : 0.38;
-    const stepH = isQuad ? 0.2 : 0.24;
-    const duty = 0.4;
-    const fL = evaluateFootLockCycle(cycL, duty, strideZ, stepH, 0.015);
-    const fR = evaluateFootLockCycle(cycR, duty, strideZ, stepH, -0.015);
-    const qForeL = evaluateFootLockCycle((time * runFreq + 0.5) % 1, 0.4, 0.32, 0.19, 0.015);
-    const qForeR = evaluateFootLockCycle((time * runFreq + 0.68) % 1, 0.4, 0.32, 0.19, -0.015);
+    const cycR = (time * runFreq + (isQuad ? 0.18 : isApe ? 0.22 : 0.5)) % 1;
+    const strideZ = (isQuad ? 0.34 : isBird ? 0.36 : isApe ? 0.32 : 0.38) * wf.strideScale;
+    const stepH = (isQuad ? 0.2 : isBird ? 0.23 : isApe ? 0.18 : 0.24) * wf.stepHeightScale;
+    const duty = clamp(0.4 + wf.dutyBoost * 0.75, 0.3, 0.62);
+    const latX = isApe ? 0.08 : isBird ? 0.032 : 0.016;
+
+    const fL = evaluateFootLockCycle(cycL, duty, strideZ, stepH, latX);
+    const fR = evaluateFootLockCycle(cycR, duty, strideZ, stepH, -latX);
+    const qForeL = evaluateFootLockCycle((time * runFreq + 0.5) % 1, duty, strideZ * 0.94, stepH * 0.95, isApe ? 0.08 : 0.015);
+    const qForeR = evaluateFootLockCycle((time * runFreq + (isQuad ? 0.68 : 0.72)) % 1, duty, strideZ * 0.94, stepH * 0.95, isApe ? -0.08 : -0.015);
 
     const phaseRad = time * runFreq * Math.PI * 2;
-    const airBounce = Math.max(0, Math.cos(phaseRad * 2)) * 0.065 * jmp;
+    const airBounce = Math.max(0, Math.cos(phaseRad * (isQuad || isApe ? 1 : 2))) * 0.068 * wf.jumpScale;
     const stepPulseL = cycL < 0.09 ? 1 - cycL / 0.09 : 0;
     const stepPulseR = cycR < 0.09 ? 1 - cycR / 0.09 : 0;
 
     return {
-      ...(hasLegs ? { footL: fL, footR: fR } : {}),
+      footL: fL,
+      footR: fR,
       handL: isQuad
         ? { offset: qForeL.offset, pole: [0.05, -0.25, -0.6], weight: 1, grounded: qForeL.grounded }
-        : {
-            offset: [0.09, 0.22 + Math.max(0, Math.sin(phaseRad)) * 0.1, 0.18 - Math.cos(phaseRad) * 0.28],
-            pole: [0.3, -0.18, -0.55],
-            weight: 0.95,
-          },
+        : isApe
+          ? { offset: [0.08, -0.06 + qForeL.offset[1] * 1.15, 0.22 + qForeL.offset[2]], pole: [0.38, -0.1, -0.45], weight: 1, grounded: qForeL.grounded }
+          : {
+              offset: [0.09, 0.22 + Math.max(0, Math.sin(phaseRad)) * 0.1, 0.18 - Math.cos(phaseRad) * 0.28 * wf.strideScale],
+              pole: [0.3, -0.18, -0.55],
+              weight: 0.95,
+            },
       handR: isQuad
         ? { offset: qForeR.offset, pole: [-0.05, -0.25, -0.6], weight: 1, grounded: qForeR.grounded }
-        : {
-            offset: [-0.09, 0.22 + Math.max(0, -Math.sin(phaseRad)) * 0.1, 0.18 + Math.cos(phaseRad) * 0.28],
-            pole: [-0.3, -0.18, -0.55],
-            weight: 0.95,
-          },
-      tailTarget: [Math.sin(phaseRad) * 0.14, 0.12 + airBounce * 0.8, -0.52],
+        : isApe
+          ? { offset: [-0.08, -0.06 + qForeR.offset[1] * 1.15, 0.22 + qForeR.offset[2]], pole: [-0.38, -0.1, -0.45], weight: 1, grounded: qForeR.grounded }
+          : {
+              offset: [-0.09, 0.22 + Math.max(0, -Math.sin(phaseRad)) * 0.1, 0.18 + Math.cos(phaseRad) * 0.28 * wf.strideScale],
+              pole: [-0.3, -0.18, -0.55],
+              weight: 0.95,
+            },
+      tailTarget: isApe
+        ? [Math.sin(phaseRad) * 0.18, 0.3 + airBounce * 0.8, -0.4]
+        : [Math.sin(phaseRad) * 0.14, 0.12 + airBounce * 0.8, -0.52],
       tailWeight: 0.92,
-      pelvisOffset: [Math.sin(phaseRad) * 0.025, airBounce - 0.055, 0],
+      pelvisOffset: [Math.sin(phaseRad) * (isApe ? 0.04 : 0.025), airBounce - (isApe ? 0.09 : 0.055) + wf.squatDrop, 0],
+      pelvisPitch: speciesPelvisPitch + (isBird ? 0.18 : isApe ? 0.16 : isQuad ? Math.sin(phaseRad) * 0.08 : 0.08),
       pelvisYaw: Math.cos(phaseRad) * 0.14,
-      spinePitch: isQuad ? 0.05 + Math.sin(phaseRad) * 0.08 : 0.22,
+      pelvisRoll: -Math.sin(phaseRad) * 0.06,
+      spinePitch: (isQuad ? 0.05 + Math.sin(phaseRad) * 0.08 : isBird ? 0.2 : isApe ? 0.24 : 0.22) + weightSpineLean,
       spineYaw: -Math.cos(phaseRad) * 0.22,
-      headPitch: -0.14,
+      headPitch: -(speciesPelvisPitch + 0.18) * 0.72,
       headYaw: Math.cos(phaseRad) * 0.06,
       stepPulseL,
       stepPulseR,
       airHeight: clamp(airBounce / 0.12, 0, 0.55),
+      knuckleWalk: isApe,
     };
   }
 
   if (animId === 'pular') {
-    const cyc = (time * 0.72 * spd) % 1;
-    let pelvisY = 0;
+    const cyc = (time * 0.72 * wf.speed) % 1;
+    let pelvisY = wf.squatDrop * 0.4;
     let tuck = 0;
     let air = 0;
     if (cyc < 0.22) {
-      // Agachamento preparatório (pés travados no chão, pelve desce via IK!)
       const s = Math.sin((cyc / 0.22) * Math.PI);
-      pelvisY = -0.16 * s;
+      pelvisY -= (0.16 + wf.heavy * 0.05) * s;
     } else if (cyc < 0.78) {
-      // Voo parabólico
       const s = (cyc - 0.22) / 0.56;
       const parabola = 4 * s * (1 - s);
-      pelvisY = parabola * 0.56 * jmp;
-      tuck = parabola * (isStilt ? 0.05 : 0.24);
+      pelvisY += parabola * (isSpring ? 0.72 : 0.56) * wf.jumpScale;
+      tuck = parabola * (isStilt ? 0.05 : isBird ? 0.28 : 0.24);
       air = parabola;
     } else {
-      // Aterrissagem amortecida com pés travados no chão
       const s = Math.sin(((cyc - 0.78) / 0.22) * Math.PI);
-      pelvisY = -0.14 * s;
+      pelvisY -= (0.14 + wf.heavy * 0.06 + wf.overload * 0.05) * s;
     }
     const grounded = air < 0.06;
     return {
-      ...(hasLegs
-        ? {
-            footL: {
-              offset: [0.04, grounded ? 0 : tuck, grounded ? 0.04 : -0.1 * air],
-              grounded,
-              weight: 1,
-              levelAnkle: grounded ? 1 : 0.35,
-            },
-            footR: {
-              offset: [-0.04, grounded ? 0 : tuck * 0.85, grounded ? -0.03 : 0.08 * air],
-              grounded,
-              weight: 1,
-              levelAnkle: grounded ? 1 : 0.35,
-            },
-          }
-        : {}),
+      footL: {
+        offset: [isApe ? 0.07 : 0.04, grounded ? 0 : tuck, grounded ? 0.04 : -0.1 * air],
+        grounded,
+        weight: 1,
+        levelAnkle: grounded ? 1 : 0.3,
+      },
+      footR: {
+        offset: [isApe ? -0.07 : -0.04, grounded ? 0 : tuck * 0.85, grounded ? -0.03 : 0.08 * air],
+        grounded,
+        weight: 1,
+        levelAnkle: grounded ? 1 : 0.3,
+      },
       handL: isQuad
         ? { offset: [0.02, grounded ? 0 : tuck * 0.7, grounded ? 0.02 : 0.14 * air], pole: [0.05, -0.3, -0.55], weight: 1, grounded }
         : { offset: [0.16, 0.28 + air * 0.28, 0.18 + air * 0.1], pole: [0.32, -0.1, -0.45], weight: 0.95 },
@@ -771,10 +1538,12 @@ export function computeIkTargets(animId: AnimationId, time: number, ctx: RigCont
       tailTarget: [0, -0.12 * air + (grounded ? 0.08 : 0), -0.48],
       tailWeight: 0.9,
       pelvisOffset: [0, pelvisY, 0],
+      pelvisPitch: speciesPelvisPitch * (grounded ? 1 : 0.45),
       pelvisYaw: 0,
-      spinePitch: grounded ? 0.14 : -0.06 * air,
+      pelvisRoll: 0,
+      spinePitch: (grounded ? 0.14 : -0.06 * air) + weightSpineLean,
       spineYaw: 0,
-      headPitch: grounded ? -0.06 : 0.08 * air,
+      headPitch: grounded ? -0.08 : 0.06 * air,
       headYaw: 0,
       stepPulseL: cyc > 0.77 && cyc < 0.84 ? 1 : 0,
       stepPulseR: cyc > 0.77 && cyc < 0.84 ? 1 : 0,
@@ -782,196 +1551,33 @@ export function computeIkTargets(animId: AnimationId, time: number, ctx: RigCont
     };
   }
 
-  if (animId === 'combate') {
-    const cyc = (time * 1.15 * spd) % 1;
-    // Arco de golpe IK: arma direita ergue, corta diagonalmente à frente e recupera enquanto a base fica firme no solo!
-    const swing = Math.sin(cyc * Math.PI * 2);
-    const lunge = Math.max(0, Math.sin(cyc * Math.PI * 2 - 0.4));
-    const slashX = -0.12 + swing * 0.28;
-    const slashY = 0.28 + Math.cos(cyc * Math.PI * 2) * 0.22;
-    const slashZ = 0.26 + lunge * 0.34;
-    return {
-      ...(hasLegs
-        ? {
-            footL: { offset: [0.06, 0.04, 0.16], grounded: true, weight: 1, levelAnkle: 1 },
-            footR: { offset: [-0.06, 0.04, -0.18], grounded: true, weight: 1, levelAnkle: 1 },
-          }
-        : {}),
-      handL: isQuad
-        ? { offset: [0.04, 0.02 + lunge * 0.26, 0.08 + lunge * 0.24], pole: [0.08, -0.25, -0.5], weight: 1, grounded: lunge < 0.15 }
-        : {
-            offset: [0.14, 0.28 - lunge * 0.06, 0.26 + (1 - lunge) * 0.08],
-            pole: [0.35, -0.15, -0.4],
-            weight: 0.95,
-          },
-      handR: isQuad
-        ? { offset: [-0.04, 0.02, 0.04], pole: [-0.08, -0.3, -0.5], weight: 1, grounded: true }
-        : {
-            offset: [slashX, slashY, slashZ],
-            pole: [-0.36, -0.1, -0.42],
-            weight: 1,
-          },
-      tailTarget: [-swing * 0.28, 0.14 + lunge * 0.12, -0.44],
-      tailWeight: 0.9,
-      pelvisOffset: [0, -0.055, lunge * 0.06],
-      pelvisYaw: -0.22 + lunge * 0.34,
-      spinePitch: 0.12 + lunge * 0.1,
-      spineYaw: -0.18 + lunge * 0.44,
-      headPitch: -0.08,
-      headYaw: 0.14 - lunge * 0.2,
-      stepPulseL: 0,
-      stepPulseR: 0,
-      airHeight: 0,
-    };
-  }
+  // Ações de combate / disparo / ataque de cauda / defesa / investida para perfis 2-Bone terrestres
+  const actionArms = buildActionArmsIk(animId, time, ctx, wf, false);
+  const isScorpion = ctx.tailAttackKind === 'escorpiao';
+  const tailStrike = Math.sin(time * 7.2 * wf.speed);
+  const stanceDepth = (animId === 'defesa' ? 0.085 : 0.055) - wf.squatDrop;
+  const footLat = isApe ? 0.085 : 0.06;
 
-  if (animId === 'disparar') {
-    const recoilL = Math.max(0, Math.sin(time * 7.2 * spd)) ** 3;
-    const recoilR = Math.max(0, Math.sin(time * 7.2 * spd + Math.PI)) ** 3;
-    const aimL = ctx.rangedLeft !== 'none';
-    const aimR = ctx.rangedRight !== 'none';
-    return {
-      ...(hasLegs
-        ? {
-            footL: { offset: [0.06, 0.04, 0.14], grounded: true, weight: 1, levelAnkle: 1 },
-            footR: { offset: [-0.06, 0.04, -0.15], grounded: true, weight: 1, levelAnkle: 1 },
-          }
-        : {}),
-      handL: isQuad
-        ? { offset: [0.02, 0.02, 0.02], pole: [0.05, -0.3, -0.5], weight: 1, grounded: true }
-        : aimL
-          ? { offset: [0.04, 0.44 + recoilL * 0.06, 0.48 - recoilL * 0.11], pole: [0.28, -0.25, -0.35], weight: 1 }
-          : { offset: [0.12, 0.24, 0.22], pole: [0.28, -0.2, -0.45], weight: 0.9 },
-      handR: isQuad
-        ? { offset: [-0.02, 0.02, 0.02], pole: [-0.05, -0.3, -0.5], weight: 1, grounded: true }
-        : aimR
-          ? { offset: [-0.04, 0.44 + recoilR * 0.06, 0.48 - recoilR * 0.11], pole: [-0.28, -0.25, -0.35], weight: 1 }
-          : { offset: [-0.12, 0.24, 0.22], pole: [-0.28, -0.2, -0.45], weight: 0.9 },
-      tailTarget: [0, 0.04, -0.5],
-      tailWeight: 0.8,
-      pelvisOffset: [0, -0.05, -(recoilL + recoilR) * 0.028],
-      pelvisYaw: aimR && !aimL ? -0.16 : aimL && !aimR ? 0.16 : 0,
-      spinePitch: -0.04 - (recoilL + recoilR) * 0.05,
-      spineYaw: 0,
-      headPitch: 0.03,
-      headYaw: 0,
-      stepPulseL: 0,
-      stepPulseR: 0,
-      airHeight: 0,
-    };
-  }
-
-  if (animId === 'ataque_cauda') {
-    const cyc = (time * 1.15 * spd) % 1;
-    const isScorpion = ctx.tailAttackKind === 'escorpiao';
-    const strike = Math.sin(cyc * Math.PI * 2);
-    const tailTarget: Vec3 = isScorpion
-      ? [0, 0.46 + Math.max(0, strike) * 0.18, -0.06 + Math.max(0, strike) * 0.34]
-      : [strike * 0.48, 0.12 + Math.abs(strike) * 0.12, -0.26 + Math.max(0, strike) * 0.22];
-    return {
-      ...(hasLegs
-        ? {
-            footL: { offset: [0.06, 0.045, 0.12], grounded: true, weight: 1, levelAnkle: 1 },
-            footR: { offset: [-0.06, 0.045, -0.12], grounded: true, weight: 1, levelAnkle: 1 },
-          }
-        : {}),
-      handL: isQuad
-        ? { offset: [0.03, 0.02, 0.03], pole: [0.05, -0.3, -0.5], weight: 1, grounded: true }
-        : { offset: [0.16, 0.22, 0.2], pole: [0.3, -0.2, -0.45], weight: 0.85 },
-      handR: isQuad
-        ? { offset: [-0.03, 0.02, 0.03], pole: [-0.05, -0.3, -0.5], weight: 1, grounded: true }
-        : { offset: [-0.16, 0.22, 0.2], pole: [-0.3, -0.2, -0.45], weight: 0.85 },
-      tailTarget,
-      tailWeight: 1,
-      pelvisOffset: [0, -0.06, 0],
-      pelvisYaw: isScorpion ? 0 : strike * 0.25,
-      spinePitch: isScorpion ? 0.14 : 0.08,
-      spineYaw: isScorpion ? 0 : -strike * 0.22,
-      headPitch: -0.06,
-      headYaw: 0,
-      stepPulseL: 0,
-      stepPulseR: 0,
-      airHeight: 0,
-    };
-  }
-
-  if (animId === 'voo') {
-    const hover = Math.sin(time * 2.4 * spd) * 0.08;
-    return {
-      ...(hasLegs
-        ? {
-            footL: { offset: [0.04, 0.16, -0.14], grounded: false, weight: 0.9, levelAnkle: 0.2 },
-            footR: { offset: [-0.04, 0.08, -0.2], grounded: false, weight: 0.9, levelAnkle: 0.2 },
-          }
-        : {}),
-      handL: { offset: [0.18, 0.22 + hover * 0.4, 0.14], pole: [0.32, -0.15, -0.45], weight: 0.85 },
-      handR: { offset: [-0.18, 0.22 - hover * 0.4, 0.14], pole: [-0.32, -0.15, -0.45], weight: 0.85 },
-      tailTarget: [Math.sin(time * 2.2) * 0.12, -0.08 + hover * 0.5, -0.52],
-      tailWeight: 0.9,
-      pelvisOffset: [0, 0.42 + hover, 0],
-      pelvisYaw: 0,
-      spinePitch: 0.18,
-      spineYaw: 0,
-      headPitch: -0.14,
-      headYaw: Math.sin(time * 1.1) * 0.14,
-      stepPulseL: 0,
-      stepPulseR: 0,
-      airHeight: 0.85,
-    };
-  }
-
-  if (animId === 'defesa') {
-    const brace = Math.sin(time * 2.1) * 0.015;
-    return {
-      ...(hasLegs
-        ? {
-            footL: { offset: [0.08, 0.06, 0.15], grounded: true, weight: 1, levelAnkle: 1 },
-            footR: { offset: [-0.08, 0.06, -0.15], grounded: true, weight: 1, levelAnkle: 1 },
-          }
-        : {}),
-      handL: isQuad
-        ? { offset: [0.04, 0.03, 0.04], pole: [0.06, -0.3, -0.5], weight: 1, grounded: true }
-        : { offset: [-0.04, 0.36 + brace, 0.34], pole: [0.36, -0.12, -0.25], weight: 1 },
-      handR: isQuad
-        ? { offset: [-0.04, 0.03, 0.04], pole: [-0.06, -0.3, -0.5], weight: 1, grounded: true }
-        : { offset: [0.04, 0.32 - brace, 0.3], pole: [-0.36, -0.12, -0.25], weight: 1 },
-      tailTarget: [0, 0.08, -0.44],
-      tailWeight: 0.85,
-      pelvisOffset: [0, -0.085, -0.02],
-      pelvisYaw: 0.22,
-      spinePitch: 0.14,
-      spineYaw: -0.14,
-      headPitch: 0.08,
-      headYaw: -0.08,
-      stepPulseL: 0,
-      stepPulseR: 0,
-      airHeight: 0,
-    };
-  }
-
-  // 'investida' (cabeçada / bicada / mordida com projeção IK para frente e pés ancorados)
-  const rush = Math.max(0, Math.sin(time * 4.5 * spd));
   return {
-    ...(hasLegs
-      ? {
-          footL: { offset: [0.06, 0.04, 0.18], grounded: true, weight: 1, levelAnkle: 1 },
-          footR: { offset: [-0.06, 0.04, -0.2], grounded: true, weight: 1, levelAnkle: 1 },
-        }
-      : {}),
-    handL: isQuad
-      ? { offset: [0.03, 0.02, -0.04], pole: [0.06, -0.3, -0.5], weight: 1, grounded: true }
-      : { offset: [0.16, 0.18, -0.12 - rush * 0.12], pole: [0.3, -0.2, -0.5], weight: 0.9 },
-    handR: isQuad
-      ? { offset: [-0.03, 0.02, -0.04], pole: [-0.06, -0.3, -0.5], weight: 1, grounded: true }
-      : { offset: [-0.16, 0.18, -0.12 - rush * 0.12], pole: [-0.3, -0.2, -0.5], weight: 0.9 },
-    tailTarget: [0, 0.16 + rush * 0.1, -0.52],
-    tailWeight: 0.9,
-    pelvisOffset: [0, -0.06, rush * 0.14],
-    pelvisYaw: 0,
-    spinePitch: 0.16 + rush * 0.24,
-    spineYaw: 0,
-    headPitch: 0.12 + rush * 0.18,
-    headYaw: 0,
+    footL: { offset: [footLat, 0.04, 0.16], grounded: true, weight: 1, levelAnkle: 1 },
+    footR: { offset: [-footLat, 0.04, -0.16], grounded: true, weight: 1, levelAnkle: 1 },
+    handL: actionArms.handL,
+    handR: actionArms.handR,
+    tailTarget:
+      animId === 'ataque_cauda'
+        ? isScorpion
+          ? [0, 0.46 + Math.max(0, tailStrike) * 0.18, -0.06 + Math.max(0, tailStrike) * 0.34]
+          : [tailStrike * 0.48, 0.12 + Math.abs(tailStrike) * 0.12, -0.26 + Math.max(0, tailStrike) * 0.22]
+        : [0, 0.08, -0.48],
+    tailWeight: animId === 'ataque_cauda' ? 1 : 0.88,
+    pelvisOffset: [0, -stanceDepth, actionArms.pelvisZ],
+    pelvisPitch: speciesPelvisPitch,
+    pelvisYaw: actionArms.pelvisYaw,
+    pelvisRoll: 0,
+    spinePitch: actionArms.spinePitchBoost + weightSpineLean,
+    spineYaw: actionArms.spineYaw,
+    headPitch: -(speciesPelvisPitch + actionArms.spinePitchBoost * 0.45),
+    headYaw: -actionArms.spineYaw * 0.35,
     stepPulseL: 0,
     stepPulseR: 0,
     airHeight: 0,
@@ -980,10 +1586,10 @@ export function computeIkTargets(animId: AnimationId, time: number, ctx: RigCont
 
 /**
  * Executa um frame completo de animação usando o motor escolhido:
- * - `'fk'`: Legado (FK) — 100% idêntico ao pipeline procedural original.
- * - `'ik'`: Cinemática Inversa (IK) — resolve pernas (2-Bone IK + trava no solo + altura automática da pelve),
- *   braços/armas (2-Bone IK direcionado por alvo 3D) e cauda (FABRIK 5 vértebras), preservando todos os pulsos
- *   de VFX, áudio e física de capa!
+ * - `'fk'`: Legado (FK) — 100% idêntico ao pipeline procedural original (incluindo rodas giratórias e peso).
+ * - `'ik'`: Cinemática Inversa (IK) por ESPÉCIE e PESO — resolve pernas pareadas 2-Bone (com repouso 3D exato),
+ *   8 patas aracnídeas, 4 patas equinas de centauro, voo/nado aéreos sem trava no solo, rodas giratórias vivas,
+ *   braços/armas/asas/patas 2-Bone e cauda FABRIK de 5 vértebras!
  */
 export function evaluateAndApplyAnimation(
   engine: AnimationEngine,
@@ -993,7 +1599,7 @@ export function evaluateAndApplyAnimation(
   rig: CharacterRig,
   ikState: IkRuntimeState,
 ): RigPose {
-  // Base FK fornece pulsos exatos de disparo/golpe/jato/capa + movimentos secundários (dedos, asas, centopeia/cobra/polvo)
+  // Base FK fornece pulsos exatos de disparo/golpe/jato/capa + movimentos secundários (dedos, asas, rodas, centopeia/cobra/polvo)
   const basePose = evaluateAnimationPose(animId, time, rig.context);
   applyPoseToRig(rig, basePose);
 
@@ -1011,21 +1617,28 @@ export function evaluateAndApplyAnimation(
     return basePose;
   }
 
-  // Modo Cinemática Inversa (IK)
-  const plan = computeIkTargets(animId, time, rig.context);
+  // Modo Cinemática Inversa (IK) — consciente da espécie, meio (solo/ar/água) e peso!
   const ctx = rig.context;
+  const lp = ctx.locomotionProfile;
+  const wf = computeWeightIkFactors(ctx);
+  const plan = computeIkTargets(animId, time, ctx);
   const isReverseKnee = rig.legL?.locomotion === 'ave_reversa';
-  const isQuad = ctx.locomotionProfile === 'quadrupede';
+  const isQuad = lp === 'quadrupede';
   const isCentipede = Boolean(rig.torso.segments && rig.torso.segments.length > 0);
+  const isAirOrSwim = animId === 'voo' || isAerialOrAquaticProfile(lp);
+  const hasTwoBoneLegs = supportsTwoBoneLegChain(ctx);
 
   let activeChains = 0;
   let totalErr = 0;
   let pelvisDrop = 0;
 
-  // 1. Pelvis Height Solver: impede hiperextensão das pernas quando os pés abrem o passo
-  if (plan.footL && plan.footR && rig.legL && rig.legR) {
-    const reachL = Math.abs(rig.legL.shin.position.y) + Math.abs(rig.legL.foot.position.y);
-    const reachR = Math.abs(rig.legR.shin.position.y) + Math.abs(rig.legR.foot.position.y);
+  // 1. Pelvis Height Solver: ATIVO APENAS quando pelo menos um pé está apoiado no solo (NUNCA em voo ou nado!)
+  const anyFootGrounded = Boolean(plan.footL?.grounded || plan.footR?.grounded);
+  if (!isAirOrSwim && anyFootGrounded && plan.footL && plan.footR && rig.legL && rig.legR && hasTwoBoneLegs) {
+    const reachL = len3([rig.legL.shin.position.x, rig.legL.shin.position.y, rig.legL.shin.position.z]) +
+      len3([rig.legL.foot.position.x, rig.legL.foot.position.y, rig.legL.foot.position.z]);
+    const reachR = len3([rig.legR.shin.position.x, rig.legR.shin.position.y, rig.legR.shin.position.z]) +
+      len3([rig.legR.foot.position.x, rig.legR.foot.position.y, rig.legR.foot.position.z]);
     const rawDrop = solvePelvisDropForFeet(
       [0, reachL, 0],
       [0, reachR, 0],
@@ -1041,17 +1654,18 @@ export function evaluateAndApplyAnimation(
     pelvisDrop = ikState.smoothedPelvisDrop;
   } else {
     ikState.smoothedPelvisDrop = 0;
+    pelvisDrop = 0;
   }
   ikState.initialized = true;
 
-  // 2. Aplica tronco, pelve e cabeça resolvidos para o alvo IK (sem sobrescrever onda segmentada da centopeia)
+  // 2. Aplica tronco, pelve e cabeça resolvidos para a espécie (preservando onda segmentada da centopeia!)
   if (!isCentipede) {
     rig.pelvisAnchor.position.set(
       rig.basePelvisPos.x + plan.pelvisOffset[0],
       rig.basePelvisPos.y + plan.pelvisOffset[1] + pelvisDrop,
       rig.basePelvisPos.z + plan.pelvisOffset[2],
     );
-    rig.pelvisAnchor.rotation.set(0, plan.pelvisYaw, -plan.pelvisOffset[0] * 0.8);
+    rig.pelvisAnchor.rotation.set(plan.pelvisPitch, plan.pelvisYaw, plan.pelvisRoll);
     rig.torso.spine.rotation.set(plan.spinePitch * 0.55, plan.spineYaw * 0.55, 0);
     rig.torso.chest.rotation.set(plan.spinePitch * 0.45, plan.spineYaw * 0.45, 0);
     rig.chestAnchor.rotation.set(plan.spinePitch, plan.spineYaw, 0);
@@ -1061,69 +1675,119 @@ export function evaluateAndApplyAnimation(
   rig.root.updateMatrixWorld(true);
 
   const markers: { footL?: Vec3; footR?: Vec3; handL?: Vec3; handR?: Vec3; tailTip?: Vec3 } = {};
+  let footLockedL = false;
+  let footLockedR = false;
 
-  // 3. 2-Bone Analytic IK nas pernas pareadas (compensando o deslocamento da pelve para travar pés no solo!)
-  const footLCompY = plan.footL?.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
-  const footRCompY = plan.footR?.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
+  // 3. Solucionador IK de pernas específico por arquitetura locomotora!
+  if (lp === 'aranha') {
+    const spiderRes = applySpiderMultiLegIk(rig.legL, rig.legR, animId, time, wf);
+    activeChains += spiderRes.chains;
+    footLockedL = spiderRes.lockedL;
+    footLockedR = spiderRes.lockedR;
+  } else if (lp === 'centauro') {
+    const centRes = applyCentaurEquineIk(rig.legL, rig.legR, animId, time, wf, plan.pelvisOffset[1] + pelvisDrop);
+    activeChains += centRes.chains;
+    totalErr += centRes.err;
+    footLockedL = centRes.lockedL;
+    footLockedR = centRes.lockedR;
+  } else if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda') {
+    // Rodas/monorroda: mantém o giro vivo das rodas (`wheelSpin`) intacto e aplica suspensão responsiva por peso!
+    const suspSquat = clamp(-plan.pelvisOffset[1] * 1.4, -0.2, 0.35);
+    if (rig.legL) {
+      rig.legL.hip.rotation.x = clamp(-suspSquat * 0.65, -0.35, 0.35);
+      rig.legL.shin.rotation.x = clamp(suspSquat * 0.9, -0.25, 0.55);
+      rig.legL.foot.rotation.set(basePose.legL.wheelSpin ?? 0, 0, 0);
+      activeChains += 1;
+      footLockedL = plan.airHeight < 0.08;
+    }
+    if (rig.legR) {
+      rig.legR.hip.rotation.x = clamp(-suspSquat * 0.65, -0.35, 0.35);
+      rig.legR.shin.rotation.x = clamp(suspSquat * 0.9, -0.25, 0.55);
+      rig.legR.foot.rotation.set(basePose.legR.wheelSpin ?? 0, 0, 0);
+      activeChains += 1;
+      footLockedR = plan.airHeight < 0.08;
+    }
+  } else if (!plan.preserveSpeciesLowerBody && hasTwoBoneLegs) {
+    const footLCompY = plan.footL?.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
+    const footRCompY = plan.footR?.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
 
-  if (plan.footL && rig.legL && supportsTwoBoneLegs(ctx.locomotionProfile)) {
-    const resL = applyTwoBoneIkToLeg(
-      rig.legL,
-      [plan.footL.offset[0], Math.max(0, plan.footL.offset[1] + footLCompY), plan.footL.offset[2]],
-      plan.footL.grounded,
-      plan.footL.levelAnkle,
-      isReverseKnee,
-      plan.footL.weight,
-    );
-    activeChains += 1;
-    totalErr += resL.error;
-    markers.footL = resL.worldTarget;
+    if (plan.footL && rig.legL) {
+      const resL = applyTwoBoneIkToLeg(
+        rig.legL,
+        [plan.footL.offset[0], plan.footL.grounded ? Math.max(0, plan.footL.offset[1] + footLCompY) : plan.footL.offset[1], plan.footL.offset[2]],
+        plan.footL.grounded,
+        plan.footL.levelAnkle,
+        isReverseKnee,
+        plan.footL.weight,
+        plan.pelvisPitch,
+      );
+      activeChains += 1;
+      totalErr += resL.error;
+      markers.footL = resL.worldTarget;
+      footLockedL = plan.footL.grounded;
+    }
+
+    if (plan.footR && rig.legR) {
+      const resR = applyTwoBoneIkToLeg(
+        rig.legR,
+        [plan.footR.offset[0], plan.footR.grounded ? Math.max(0, plan.footR.offset[1] + footRCompY) : plan.footR.offset[1], plan.footR.offset[2]],
+        plan.footR.grounded,
+        plan.footR.levelAnkle,
+        isReverseKnee,
+        plan.footR.weight,
+        plan.pelvisPitch,
+      );
+      activeChains += 1;
+      totalErr += resR.error;
+      markers.footR = resR.worldTarget;
+      footLockedR = plan.footR.grounded;
+    }
   }
 
-  if (plan.footR && rig.legR && supportsTwoBoneLegs(ctx.locomotionProfile)) {
-    const resR = applyTwoBoneIkToLeg(
-      rig.legR,
-      [plan.footR.offset[0], Math.max(0, plan.footR.offset[1] + footRCompY), plan.footR.offset[2]],
-      plan.footR.grounded,
-      plan.footR.levelAnkle,
-      isReverseKnee,
-      plan.footR.weight,
-    );
-    activeChains += 1;
-    totalErr += resR.error;
-    markers.footR = resR.worldTarget;
+  // 4. Braços / Asas-braço / Patas dianteiras / Knuckle-walk IK
+  const chestPitchTotal = plan.pelvisPitch + plan.spinePitch;
+  if (rig.armL) {
+    if (rig.armL.armMode === 'asa') {
+      const resW = applyWingArmIk(rig.armL, animId, time, wf, isAirOrSwim);
+      activeChains += 1;
+      markers.handL = resW.worldTarget;
+    } else if (plan.handL) {
+      const pawCompY = isQuad && plan.handL.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
+      const resAL = applyTwoBoneIkToArm(
+        rig.armL,
+        [plan.handL.offset[0], plan.handL.offset[1] + pawCompY, plan.handL.offset[2]],
+        plan.handL.pole,
+        plan.handL.weight,
+        isQuad && rig.armL.armMode === 'pata' && !isAirOrSwim,
+        chestPitchTotal,
+        Boolean(plan.knuckleWalk && plan.handL.grounded),
+      );
+      activeChains += 1;
+      totalErr += resAL.error;
+      markers.handL = resAL.worldTarget;
+    }
   }
 
-  // 4. 2-Bone Analytic IK nos braços / patas dianteiras
-  const chestPitch = plan.spinePitch;
-  if (plan.handL && rig.armL) {
-    const pawCompY = isQuad && plan.handL.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
-    const resAL = applyTwoBoneIkToArm(
-      rig.armL,
-      [plan.handL.offset[0], plan.handL.offset[1] + pawCompY, plan.handL.offset[2]],
-      plan.handL.pole,
-      plan.handL.weight,
-      isQuad && rig.armL.armMode === 'pata',
-      chestPitch,
-    );
-    activeChains += 1;
-    totalErr += resAL.error;
-    markers.handL = resAL.worldTarget;
-  }
-
-  if (plan.handR && rig.armR) {
-    const pawCompY = isQuad && plan.handR.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
-    const resAR = applyTwoBoneIkToArm(
-      rig.armR,
-      [plan.handR.offset[0], plan.handR.offset[1] + pawCompY, plan.handR.offset[2]],
-      plan.handR.pole,
-      plan.handR.weight,
-      isQuad && rig.armR.armMode === 'pata',
-      chestPitch,
-    );
-    activeChains += 1;
-    totalErr += resAR.error;
-    markers.handR = resAR.worldTarget;
+  if (rig.armR) {
+    if (rig.armR.armMode === 'asa') {
+      const resW = applyWingArmIk(rig.armR, animId, time, wf, isAirOrSwim);
+      activeChains += 1;
+      markers.handR = resW.worldTarget;
+    } else if (plan.handR) {
+      const pawCompY = isQuad && plan.handR.grounded ? -(plan.pelvisOffset[1] + pelvisDrop) : 0;
+      const resAR = applyTwoBoneIkToArm(
+        rig.armR,
+        [plan.handR.offset[0], plan.handR.offset[1] + pawCompY, plan.handR.offset[2]],
+        plan.handR.pole,
+        plan.handR.weight,
+        isQuad && rig.armR.armMode === 'pata' && !isAirOrSwim,
+        chestPitchTotal,
+        Boolean(plan.knuckleWalk && plan.handR.grounded),
+      );
+      activeChains += 1;
+      totalErr += resAR.error;
+      markers.handR = resAR.worldTarget;
+    }
   }
 
   // 5. FABRIK Multi-Bone IK na cauda articulada (5 vértebras)
@@ -1140,8 +1804,8 @@ export function evaluateAndApplyAnimation(
   ikState.lastTelemetry = {
     engine: 'ik',
     activeChains,
-    footLockedL: Boolean(plan.footL?.grounded && rig.legL && supportsTwoBoneLegs(ctx.locomotionProfile)),
-    footLockedR: Boolean(plan.footR?.grounded && rig.legR && supportsTwoBoneLegs(ctx.locomotionProfile)),
+    footLockedL,
+    footLockedR,
     pelvisDropY: Number(pelvisDrop.toFixed(4)),
     solverErrorMm: Number(((totalErr / Math.max(1, activeChains)) * 1000).toFixed(2)),
   };

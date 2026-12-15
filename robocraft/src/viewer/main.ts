@@ -41,8 +41,9 @@ import type { VfxChannelConfig, VfxChannelId } from '../model/vfx.ts';
 import { VULNERABILITY_LABELS } from '../model/weight-system.ts';
 import { listFavorites, saveFavorite } from '../studio/favorites.ts';
 import { parseRecipe, serializeRecipe } from '../studio/recipe-io.ts';
-import { createStudio } from '../studio/studio.ts';
+import { createRandomInitialRecipe, createStudio, generateRandomEntropySeed } from '../studio/studio.ts';
 import { createSoundEngine } from './audio.ts';
+import type { DismantlePartId } from './dismantle.ts';
 import { icon } from './icons.ts';
 import { createPanel, SLOT_LABELS, type TabId } from './panel.ts';
 import { RENDER_STYLES, renderStyleMeta, type RenderStyle } from './pbr.ts';
@@ -76,7 +77,12 @@ function toast(message: string): void {
 }
 
 // ---------- Estado ----------
-const studio = createStudio('48213');
+const urlSeedParam = new URLSearchParams(window.location.search).get('seed')?.trim();
+const initialSeed = urlSeedParam && urlSeedParam.length > 0 ? urlSeedParam : generateRandomEntropySeed('rc');
+const studio = createStudio(
+  initialSeed,
+  urlSeedParam && urlSeedParam.length > 0 ? undefined : createRandomInitialRecipe(initialSeed),
+);
 const sound = createSoundEngine();
 let lod: Lod = 0;
 let zenMode = false;
@@ -849,6 +855,13 @@ function buildSearchIndex(): SearchEntry[] {
       run: () => panel.setTab('animacao', 'anim-fisica'),
     },
     {
+      title: 'Desmontagem (Dismantle / Esqueleto Tinpet)',
+      sub: 'Remover peças individualmente ou tudo até o esqueleto 3D',
+      category: 'Combate',
+      keywords: 'desmontagem dismantle esqueleto tinpet drop remover pecas',
+      run: () => panel.setTab('animacao', 'anim-desmontagem'),
+    },
+    {
       title: 'Dano em combate & Drop fiel',
       sub: 'Quebrar peças com faíscas e simular drop ×2',
       category: 'Combate',
@@ -976,6 +989,8 @@ function resetAllToDefault(): void {
     viewport.setTurntable(false);
     viewport.setSelfCollision(true);
     viewport.setShowSkeleton(false);
+    viewport.setDismantlePickMode(false);
+    viewport.resetDismantle();
     viewport.setView('iso');
     viewport.reframe();
   }
@@ -986,7 +1001,7 @@ function resetAllToDefault(): void {
 // ---------- Botões globais ----------
 el('btn-random').addEventListener('click', () => {
   sound.playRandomize();
-  studio.dispatch({ type: 'robo.gerarAleatorio' });
+  studio.dispatch({ type: 'robo.gerarAleatorio', seed: generateRandomEntropySeed('rc') });
 });
 el('btn-reset-top').addEventListener('click', resetAllToDefault);
 el('btn-export-top').addEventListener('click', exportGlbNow);
@@ -1186,7 +1201,7 @@ document.addEventListener('keydown', (event) => {
     }
   } else if (key === 'r') {
     sound.playRandomize();
-    studio.dispatch({ type: 'robo.gerarAleatorio' });
+    studio.dispatch({ type: 'robo.gerarAleatorio', seed: generateRandomEntropySeed('rc') });
   } else if (key === 's') {
     cycleShader();
   } else if (key === 'f') {
@@ -1253,7 +1268,19 @@ const panel = createPanel(el('side-panel'), studio, toast, {
   exportDropGlb: exportDropGlbNow,
   openTechHud: openInfoModal,
   onResetAll: resetAllToDefault,
+  getDismantleSnapshot: () => viewport?.dismantleSnapshot() ?? null,
+  dismantlePart: (id) => viewport?.dismantlePart(id) ?? false,
+  reattachPart: (id) => viewport?.reattachPart(id) ?? false,
+  toggleDismantlePart: (id) => viewport?.toggleDismantlePart(id) ?? 'noop',
+  dismantleAll: () => viewport?.dismantleAll() ?? 0,
+  reattachAll: () => viewport?.reattachAll() ?? 0,
+  getDismantlePickMode: () => viewport?.dismantlePickMode() ?? false,
+  setDismantlePickMode: (on) => viewport?.setDismantlePickMode(on),
   sound,
+});
+
+viewport?.onDismantleChange(() => {
+  if (panel.getTab() === 'animacao') panel.render();
 });
 
 // Delegação de som sutil de hover (Web Audio) para botões e cards interativos
@@ -1293,7 +1320,8 @@ function refresh(): void {
   setCustom: (patch: RobotCustomizationInput) => studio.dispatch({ type: 'personalizacao.definir', patch }),
   setTab: (next: TabId, sectionId?: string) => panel.setTab(next, sectionId),
   setPart: (slot: keyof Robot['recipe']['pecas'], modelo: string) => studio.dispatch({ type: 'peca.trocar', slot, modelo }),
-  randomize: () => studio.dispatch({ type: 'robo.gerarAleatorio' }),
+  seed: () => studio.state().seed,
+  randomize: () => studio.dispatch({ type: 'robo.gerarAleatorio', seed: generateRandomEntropySeed('rc') }),
   resetAll: resetAllToDefault,
   setView: (view: ViewName) => viewport?.setView(view),
   focus: (targetVec: Vec3, offsetVec: Vec3, zoomLevel?: number) => viewport?.focusPoint(targetVec, offsetVec, zoomLevel),
@@ -1376,6 +1404,14 @@ function refresh(): void {
   },
   exportPartGlbSize: (slot: SlotId) => buildPartGlbBytes(slot)?.byteLength ?? 0,
   exportDropGlbSize: (drop: CombatDropResult) => buildDropGlbBytes(drop).byteLength,
+  dismantlePart: (id: DismantlePartId) => viewport?.dismantlePart(id) ?? false,
+  reattachPart: (id: DismantlePartId) => viewport?.reattachPart(id) ?? false,
+  toggleDismantlePart: (id: DismantlePartId) => viewport?.toggleDismantlePart(id) ?? 'noop',
+  dismantleAll: () => viewport?.dismantleAll() ?? 0,
+  reattachAll: () => viewport?.reattachAll() ?? 0,
+  resetDismantle: () => viewport?.resetDismantle(),
+  setDismantlePickMode: (on: boolean) => viewport?.setDismantlePickMode(on),
+  dismantleSnapshot: () => viewport?.dismantleSnapshot() ?? null,
   triggerHoverSound: () => sound.playUiHover(),
   triggerSnapSound: (slot?: SlotId) => sound.playPartSnap(slot),
   robotSummary: () => {

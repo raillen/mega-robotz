@@ -2093,8 +2093,8 @@ button:disabled {
 
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 22px;
+  left: calc((100vw - var(--panel-w)) / 2);
+  top: calc(var(--topbar-h) + 62px);
   transform: translateX(-50%);
   padding: 9px 15px;
   border-radius: 10px;
@@ -2104,8 +2104,14 @@ button:disabled {
   font-weight: 500;
   box-shadow: var(--shadow-lg);
   z-index: 100;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - var(--panel-w) - 24px);
   text-align: center;
+  pointer-events: none;
+}
+
+.app.zen ~ .toast {
+  left: 50%;
+  max-width: calc(100vw - 24px);
 }
 
 .toast[hidden] {
@@ -2303,6 +2309,11 @@ button:disabled {
     padding: 0 9px;
     font-size: 11.5px;
   }
+  .toast {
+    left: 50%;
+    top: 102px;
+    max-width: calc(100vw - 24px);
+  }
 }
 
 @media (max-width: 560px) {
@@ -2347,12 +2358,21 @@ button:disabled {
     padding: 0 7px;
   }
   .hud-bottom-left .vbar {
-    padding: 3px;
+    padding: 2px;
     gap: 1px;
   }
   .hud-bottom-left .vbtn {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
+  }
+  .hud-bottom-right {
+    gap: 4px;
+  }
+  .hud-bottom-right .dock-btn {
+    height: 30px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    gap: 4px;
   }
   .stage {
     flex: 0 0 43dvh;

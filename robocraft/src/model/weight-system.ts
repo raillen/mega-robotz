@@ -355,6 +355,10 @@ const SKULL_KG: Readonly<Record<SkullShape, number>> = {
   bico: 5.4,
   aracnideo: 6.8,
   torre: 9.2,
+  lobo: 7.2,
+  tubarao: 8.6,
+  aguia: 6.2,
+  dragao: 9.4,
 };
 
 const TAIL_KG: Readonly<Record<TailType, number>> = {

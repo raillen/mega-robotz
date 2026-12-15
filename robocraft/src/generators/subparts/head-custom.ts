@@ -71,6 +71,8 @@ export function buildCustomHead(sketch: PartSketch, options: BodyBuildOptions, h
     skullD = 0.268;
     skullTop = 0.236;
     integratedMouth = true;
+    // Base craniana soldada ao pescoço (garante conexão estrutural 100% rígida em todos os LODs)
+    pushCylinder(r.junta, { center: [0, 0.096, -0.012], length: 0.076, radiusBottom: 0.044, radiusTop: 0.058, sides: sides(sketch, 10) });
     // Caixa craniana canina (mais larga atrás, afinando para a testa)
     pushCurvedLoft(r.placa, {
       points: [
@@ -146,6 +148,7 @@ export function buildCustomHead(sketch: PartSketch, options: BodyBuildOptions, h
     skullTop = 0.224;
     integratedMouth = true;
     integratedFinsOrEars = true;
+    pushCylinder(r.junta, { center: [0, 0.096, -0.01], length: 0.076, radiusBottom: 0.046, radiusTop: 0.062, sides: sides(sketch, 10) });
     // Corpo craniano hidrodinâmico em torpedo/cunha apontando para +Z (rostro saliente acima da boca!)
     pushCurvedLoft(r.placa, {
       points: [
@@ -220,6 +223,7 @@ export function buildCustomHead(sketch: PartSketch, options: BodyBuildOptions, h
     skullTop = 0.246;
     integratedMouth = true;
     integratedFinsOrEars = true;
+    pushCylinder(r.junta, { center: [0, 0.098, -0.012], length: 0.08, radiusBottom: 0.044, radiusTop: 0.054, sides: sides(sketch, 10) });
     pushCurvedLoft(r.placa, {
       points: [
         [0, 0.156, -0.118],
@@ -284,6 +288,7 @@ export function buildCustomHead(sketch: PartSketch, options: BodyBuildOptions, h
     skullD = 0.295;
     skullTop = 0.238;
     integratedMouth = true;
+    pushCylinder(r.junta, { center: [0, 0.096, -0.014], length: 0.078, radiusBottom: 0.046, radiusTop: 0.064, sides: sides(sketch, 10) });
     pushFrustum(r.placa, {
       center: [0, 0.156, -0.032],
       length: 0.168,
@@ -306,9 +311,9 @@ export function buildCustomHead(sketch: PartSketch, options: BodyBuildOptions, h
       pushBox(r.junta, [side * 0.036, 0.156, 0.196], [0.012, 0.012, 0.012]);
       // Arcada supraorbital dracônica pesada
       pushBeam(r.acento, [side * 0.024, 0.182, 0.088], [side * 0.106, 0.204, -0.018], [0.026, 0.022], [0.022, 0.02]);
-      // Espinhos de bochecha/mandíbula varridos para trás
-      pushBeam(r.acento, [side * 0.092, 0.124, 0.018], [side * 0.154, 0.122, -0.084], [0.028, 0.022], [0.004, 0.004]);
-      pushBeam(r.placa, [side * 0.084, 0.088, 0.012], [side * 0.142, 0.072, -0.08], [0.024, 0.018], [0.004, 0.004]);
+      // Espinhos de bochecha/mandíbula ancorados internamente no crânio e varridos para trás
+      pushBeam(r.acento, [side * 0.072, 0.128, 0.018], [side * 0.154, 0.122, -0.084], [0.028, 0.022], [0.004, 0.004]);
+      pushBeam(r.placa, [side * 0.056, 0.104, 0.016], [side * 0.142, 0.076, -0.08], [0.026, 0.02], [0.004, 0.004]);
     }
     // Mandíbula inferior blindada + fileira de presas reptilianas
     pushFrustum(r.junta, {

@@ -123,8 +123,9 @@ import {
   type VfxChannelId,
 } from '../model/vfx.ts';
 import { deleteFavorite, listFavorites, saveFavorite } from '../studio/favorites.ts';
-import type { DispatchOptions, Studio, StudioCommand } from '../studio/studio.ts';
+import { generateRandomEntropySeed, type DispatchOptions, type Studio, type StudioCommand } from '../studio/studio.ts';
 import type { SoundEngine } from './audio.ts';
+import { DISMANTLE_PART_LABELS, type DismantlePartId, type DismantleSnapshot } from './dismantle.ts';
 import { icon } from './icons.ts';
 import { bakePbrChannelPreviewUrl, loadUploadedPbrImage, type RenderStyle } from './pbr.ts';
 import {
@@ -401,6 +402,14 @@ export interface AnimationControls {
   readonly exportDropGlb?: (drop: CombatDropResult) => void;
   readonly openTechHud?: () => void;
   readonly onResetAll?: () => void;
+  readonly getDismantleSnapshot?: () => DismantleSnapshot | null;
+  readonly dismantlePart?: (id: DismantlePartId) => boolean;
+  readonly reattachPart?: (id: DismantlePartId) => boolean;
+  readonly toggleDismantlePart?: (id: DismantlePartId) => 'detaching' | 'reattaching' | 'noop';
+  readonly dismantleAll?: () => number;
+  readonly reattachAll?: () => number;
+  readonly getDismantlePickMode?: () => boolean;
+  readonly setDismantlePickMode?: (on: boolean) => void;
   readonly sound?: SoundEngine;
 }
 
@@ -433,6 +442,7 @@ export function createPanel(
     'pintura-padrao',
     'pintura-pbr',
     'anim-acoes',
+    'anim-desmontagem',
     'anim-vfx',
     'anim-energia',
     'anim-combate',
@@ -885,7 +895,7 @@ export function createPanel(
       if (event.key === 'Enter') run({ type: 'robo.gerarAleatorio', seed: seed.value });
     });
     const next = h('button', { type: 'button', class: 'btn sm ghost' }, 'Próxima');
-    next.addEventListener('click', () => run({ type: 'robo.gerarAleatorio' }));
+    next.addEventListener('click', () => run({ type: 'robo.gerarAleatorio', seed: generateRandomEntropySeed('rc') }));
 
     const favorites = listFavorites();
     const saveFavBtn = h(
@@ -2271,8 +2281,9 @@ export function createPanel(
         damageBySlot.tronco = 40;
       }
       lastDrop = rollCombatDrop(studio.state().recipe, damageBySlot, `${studio.state().seed}:drop:${dropCounter++}`);
+      animControls?.dismantlePart?.(lastDrop.slot);
       const droppedName = findModel(lastDrop.droppedPart.modelo)?.nome ?? lastDrop.droppedPart.modelo;
-      toast(`Drop obtido: ${droppedName} (${SLOT_LABELS[lastDrop.slot]})`);
+      toast(`Drop obtido: ${droppedName} (${SLOT_LABELS[lastDrop.slot]}) — peça ejetada!`);
       render();
     });
 
@@ -2477,6 +2488,86 @@ export function createPanel(
       ),
     );
 
+    // ---------- Desmontagem & Drop (Esqueleto Tinpet) ----------
+    const disSnap = animControls?.getDismantleSnapshot?.() ?? null;
+    const disPickOn = animControls?.getDismantlePickMode?.() ?? false;
+    const exposurePct = disSnap?.skeletonExposurePct ?? 0;
+    const presentParts = disSnap?.presentIds ?? [];
+    const removedSet = new Set<DismantlePartId>(disSnap?.removedIds ?? []);
+    const busySet = new Set<DismantlePartId>(disSnap?.busyIds ?? []);
+
+    const disProgressBar = h(
+      'div',
+      { class: 'energy-hud', 'data-dismantle-hud': 'panel' },
+      h(
+        'div',
+        { class: 'energy-hud-head' },
+        h('strong', {}, disSnap?.isBareSkeleton ? 'Esqueleto Tinpet 100% exposto' : 'Exposição do Esqueleto'),
+        h('span', { class: `energy-badge${disSnap?.isBareSkeleton ? ' warn' : ''}` }, `${exposurePct}%`),
+      ),
+      h(
+        'div',
+        {
+          class: 'battery-bar',
+          role: 'progressbar',
+          'aria-label': 'Exposição do esqueleto',
+          'aria-valuenow': String(exposurePct),
+          'aria-valuemin': '0',
+          'aria-valuemax': '100',
+        },
+        h('div', {
+          class: `battery-fill${disSnap?.isBareSkeleton ? ' warn' : ''}`,
+          style: `width:${Math.max(0, Math.min(100, exposurePct))}%`,
+        }),
+      ),
+    );
+
+    const disPartChips = h('div', { class: 'chips', 'data-dismantle-chips': 'true' });
+    for (const partId of presentParts) {
+      const isRemoved = removedSet.has(partId);
+      const isBusy = busySet.has(partId);
+      const label = DISMANTLE_PART_LABELS[partId] ?? partId;
+      const chip = h(
+        'button',
+        {
+          type: 'button',
+          class: `chip${isRemoved ? ' on' : ''}`,
+          'data-dismantle-part': partId,
+          'aria-pressed': String(isRemoved),
+          title: isRemoved ? `Remontar ${label}` : `Desmontar ${label}`,
+        },
+        `${isRemoved ? '+ ' : '× '}${label}${isBusy ? '…' : ''}`,
+      );
+      chip.addEventListener('click', () => {
+        const res = animControls?.toggleDismantlePart?.(partId);
+        if (res === 'detaching') toast(`Desmontando ${label}…`);
+        else if (res === 'reattaching') toast(`Remontando ${label}…`);
+      });
+      disPartChips.append(chip);
+    }
+
+    const dismantleAllBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'dismantle-all' },
+      'Desmontar tudo (Esqueleto)',
+    );
+    dismantleAllBtn.disabled = Boolean(disSnap?.isBareSkeleton);
+    dismantleAllBtn.addEventListener('click', () => {
+      const n = animControls?.dismantleAll?.() ?? 0;
+      if (n > 0) toast(`Desmontando ${n} peça(s) até o esqueleto Tinpet!`);
+    });
+
+    const reattachAllBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm ghost', 'data-act': 'reattach-all' },
+      'Remontar tudo',
+    );
+    reattachAllBtn.disabled = (disSnap?.removedIds.length ?? 0) === 0 && (disSnap?.busyIds.length ?? 0) === 0;
+    reattachAllBtn.addEventListener('click', () => {
+      const n = animControls?.reattachAll?.() ?? 0;
+      if (n > 0) toast(`Remontando ${n} peça(s)…`);
+    });
+
     return [
       section(
         'anim-acoes',
@@ -2489,6 +2580,31 @@ export function createPanel(
           weightAnimBanner,
           makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
           makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
+        ],
+      ),
+      section(
+        'anim-desmontagem',
+        'Desmontagem & Drop (Esqueleto)',
+        disSnap?.isBareSkeleton
+          ? '100% Esqueleto Tinpet exposto'
+          : exposurePct > 0
+            ? `${disSnap?.removedIds.length ?? 0} removida(s) · ${exposurePct}% esqueleto`
+            : 'Selecione peças ou clique no 3D para desmontar',
+        () => [
+          disProgressBar,
+          toggleRow(
+            'Clique 3D para desmontar',
+            'Clique direto em qualquer peça do robô no viewport para destacá-la',
+            disPickOn,
+            (next) => {
+              animControls?.setDismantlePickMode?.(next);
+              toast(next ? 'Clique em qualquer peça do robô 3D para desmontar!' : 'Modo clique 3D desativado.');
+              render();
+            },
+            'dismantle-pick',
+          ),
+          h('div', { class: 'field' }, h('span', { class: 'label' }, 'Peças montadas (clique para tirar ou devolver)'), disPartChips),
+          h('div', { class: 'row' }, dismantleAllBtn, reattachAllBtn),
         ],
       ),
       section(

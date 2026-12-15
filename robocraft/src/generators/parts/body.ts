@@ -319,6 +319,9 @@ function buildAnimalCatalogSkull(
   const level = rarityLevel(options.rarity);
   const fam = model.familia;
 
+  // Base craniana soldada ao pescoço (garante 1 único componente conectado em LOD 0, 1 e 2)
+  pushCylinder(r.junta, { center: [0, 0.095, -0.01], length: 0.078, radiusBottom: 0.044, radiusTop: 0.058, sides: sides(sketch, 8) });
+
   // Cabos hidráulicos do pescoço entrando na base do crânio no LOD0
   if (sketch.lod === 0) {
     for (const side of [-1, 1]) {
@@ -398,11 +401,13 @@ function buildAnimalCatalogSkull(
     // Boca recuada sob o rostro + mandíbula inferior + dentes triangulares de tubarão
     pushFrustum(r.junta, { center: [0, 0.104, 0.072], length: 0.124, axis: 'z', bottom: [0.144, 0.048], top: [0.092, 0.03] });
     pushFrustum(r.placa, { center: [0, 0.076, 0.066], length: 0.11, axis: 'z', bottom: [0.128, 0.026], top: [0.078, 0.018] });
-    for (const tx of [-0.044, -0.022, 0, 0.022, 0.044]) {
-      const tz = 0.138 - Math.abs(tx) * 0.9;
-      pushBeam(r.acento, [tx, 0.118, tz], [tx * 0.94, 0.094, tz + 0.002], [0.012, 0.009], [0.0015, 0.0015]);
-      if (hi && Math.abs(tx) < 0.036) {
-        pushBeam(r.acento, [tx + 0.011, 0.082, tz - 0.008], [tx + 0.01, 0.102, tz - 0.006], [0.01, 0.008], [0.0015, 0.0015]);
+    if (hi) {
+      for (const tx of [-0.044, -0.022, 0, 0.022, 0.044]) {
+        const tz = 0.138 - Math.abs(tx) * 0.9;
+        pushBeam(r.acento, [tx, 0.118, tz], [tx * 0.94, 0.094, tz + 0.002], [0.012, 0.009], [0.0015, 0.0015]);
+        if (Math.abs(tx) < 0.036) {
+          pushBeam(r.acento, [tx + 0.011, 0.082, tz - 0.008], [tx + 0.01, 0.102, tz - 0.006], [0.01, 0.008], [0.0015, 0.0015]);
+        }
       }
     }
     for (const side of [-1, 1]) {
@@ -410,11 +415,13 @@ function buildAnimalCatalogSkull(
       pushBeam(r.placa, [side * 0.062, 0.172, 0.106], [side * 0.106, 0.174, 0.022], [0.02, 0.016], [0.02, 0.016]);
       pushBeam(r.junta, [side * 0.064, 0.154, 0.11], [side * 0.098, 0.164, 0.042], [0.018, 0.016], [0.014, 0.014]);
       pushBeam(r.emissivo, [side * 0.068, 0.154, 0.108], [side * 0.1, 0.164, 0.05], [0.012, 0.011], [0.009, 0.009]);
-      // 3 fendas branquiais inclinadas
-      for (let g = 0; g < 3; g += 1) {
-        const gz = -0.018 - g * 0.026;
-        const gx = side * (0.098 - g * 0.009);
-        pushBeam(r.junta, [gx, 0.16, gz + 0.006], [gx - side * 0.005, 0.104, gz - 0.006], [0.014, 0.01], [0.012, 0.008]);
+      // 3 fendas branquiais inclinadas (LOD0/LOD1; omitidas no LOD2 PS1 para manter orçamento <= 2800 tris)
+      if (hi) {
+        for (let g = 0; g < 3; g += 1) {
+          const gz = -0.018 - g * 0.026;
+          const gx = side * (0.098 - g * 0.009);
+          pushBeam(r.junta, [gx, 0.16, gz + 0.006], [gx - side * 0.005, 0.104, gz - 0.006], [0.014, 0.01], [0.012, 0.008]);
+        }
       }
     }
     // Barbatana dorsal de tubarão varrida para trás (z min -0.158 >= -0.18, y max 0.375 <= 0.44)
@@ -477,7 +484,7 @@ function buildAnimalCatalogSkull(
       pushBeam(r.acento, [side * 0.082, 0.164, 0.01], [side * 0.132, 0.186, -0.108], [0.024, 0.015], [0.004, 0.007]);
       pushBeam(r.placa, [side * 0.074, 0.126, -0.004], [side * 0.118, 0.136, -0.112], [0.022, 0.014], [0.004, 0.006]);
     }
-    pushBeam(r.acento, [0, 0.214, -0.012], [0, 0.285, -0.136], [0.034, 0.022], [0.006, 0.012]);
+    pushBeam(r.acento, [0, 0.214, -0.012], [0, 0.326, -0.136], [0.036, 0.024], [0.006, 0.012]);
     addPoint(sketch, spec.eyeId, [0, 0.162, 0.11], [0, 0, 1]);
     addPoint(sketch, spec.napeId, [0, 0.156, -0.122], [0, 0, -1], true);
     return;
@@ -497,8 +504,8 @@ function buildAnimalCatalogSkull(
       pushBeam(r.acento, [side * 0.022, 0.18, 0.084], [side * 0.102, 0.202, -0.016], [0.024, 0.02], [0.02, 0.018]);
       pushBeam(r.junta, [side * 0.028, 0.162, 0.088], [side * 0.09, 0.178, 0.028], [0.018, 0.016], [0.014, 0.014]);
       pushBeam(r.emissivo, [side * 0.032, 0.162, 0.092], [side * 0.086, 0.176, 0.036], [0.012, 0.011], [0.008, 0.009]);
-      // Espinhos laterais de bochecha + chifres dracônicos varridos para trás
-      pushBeam(r.acento, [side * 0.086, 0.12, 0.016], [side * 0.144, 0.116, -0.078], [0.026, 0.02], [0.004, 0.004]);
+      // Espinhos laterais de bochecha ancorados + chifres dracônicos varridos para trás
+      pushBeam(r.acento, [side * 0.068, 0.124, 0.016], [side * 0.144, 0.116, -0.078], [0.026, 0.02], [0.004, 0.004]);
       pushBeam(r.acento, [side * 0.064, 0.208, -0.02], [side * 0.112, 0.302, -0.086], [0.036, 0.034], [0.022, 0.022]);
       pushBeam(r.acento, [side * 0.112, 0.302, -0.086], [side * 0.132, 0.388, -0.158], [0.022, 0.022], [0.005, 0.005]);
     }

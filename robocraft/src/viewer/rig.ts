@@ -9,7 +9,7 @@
 // - Ações especiais desbloqueadas por acessórios: Ataque de Cauda (ferrão escorpião, lâmina, clava, chicote), Voo, Investida/Bicada/Mordida e Guarda Blindada.
 
 import * as THREE from 'three';
-import type { MeshData, SlotId, Vec3 } from '../model/contract.ts';
+import type { MaterialRegion, MeshData, SlotId, Vec3 } from '../model/contract.ts';
 import type { ArmMode, BodyPlan, LegLocomotion } from '../model/customization.ts';
 import {
   buildAvailableAnimations,
@@ -80,6 +80,19 @@ export interface LegPose {
   /** Onda secundária para locomoções especiais (aranha/centopeia/tentáculos/cobra). */
   readonly wavePhase: number;
   readonly waveAmp: number;
+  /** Ângulo acumulado de giro da roda em torno do eixo X (rad, positivo = rolar para frente +Z). */
+  readonly wheelSpin?: number;
+}
+
+export interface LegPositionsBounds {
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly wheelRadius?: number;
+  readonly wheelCenterY?: number;
+  readonly wheelCenterZ?: number;
+  readonly wheelHalfWidth?: number;
 }
 
 export type StrikeSource = 'left' | 'right' | 'both' | 'tail' | 'head';
@@ -575,8 +588,10 @@ export function computeArmSkinWeights(
 export function computeLegSkinWeights(
   positions: Float32Array,
   locomotion: LegLocomotion,
-  bounds: { minY: number; maxY: number; minZ: number; maxZ: number },
+  bounds: LegPositionsBounds,
   segmentCount = 5,
+  sideSign: 1 | -1 = 1,
+  region?: MaterialRegion,
 ): SkinWeightsResult {
   const count = positions.length / 3;
   const skinIndices = new Uint16Array(count * 4);
@@ -762,13 +777,86 @@ export function computeLegSkinWeights(
     return { skinIndices, skinWeights };
   }
 
+  if (locomotion === 'rodas') {
+    // Isola 100% os vértices giratórios da roda (pneu, aros, raios, cubo e tampa emissiva) no osso 2 (`wheel_axle`),
+    // mantendo coxa, carenagem, garfo duplo, para-lama e pinça de freio rígidos nos ossos 0/1 (`hip`/`shin`)!
+    const axisX = sideSign * 0.004;
+    const wheelR = bounds.wheelRadius ?? 0.152;
+    const cy = bounds.wheelCenterY ?? (bounds.minY + wheelR);
+    const cz = bounds.wheelCenterZ ?? 0.032;
+    const halfW = bounds.wheelHalfWidth ?? 0.043;
+    const kneeY = -0.4;
+
+    for (let i = 0; i < count; i += 1) {
+      const x = positions[i * 3] ?? 0;
+      const y = positions[i * 3 + 1] ?? 0;
+      const z = positions[i * 3 + 2] ?? 0;
+      const dx = Math.abs(x - axisX);
+      const distYZ = Math.hypot(y - cy, z - cz);
+
+      let isWheelVertex = false;
+      if (region === 'acento') {
+        const isBrakeCaliper = z < cz - wheelR * 0.34 && y > cy + wheelR * 0.10;
+        isWheelVertex = !isBrakeCaliper && distYZ <= wheelR * 0.72 && y < cy + wheelR * 0.78;
+      } else if (region === 'emissivo') {
+        isWheelVertex = distYZ <= wheelR * 0.24;
+      } else if (region === 'placa') {
+        // Aros circulares da roda ficam entre r=0.04..0.76*R dentro da largura do pneu; garfo só tem vértices no topo e no centro do cubo (r <= 0.032)
+        const isFender = y >= cy + wheelR * 0.80;
+        isWheelVertex = !isFender && distYZ >= 0.036 && distYZ <= wheelR * 0.76 && dx <= halfW + 0.008;
+      } else if (region === 'junta') {
+        // Pneu (cilindro em r ≈ wheelR dentro da largura halfW), excluindo haste do para-lama e tampas laterais do garfo
+        const isFenderStrut = y > cy + wheelR * 0.82 && Math.abs(z - cz) < 0.036 && dx < 0.025 && distYZ < wheelR - 0.004;
+        const isForkCap = dx > halfW + 0.003 && distYZ < 0.036;
+        isWheelVertex = !isFenderStrut && !isForkCap && distYZ >= wheelR * 0.84 && distYZ <= wheelR + 0.012 && dx <= halfW + 0.004;
+      } else {
+        // Fallback geométrico sem tag de região
+        const isFender = y >= cy + wheelR * 0.82 && distYZ > wheelR - 0.004;
+        const isBrakeCaliper = z < cz - wheelR * 0.34 && y > cy + wheelR * 0.12 && distYZ > wheelR * 0.42;
+        const isForkCap = dx > halfW + 0.002 && distYZ < 0.038;
+        isWheelVertex = !isFender && !isBrakeCaliper && !isForkCap && distYZ <= wheelR + 0.008 && dx <= halfW + 0.005 && y < cy + wheelR + 0.01;
+      }
+
+      if (isWheelVertex) {
+        writeWeights(skinIndices, skinWeights, i, 2, 1);
+      } else {
+        const wShin = smoothstep(kneeY + 0.045, kneeY - 0.045, y);
+        writeWeights(skinIndices, skinWeights, i, 0, 1 - wShin, 1, wShin);
+      }
+    }
+    return { skinIndices, skinWeights };
+  }
+
+  if (locomotion === 'monoroda') {
+    // Monorroda giroscópica: lado direito é garfo/chassi estático; lado esquerdo tem a roda gigante em (0, -0.48, 0) (r=0.40)
+    // Isola 100% pneu, garras radiais, raios em estrela, aro e cubo no osso 2 (`wheel_axle`)!
+    const wheelY = -0.48;
+    const midY = (bounds.minY + bounds.maxY) * 0.5;
+    for (let i = 0; i < count; i += 1) {
+      const x = positions[i * 3] ?? 0;
+      const y = positions[i * 3 + 1] ?? 0;
+      const z = positions[i * 3 + 2] ?? 0;
+      if (sideSign > 0) {
+        const distYZ = Math.hypot(y - wheelY, z);
+        const isUpperBar = y > -0.068;
+        const isFork = x > 0.1105 && !(distYZ <= 0.084 && x <= 0.13);
+        const isBrakeCaliper = y > -0.305 && y < -0.215 && z < -0.19 && z > -0.285 && distYZ > 0.268 && distYZ < 0.375;
+        if (!isUpperBar && !isFork && !isBrakeCaliper && distYZ <= 0.435) {
+          writeWeights(skinIndices, skinWeights, i, 2, 1);
+          continue;
+        }
+      }
+      const wLow = smoothstep(midY + 0.08, midY - 0.12, y);
+      writeWeights(skinIndices, skinWeights, i, 0, 1 - wLow, 1, wLow);
+    }
+    return { skinIndices, skinWeights };
+  }
+
   if (
     locomotion === 'esteira' ||
-    locomotion === 'rodas' ||
     locomotion === 'flutuante' ||
     locomotion === 'anel_orbital' ||
-    locomotion === 'pods_flutuantes' ||
-    locomotion === 'monoroda'
+    locomotion === 'pods_flutuantes'
   ) {
     const midY = (bounds.minY + bounds.maxY) * 0.5;
     for (let i = 0; i < count; i += 1) {
@@ -1229,41 +1317,6 @@ function adaptArmPoseForMode(
       wrist: { x: 0.14, y: 0, z: 0 },
     };
   }
-  if (lp === 'palafita' && animId !== 'voo') {
-    // Mantém as hastes-palafita rígidas em base estável aberta (A-frame), sem agachamento exagerado nem dobra borrachuda nas hastes!
-    const bounceDip = -activeEnergy * 0.032;
-    return {
-      ...pose,
-      rootOffset: [
-        pose.rootOffset[0],
-        Math.max(-0.075, pose.rootOffset[1] * 0.45 + bounceDip),
-        pose.rootOffset[2],
-      ],
-      legL: {
-        ...pose.legL,
-        hip: {
-          x: clamp(pose.legL.hip.x * 0.72, -0.34, 0.28),
-          y: pose.legL.hip.y * 0.5,
-          z: Math.max(0.08, pose.legL.hip.z),
-        },
-        knee: clamp(pose.legL.knee * 0.52, 0.04, 0.28),
-        ankle: clamp(pose.legL.ankle * 0.35, -0.08, 0.08),
-        toes: 0,
-      },
-      legR: {
-        ...pose.legR,
-        hip: {
-          x: clamp(pose.legR.hip.x * 0.72, -0.34, 0.28),
-          y: pose.legR.hip.y * 0.5,
-          z: Math.min(-0.08, pose.legR.hip.z),
-        },
-        knee: clamp(pose.legR.knee * 0.52, 0.04, 0.28),
-        ankle: clamp(pose.legR.ankle * 0.35, -0.08, 0.08),
-        toes: 0,
-      },
-    };
-  }
-
   return pose;
 }
 
@@ -1355,6 +1408,41 @@ function applySpeciesBaseStance(
     pose.tailStrikePulse,
     pose.headStrikePulse,
   );
+
+  if (lp === 'palafita' && animId !== 'voo') {
+    // Mantém as hastes-palafita rígidas em base estável aberta (A-frame), sem agachamento exagerado nem dobra borrachuda nas hastes!
+    const bounceDip = -activeEnergy * 0.032;
+    return {
+      ...pose,
+      rootOffset: [
+        pose.rootOffset[0],
+        Math.max(-0.075, pose.rootOffset[1] * 0.45 + bounceDip),
+        pose.rootOffset[2],
+      ],
+      legL: {
+        ...pose.legL,
+        hip: {
+          x: clamp(pose.legL.hip.x * 0.72, -0.34, 0.28),
+          y: pose.legL.hip.y * 0.5,
+          z: Math.max(0.08, pose.legL.hip.z),
+        },
+        knee: clamp(pose.legL.knee * 0.52, 0.04, 0.28),
+        ankle: clamp(pose.legL.ankle * 0.35, -0.08, 0.08),
+        toes: 0,
+      },
+      legR: {
+        ...pose.legR,
+        hip: {
+          x: clamp(pose.legR.hip.x * 0.72, -0.34, 0.28),
+          y: pose.legR.hip.y * 0.5,
+          z: Math.min(-0.08, pose.legR.hip.z),
+        },
+        knee: clamp(pose.legR.knee * 0.52, 0.04, 0.28),
+        ankle: clamp(pose.legR.ankle * 0.35, -0.08, 0.08),
+        toes: 0,
+      },
+    };
+  }
 
   if (lp === 'cobra' && !pose.snake) {
     const isFlight = animId === 'voo';
@@ -1906,6 +1994,58 @@ function applyElementConditioning(
   };
 }
 
+/** Calcula o giro contínuo das rodas (`rodas` e `monoroda`) coerente com a animação, curva/carving e massa do robô. */
+export function computeWheelSpinAngles(
+  animId: AnimationId,
+  effTime: number,
+  ctx: RigContext,
+  pose: RigPose,
+): { readonly left: number; readonly right: number } {
+  const isMono = ctx.locomotion === 'monoroda';
+  // Monorroda tem raio ~2.6x maior (0.40m vs 0.152m), logo gira proporcionalmente mais suave para mesma velocidade linear!
+  const radiusScale = isMono ? 0.48 : 1.0;
+  const heavyScale = ctx.weightPhysics ? clamp(1.12 - (ctx.weightPhysics.loadRatio - 0.7) * 0.32, 0.55, 1.25) : 1.0;
+  const scale = radiusScale * heavyScale;
+
+  if (animId === 'caminhar') {
+    const carve = Math.sin(effTime * 2.5);
+    const base = effTime * 6.8 * scale;
+    const diff = isMono ? 0 : carve * 0.28 * scale;
+    return { left: base + diff, right: base - diff };
+  }
+  if (animId === 'correr') {
+    const carve = Math.sin(effTime * 4.4);
+    const base = effTime * 13.8 * scale;
+    const diff = isMono ? 0 : carve * 0.45 * scale;
+    return { left: base + diff, right: base - diff };
+  }
+  if (animId === 'investida') {
+    const base = effTime * 15.2 * scale;
+    return { left: base, right: base };
+  }
+  if (animId === 'pular') {
+    // Roda livre girando por inércia no ar e desacelerando na aterrissagem
+    const coast = effTime * 5.2 * scale;
+    return { left: coast, right: coast };
+  }
+  if (animId === 'voo') {
+    const coast = effTime * 3.1 * scale;
+    return { left: coast, right: coast };
+  }
+  if (animId === 'combate' || animId === 'disparar' || animId === 'ataque_cauda') {
+    const recoil = Math.max(pose.firePulseL, pose.firePulseR, pose.firePulseDorsal, pose.strikePulse);
+    const drift = Math.sin(effTime * 3.2) * 0.55 * scale - recoil * 0.42 * scale;
+    return { left: drift, right: -drift * 0.35 - recoil * 0.42 * scale };
+  }
+  if (animId === 'defesa') {
+    const brace = Math.sin(effTime * 2.2) * 0.08 * scale;
+    return { left: brace, right: -brace };
+  }
+  // Parado: micro-equilíbrio giroscópico (especialmente vivo na monorroda!)
+  const gyro = Math.sin(effTime * 1.65) * (isMono ? 0.22 : 0.12);
+  return { left: gyro, right: -gyro * 0.6 };
+}
+
 /** Avalia a pose completa de todos os ossos do rig condicionada ao plano corporal, acessórios e física de peso do robô. */
 export function evaluateAnimationPose(
   animId: AnimationId,
@@ -1920,7 +2060,17 @@ export function evaluateAnimationPose(
   const armR = adaptArmPoseForMode(speciesSafe.armR, ctx.rightArmMode, animId, speciesSafe.firePulseR, -1);
   const adapted = armL === speciesSafe.armL && armR === speciesSafe.armR ? speciesSafe : { ...speciesSafe, armL, armR };
   const conditioned = applyElementConditioning(adapted, animId, effTime, ctx);
-  return wp ? applyWeightPhysicsToPose(conditioned, animId, ctx) : conditioned;
+  const weighted = wp ? applyWeightPhysicsToPose(conditioned, animId, ctx) : conditioned;
+
+  if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda') {
+    const spin = computeWheelSpinAngles(animId, effTime, ctx, weighted);
+    return {
+      ...weighted,
+      legL: { ...weighted.legL, wheelSpin: spin.left },
+      legR: { ...weighted.legR, wheelSpin: spin.right },
+    };
+  }
+  return weighted;
 }
 
 // ---------- 1. PARADO (Idle por espécie) ----------
@@ -2132,138 +2282,6 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
     });
   }
 
-  if (p === 'palafita') {
-    // PASSO DE PALAFITA / PERNA DE PAU:
-    // - Passada alta e rígida balançando diretamente do quadril com leve abertura lateral para livrar o solo;
-    // - Transferência marcante de peso lateral (pelvis.z) sobre a haste apoiada + contrapeso ativo dos braços abertos;
-    // - Hastes inferiores permanecem firmes e retas (knee discreto <= 0.28, toes = 0) com leve amortecimento pneumático ao tocar o chão!
-    const w = time * 4.2;
-    const sL = Math.sin(w);
-    const cL = Math.cos(w);
-    const sR = -sL;
-    const cR = -cL;
-    const liftL = Math.max(0, cL);
-    const liftR = Math.max(0, cR);
-    const vaultY = Math.abs(cL) * 0.085 - 0.032;
-    return makePose({
-      rootOffset: [sL * 0.068, vaultY, 0],
-      pelvis: { x: 0.04, y: sL * 0.14, z: -sL * 0.11 },
-      spine: { x: 0.03, y: -sL * 0.1, z: sL * 0.075 },
-      chest: { x: 0.04, y: -sL * 0.12, z: sL * 0.04 },
-      head: { x: -0.05, y: sL * 0.08, z: -sL * 0.045 },
-      armL: {
-        shoulder: { x: sR * 0.36, y: 0.05, z: 0.38 + liftL * 0.14 },
-        elbow: -0.32 - Math.max(0, -sR) * 0.16,
-        wrist: { x: sR * 0.08, y: 0, z: 0.08 },
-        fingers: RELAXED_FINGERS,
-      },
-      armR: {
-        shoulder: { x: sL * 0.36, y: -0.05, z: -0.38 - liftR * 0.14 },
-        elbow: -0.32 - Math.max(0, -sL) * 0.16,
-        wrist: { x: sL * 0.08, y: 0, z: -0.08 },
-        fingers: RELAXED_FINGERS,
-      },
-      legL: {
-        hip: { x: -sL * 0.56, y: 0, z: 0.06 + liftL * 0.11 },
-        knee: 0.04 + liftL * 0.24,
-        ankle: -liftL * 0.06,
-        toes: 0,
-        wavePhase: w,
-        waveAmp: 0.22,
-      },
-      legR: {
-        hip: { x: -sR * 0.56, y: 0, z: -0.06 - liftR * 0.11 },
-        knee: 0.04 + liftR * 0.24,
-        ankle: -liftR * 0.06,
-        toes: 0,
-        wavePhase: w + Math.PI,
-        waveAmp: 0.22,
-      },
-      tail: tailWave(time, 4.2, 0.26, 0.04, 0.05),
-      wingL: { x: 0.05, y: 0.2 + Math.abs(sL) * 0.08, z: 0.1 },
-      wingR: { x: 0.05, y: -0.2 - Math.abs(sL) * 0.08, z: -0.1 },
-      clothAirflow: [sL * 1.15, -Math.sin(w * 2) * 0.45, -2.5],
-      airHeight: clamp(Math.max(0, vaultY) * 1.1, 0, 1),
-      stepPulseL: stepContactPulse(w),
-      stepPulseR: stepContactPulse(w + Math.PI),
-    });
-  }
-
-  if (p === 'palafita') {
-    // SALTOS POGOBOL (Corrida em quiques elásticos com hastes-palafita!):
-    // - Ciclo nítido de 2 fases: compressão pneumática no impacto (u < 0.28) -> disparo elástico no ar (u >= 0.28);
-    // - No ar, as hastes estendem-se retas como um pogobol com leve alternância de ritmo e braços bombeando equilíbrio!
-    const hopFreq = 1.45;
-    const rawCycles = time * hopFreq;
-    const u = ((rawCycles % 1) + 1) % 1;
-    const hopParity = Math.floor(rawCycles) % 2 === 0 ? 1 : -1;
-
-    let rootY = 0;
-    let comp = 0;
-    let arc = 0;
-    let launchKick = 0;
-    let stepPulse = 0;
-
-    if (u < 0.28) {
-      const cu = u / 0.28;
-      comp = Math.sin(cu * Math.PI);
-      rootY = -comp * 0.15;
-      if (u < 0.14) {
-        stepPulse = 1 - u / 0.14;
-      }
-    } else {
-      const au = (u - 0.28) / 0.72;
-      arc = Math.pow(Math.sin(au * Math.PI), 0.84);
-      rootY = arc * 0.56;
-      launchKick = Math.sin(au * Math.PI * 2);
-    }
-
-    const scissor = hopParity * arc * 0.14;
-    const kneeFlex = 0.05 + comp * 0.48 + (1 - arc) * (u >= 0.28 ? 0.08 : 0);
-    return makePose({
-      rootOffset: [hopParity * arc * 0.045, rootY, (arc - comp) * 0.06],
-      pelvis: { x: 0.16 + comp * 0.16 - arc * 0.1, y: hopParity * arc * 0.08, z: -hopParity * arc * 0.065 },
-      spine: { x: 0.1 + comp * 0.14 - arc * 0.08, y: -hopParity * arc * 0.06, z: hopParity * arc * 0.045 },
-      chest: { x: 0.08 + comp * 0.1 - arc * 0.05, y: -hopParity * arc * 0.06, z: 0 },
-      head: { x: -0.18 - comp * 0.1 + arc * 0.14, y: 0, z: -hopParity * arc * 0.03 },
-      armL: {
-        shoulder: { x: comp * 0.42 - arc * 0.62 - scissor * 0.6, y: 0.06, z: 0.36 + comp * 0.14 + arc * 0.28 },
-        elbow: -0.45 - comp * 0.32 - arc * 0.22,
-        wrist: { x: 0.06, y: 0, z: 0.06 },
-        fingers: CLENCHED_FINGERS,
-      },
-      armR: {
-        shoulder: { x: comp * 0.42 - arc * 0.62 + scissor * 0.6, y: -0.06, z: -0.36 - comp * 0.14 - arc * 0.28 },
-        elbow: -0.45 - comp * 0.32 - arc * 0.22,
-        wrist: { x: 0.06, y: 0, z: -0.06 },
-        fingers: CLENCHED_FINGERS,
-      },
-      legL: {
-        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 + scissor, y: 0, z: 0.06 + comp * 0.06 + arc * 0.04 },
-        knee: kneeFlex,
-        ankle: -comp * 0.08 + arc * 0.06,
-        toes: 0,
-        wavePhase: time * 9.1,
-        waveAmp: 0.35,
-      },
-      legR: {
-        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 - scissor, y: 0, z: -0.06 - comp * 0.06 - arc * 0.04 },
-        knee: kneeFlex,
-        ankle: -comp * 0.08 + arc * 0.06,
-        toes: 0,
-        wavePhase: time * 9.1 + Math.PI,
-        waveAmp: 0.35,
-      },
-      tail: tailWave(time, 9.1, 0.26, -arc * 0.14 + comp * 0.1, 0.1),
-      wingL: { x: 0.12, y: 0.28 + arc * 0.22, z: 0.16 + arc * 0.24 },
-      wingR: { x: 0.12, y: -0.28 - arc * 0.22, z: -0.16 - arc * 0.24 },
-      clothAirflow: [hopParity * arc * 1.4, -(arc - comp) * 3.8, -5.8 - arc * 3.2],
-      airHeight: clamp(Math.max(0, rootY) * 1.35, 0, 1),
-      stepPulseL: stepPulse,
-      stepPulseR: stepPulse,
-    });
-  }
-
   if (p === 'aquatico') {
     // AQUÁTICO (Hidrojato / Sereia): flutuação submersa com leve balanço de correnteza e batida suave de estabilização!
     const bob = Math.sin(time * 1.9);
@@ -2442,6 +2460,63 @@ function evalIdle(time: number, ctx: RigContext): RigPose {
 // ---------- 2. CAMINHAR / MOVER (Completamente distinto por espécie!) ----------
 function evalWalk(time: number, ctx: RigContext): RigPose {
   const p = ctx.locomotionProfile;
+
+  if (p === 'palafita') {
+    // PASSO DE PALAFITA / PERNA DE PAU:
+    // - Passada alta e rígida balançando diretamente do quadril com leve abertura lateral para livrar o solo;
+    // - Transferência marcante de peso lateral (pelvis.z) sobre a haste apoiada + contrapeso ativo dos braços abertos;
+    // - Hastes inferiores permanecem firmes e retas (knee discreto <= 0.28, toes = 0) com leve amortecimento pneumático ao tocar o chão!
+    const w = time * 4.2;
+    const sL = Math.sin(w);
+    const cL = Math.cos(w);
+    const sR = -sL;
+    const cR = -cL;
+    const liftL = Math.max(0, cL);
+    const liftR = Math.max(0, cR);
+    const vaultY = Math.abs(cL) * 0.085 - 0.032;
+    return makePose({
+      rootOffset: [sL * 0.068, vaultY, 0],
+      pelvis: { x: 0.04, y: sL * 0.14, z: -sL * 0.11 },
+      spine: { x: 0.03, y: -sL * 0.1, z: sL * 0.075 },
+      chest: { x: 0.04, y: -sL * 0.12, z: sL * 0.04 },
+      head: { x: -0.05, y: sL * 0.08, z: -sL * 0.045 },
+      armL: {
+        shoulder: { x: sR * 0.36, y: 0.05, z: 0.38 + liftL * 0.14 },
+        elbow: -0.32 - Math.max(0, -sR) * 0.16,
+        wrist: { x: sR * 0.08, y: 0, z: 0.08 },
+        fingers: RELAXED_FINGERS,
+      },
+      armR: {
+        shoulder: { x: sL * 0.36, y: -0.05, z: -0.38 - liftR * 0.14 },
+        elbow: -0.32 - Math.max(0, -sL) * 0.16,
+        wrist: { x: sL * 0.08, y: 0, z: -0.08 },
+        fingers: RELAXED_FINGERS,
+      },
+      legL: {
+        hip: { x: -sL * 0.56, y: 0, z: 0.06 + liftL * 0.11 },
+        knee: 0.04 + liftL * 0.24,
+        ankle: -liftL * 0.06,
+        toes: 0,
+        wavePhase: w,
+        waveAmp: 0.22,
+      },
+      legR: {
+        hip: { x: -sR * 0.56, y: 0, z: -0.06 - liftR * 0.11 },
+        knee: 0.04 + liftR * 0.24,
+        ankle: -liftR * 0.06,
+        toes: 0,
+        wavePhase: w + Math.PI,
+        waveAmp: 0.22,
+      },
+      tail: tailWave(time, 4.2, 0.26, 0.04, 0.05),
+      wingL: { x: 0.05, y: 0.2 + Math.abs(sL) * 0.08, z: 0.1 },
+      wingR: { x: 0.05, y: -0.2 - Math.abs(sL) * 0.08, z: -0.1 },
+      clothAirflow: [sL * 1.15, -Math.sin(w * 2) * 0.45, -2.5],
+      airHeight: clamp(Math.max(0, vaultY) * 1.1, 0, 1),
+      stepPulseL: stepContactPulse(w),
+      stepPulseR: stepContactPulse(w + Math.PI),
+    });
+  }
 
   if (p === 'ave') {
     // GALINHA / AVE: head-bob marcante (2x frequência do passo), tronco inclinado, joelhos reversos altos e asas recolhidas balançando!
@@ -2943,6 +3018,81 @@ function evalWalk(time: number, ctx: RigContext): RigPose {
 // ---------- 3. CORRER / ARRANCADA (Completamente distinto por espécie!) ----------
 function evalRun(time: number, ctx: RigContext): RigPose {
   const p = ctx.locomotionProfile;
+
+  if (p === 'palafita') {
+    // SALTOS POGOBOL (Corrida em quiques elásticos com hastes-palafita!):
+    // - Ciclo nítido de 2 fases: compressão pneumática no impacto (u < 0.28) -> disparo elástico no ar (u >= 0.28);
+    // - No ar, as hastes estendem-se retas como um pogobol com leve alternância de ritmo e braços bombeando equilíbrio!
+    const hopFreq = 1.45;
+    const rawCycles = time * hopFreq;
+    const u = ((rawCycles % 1) + 1) % 1;
+    const hopParity = Math.floor(rawCycles) % 2 === 0 ? 1 : -1;
+
+    let rootY = 0;
+    let comp = 0;
+    let arc = 0;
+    let launchKick = 0;
+    let stepPulse = 0;
+
+    if (u < 0.28) {
+      const cu = u / 0.28;
+      comp = Math.sin(cu * Math.PI);
+      rootY = -comp * 0.15;
+      if (u < 0.14) {
+        stepPulse = 1 - u / 0.14;
+      }
+    } else {
+      const au = (u - 0.28) / 0.72;
+      arc = Math.pow(Math.sin(au * Math.PI), 0.84);
+      rootY = arc * 0.56;
+      launchKick = Math.sin(au * Math.PI * 2);
+    }
+
+    const scissor = hopParity * arc * 0.14;
+    const kneeFlex = 0.05 + comp * 0.48 + (1 - arc) * (u >= 0.28 ? 0.08 : 0);
+    return makePose({
+      rootOffset: [hopParity * arc * 0.045, rootY, (arc - comp) * 0.06],
+      pelvis: { x: 0.16 + comp * 0.16 - arc * 0.1, y: hopParity * arc * 0.08, z: -hopParity * arc * 0.065 },
+      spine: { x: 0.1 + comp * 0.14 - arc * 0.08, y: -hopParity * arc * 0.06, z: hopParity * arc * 0.045 },
+      chest: { x: 0.08 + comp * 0.1 - arc * 0.05, y: -hopParity * arc * 0.06, z: 0 },
+      head: { x: -0.18 - comp * 0.1 + arc * 0.14, y: 0, z: -hopParity * arc * 0.03 },
+      armL: {
+        shoulder: { x: comp * 0.42 - arc * 0.62 - scissor * 0.6, y: 0.06, z: 0.36 + comp * 0.14 + arc * 0.28 },
+        elbow: -0.45 - comp * 0.32 - arc * 0.22,
+        wrist: { x: 0.06, y: 0, z: 0.06 },
+        fingers: CLENCHED_FINGERS,
+      },
+      armR: {
+        shoulder: { x: comp * 0.42 - arc * 0.62 + scissor * 0.6, y: -0.06, z: -0.36 - comp * 0.14 - arc * 0.28 },
+        elbow: -0.45 - comp * 0.32 - arc * 0.22,
+        wrist: { x: 0.06, y: 0, z: -0.06 },
+        fingers: CLENCHED_FINGERS,
+      },
+      legL: {
+        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 + scissor, y: 0, z: 0.06 + comp * 0.06 + arc * 0.04 },
+        knee: kneeFlex,
+        ankle: -comp * 0.08 + arc * 0.06,
+        toes: 0,
+        wavePhase: time * 9.1,
+        waveAmp: 0.35,
+      },
+      legR: {
+        hip: { x: -0.08 - comp * 0.34 + launchKick * 0.18 - scissor, y: 0, z: -0.06 - comp * 0.06 - arc * 0.04 },
+        knee: kneeFlex,
+        ankle: -comp * 0.08 + arc * 0.06,
+        toes: 0,
+        wavePhase: time * 9.1 + Math.PI,
+        waveAmp: 0.35,
+      },
+      tail: tailWave(time, 9.1, 0.26, -arc * 0.14 + comp * 0.1, 0.1),
+      wingL: { x: 0.12, y: 0.28 + arc * 0.22, z: 0.16 + arc * 0.24 },
+      wingR: { x: 0.12, y: -0.28 - arc * 0.22, z: -0.16 - arc * 0.24 },
+      clothAirflow: [hopParity * arc * 1.4, -(arc - comp) * 3.8, -5.8 - arc * 3.2],
+      airHeight: clamp(Math.max(0, rootY) * 1.35, 0, 1),
+      stepPulseL: stepPulse,
+      stepPulseR: stepPulse,
+    });
+  }
 
   if (p === 'ave') {
     // DISPARADA DE GALINHA/AVE: tronco bem inclinado à frente, pescoço esticado, passadas frenéticas e asas batendo abertas!
@@ -4457,11 +4607,26 @@ export interface WingRigBones {
   readonly skeleton: THREE.Skeleton;
 }
 
+export interface TorsoSocketHints {
+  /** Posição local da base cervical (junta do pescoço/cabeça) em espaço não-escalado do torso. */
+  readonly cervical?: Vec3 | undefined;
+  /** Posição local da ancoragem dorsal (costas / mochila / canhão / asas) em espaço não-escalado do torso. */
+  readonly dorsal?: Vec3 | undefined;
+  /** Posição local da ancoragem sacral/caudal (raiz da cauda) em espaço não-escalado do torso. */
+  readonly caudal?: Vec3 | undefined;
+}
+
 export interface TorsoRigBones {
   readonly root: THREE.Bone;
   readonly pelvis: THREE.Bone;
   readonly spine: THREE.Bone;
   readonly chest: THREE.Bone;
+  /** Osso-socket cinemático dedicado na coluna cervical (filho de `chest`), ancora pescoço e cabeça. */
+  readonly cervicalSocket: THREE.Bone;
+  /** Osso-socket cinemático dedicado na espinha dorsal (filho de `spine` em zoomórficos ou `chest` em humanoides), ancora dorso/asas. */
+  readonly dorsalSocket: THREE.Bone;
+  /** Osso-socket cinemático dedicado no sacro/cauda (filho de `pelvis` / último segmento), ancora cauda/rabo. */
+  readonly caudalSocket: THREE.Bone;
   /** Ossos por segmento para centopeia (seg_0 frente .. seg_{N-1} traseira), sincronizados com as pernas! */
   readonly segments?: readonly THREE.Bone[];
   readonly segmentBaseZ?: readonly number[];
@@ -4492,6 +4657,8 @@ export interface CharacterRig {
   readonly chestAnchor: THREE.Group;
   readonly headAnchor: THREE.Group;
   readonly backPodAnchor?: THREE.Object3D | undefined;
+  readonly acessorioAnchor?: THREE.Object3D | undefined;
+  readonly acessorioKind?: 'pod' | 'wings' | 'tail' | 'none' | undefined;
   readonly dimensions?: RigCollisionDimensions | undefined;
   readonly torso: TorsoRigBones;
   readonly armL?: ArmRigBones;
@@ -4530,8 +4697,12 @@ export function buildSkinnedGeometry(mesh: MeshData, weights: SkinWeightsResult)
   return geo;
 }
 
-/** Cria a cadeia de ossos do tronco (para centopeia: 1 raiz + N segmentos articulados; demais: pelvis -> spine -> chest). */
-export function createTorsoBones(bodyPlan: BodyPlan, segmentCount = 5): TorsoRigBones {
+/** Cria a cadeia de ossos do tronco com sockets cinemáticos dedicados na cervical, espinha dorsal e sacro/cauda. */
+export function createTorsoBones(
+  bodyPlan: BodyPlan,
+  segmentCount = 5,
+  socketHints?: TorsoSocketHints,
+): TorsoRigBones {
   if (bodyPlan === 'centopeia') {
     const segs = clamp(Math.round(segmentCount), 3, 7);
     const rootBone = new THREE.Bone();
@@ -4552,8 +4723,60 @@ export function createTorsoBones(bodyPlan: BodyPlan, segmentCount = 5): TorsoRig
     const chest = segments[0]!;
     const spine = segments[Math.floor((segs - 1) / 2)]!;
     const pelvis = segments[segs - 1]!;
-    const skeleton = new THREE.Skeleton([rootBone, ...segments]);
-    return { root: rootBone, pelvis, spine, chest, segments, segmentBaseZ, skeleton };
+
+    const cervicalSocket = new THREE.Bone();
+    cervicalSocket.name = 'socket_cervical';
+    if (socketHints?.cervical) {
+      cervicalSocket.position.set(
+        socketHints.cervical[0] - chest.position.x,
+        socketHints.cervical[1] - chest.position.y,
+        socketHints.cervical[2] - chest.position.z,
+      );
+    } else {
+      cervicalSocket.position.set(0, 0.08, 0.14);
+    }
+    chest.add(cervicalSocket);
+
+    const dorsalSocket = new THREE.Bone();
+    dorsalSocket.name = 'socket_dorsal';
+    if (socketHints?.dorsal) {
+      dorsalSocket.position.set(
+        socketHints.dorsal[0] - spine.position.x,
+        socketHints.dorsal[1] - spine.position.y,
+        socketHints.dorsal[2] - spine.position.z,
+      );
+    } else {
+      dorsalSocket.position.set(0, 0.12, 0);
+    }
+    spine.add(dorsalSocket);
+
+    const caudalSocket = new THREE.Bone();
+    caudalSocket.name = 'socket_caudal';
+    if (socketHints?.caudal) {
+      caudalSocket.position.set(
+        socketHints.caudal[0] - pelvis.position.x,
+        socketHints.caudal[1] - pelvis.position.y,
+        socketHints.caudal[2] - pelvis.position.z,
+      );
+    } else {
+      caudalSocket.position.set(0, 0.01, -0.14);
+    }
+    pelvis.add(caudalSocket);
+
+    // Anexa os 3 ossos-socket APÓS os segmentos skinnados para preservar 100% dos índices de skinning do tronco!
+    const skeleton = new THREE.Skeleton([rootBone, ...segments, cervicalSocket, dorsalSocket, caudalSocket]);
+    return {
+      root: rootBone,
+      pelvis,
+      spine,
+      chest,
+      cervicalSocket,
+      dorsalSocket,
+      caudalSocket,
+      segments,
+      segmentBaseZ,
+      skeleton,
+    };
   }
 
   const horizontal = bodyPlan === 'quadrupede' || bodyPlan === 'aranha';
@@ -4575,8 +4798,75 @@ export function createTorsoBones(bodyPlan: BodyPlan, segmentCount = 5): TorsoRig
   }
   pelvis.add(spine);
   spine.add(chest);
-  const skeleton = new THREE.Skeleton([pelvis, spine, chest]);
-  return { root: pelvis, pelvis, spine, chest, skeleton };
+
+  const pelvisRest: Vec3 = [pelvis.position.x, pelvis.position.y, pelvis.position.z];
+  const spineRest: Vec3 = [
+    pelvisRest[0] + spine.position.x,
+    pelvisRest[1] + spine.position.y,
+    pelvisRest[2] + spine.position.z,
+  ];
+  const chestRest: Vec3 = [
+    spineRest[0] + chest.position.x,
+    spineRest[1] + chest.position.y,
+    spineRest[2] + chest.position.z,
+  ];
+
+  // Socket cervical dedicado (filho de chest): ancora pescoço e cabeça sem salto flutuante
+  const cervicalSocket = new THREE.Bone();
+  cervicalSocket.name = 'socket_cervical';
+  if (socketHints?.cervical) {
+    cervicalSocket.position.set(
+      socketHints.cervical[0] - chestRest[0],
+      socketHints.cervical[1] - chestRest[1],
+      socketHints.cervical[2] - chestRest[2],
+    );
+  } else {
+    cervicalSocket.position.set(0, horizontal ? 0.08 : 0.14, horizontal ? 0.12 : 0);
+  }
+  chest.add(cervicalSocket);
+
+  // Socket dorsal dedicado (filho de spine em zoomórficos horizontais, ou chest em planos verticais)
+  const dorsalSocket = new THREE.Bone();
+  dorsalSocket.name = 'socket_dorsal';
+  const dorsalParent = horizontal ? spine : chest;
+  const dorsalParentRest = horizontal ? spineRest : chestRest;
+  if (socketHints?.dorsal) {
+    dorsalSocket.position.set(
+      socketHints.dorsal[0] - dorsalParentRest[0],
+      socketHints.dorsal[1] - dorsalParentRest[1],
+      socketHints.dorsal[2] - dorsalParentRest[2],
+    );
+  } else {
+    dorsalSocket.position.set(0, horizontal ? 0.14 : 0.02, horizontal ? -0.02 : -0.14);
+  }
+  dorsalParent.add(dorsalSocket);
+
+  // Socket sacral/caudal dedicado (filho de pelvis): ancora cauda/rabo diretamente na base da espinha
+  const caudalSocket = new THREE.Bone();
+  caudalSocket.name = 'socket_caudal';
+  if (socketHints?.caudal) {
+    caudalSocket.position.set(
+      socketHints.caudal[0] - pelvisRest[0],
+      socketHints.caudal[1] - pelvisRest[1],
+      socketHints.caudal[2] - pelvisRest[2],
+    );
+  } else {
+    caudalSocket.position.set(0, horizontal ? 0.02 : -0.01, horizontal ? -0.16 : -0.14);
+  }
+  pelvis.add(caudalSocket);
+
+  // Anexa os 3 ossos-socket APÓS pelvis/spine/chest para preservar 100% dos índices de skinning (0, 1, 2)!
+  const skeleton = new THREE.Skeleton([pelvis, spine, chest, cervicalSocket, dorsalSocket, caudalSocket]);
+  return {
+    root: pelvis,
+    pelvis,
+    spine,
+    chest,
+    cervicalSocket,
+    dorsalSocket,
+    caudalSocket,
+    skeleton,
+  };
 }
 
 /** Cria a cadeia completa do braço com 8 ossos (ombro -> cotovelo -> pulso -> 5 dedos individuais!). */
@@ -4642,7 +4932,7 @@ export function createArmBones(side: 'esquerda' | 'direita', armMode: ArmMode): 
 export function createLegBones(
   side: 'esquerda' | 'direita',
   locomotion: LegLocomotion,
-  _bounds: { minY: number; maxY: number; minZ: number; maxZ: number },
+  bounds: LegPositionsBounds,
   segmentCount = 5,
 ): LegRigBones {
   const sideSign: 1 | -1 = side === 'esquerda' ? 1 : -1;
@@ -4862,6 +5152,19 @@ export function createLegBones(
     shin.position.set(0, -0.24, -0.04);
     foot.position.set(0, -0.24, -0.06);
     toes.position.set(0, -0.2, -0.1);
+  } else if (locomotion === 'rodas') {
+    const wheelR = bounds?.wheelRadius ?? 0.152;
+    const wheelCy = bounds?.wheelCenterY ?? (bounds ? bounds.minY + wheelR : -0.798);
+    const wheelCz = bounds?.wheelCenterZ ?? 0.032;
+    shin.position.set(sideSign * 0.004, -0.4, 0);
+    foot.name = `wheel_axle_${suffix}`;
+    foot.position.set(0, wheelCy - -0.4, wheelCz);
+    toes.position.set(0, -wheelR, 0);
+  } else if (locomotion === 'monoroda') {
+    shin.position.set(0, -0.06, 0);
+    foot.name = `wheel_axle_${suffix}`;
+    foot.position.set(0, -0.42, 0);
+    toes.position.set(0, -0.4, 0);
   } else if (locomotion === 'quadrupede') {
     shin.position.set(sideSign * 0.028, -0.26, 0.095);
     foot.position.set(0, -0.36, -0.105);
@@ -5224,7 +5527,16 @@ function applyLegPose(
     return;
   }
 
-  if (loc === 'esteira' || loc === 'rodas' || loc === 'flutuante' || loc === 'pods_flutuantes' || loc === 'monoroda') {
+  if (loc === 'rodas' || loc === 'monoroda') {
+    bones.hip.rotation.set(pose.hip.x * 0.24, 0, pose.hip.z * 0.22);
+    bones.shin.rotation.set(loc === 'rodas' ? pose.knee * 0.28 : pose.ankle * 0.12, 0, 0);
+    // Roda gira continuamente em torno do eixo X (positivo = avança para +Z) com garfo e para-lama estáveis!
+    bones.foot.rotation.set(pose.wheelSpin ?? 0, 0, 0);
+    bones.toes.rotation.set(0, 0, 0);
+    return;
+  }
+
+  if (loc === 'esteira' || loc === 'flutuante' || loc === 'pods_flutuantes') {
     bones.hip.rotation.set(pose.hip.x * 0.22, 0, pose.hip.z * 0.2);
     bones.shin.rotation.set(pose.ankle * 0.2, 0, 0);
     bones.foot.rotation.set(0, 0, 0);
@@ -5237,8 +5549,8 @@ function applyLegPose(
   bones.toes.rotation.set(pose.toes, 0, 0);
 }
 
-/** Calcula os limites locais de uma peça (usado na construção de ossos e envelopes de colisão). */
-export function computePositionsBounds(positions: Float32Array): { minY: number; maxY: number; minZ: number; maxZ: number } {
+/** Calcula os limites locais de uma peça (incluindo detecção precisa do eixo e largura do pneu para `rodas`). */
+export function computePositionsBounds(positions: Float32Array, sideSign: 1 | -1 = 1): LegPositionsBounds {
   let minY = Infinity;
   let maxY = -Infinity;
   let minZ = Infinity;
@@ -5252,6 +5564,34 @@ export function computePositionsBounds(positions: Float32Array): { minY: number;
     if (z > maxZ) maxZ = z;
   }
   if (!Number.isFinite(minY)) return { minY: -0.95, maxY: 0, minZ: -0.15, maxZ: 0.15 };
+
+  // Detecta geometria inferior de roda (abaixo de minY + 0.10 existe apenas a metade inferior do pneu)
+  const axisX = sideSign * 0.004;
+  let tireMinZ = Infinity;
+  let tireMaxZ = -Infinity;
+  let tireHalfW = 0;
+  let lowerCount = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i] ?? 0;
+    const y = positions[i + 1] ?? 0;
+    const z = positions[i + 2] ?? 0;
+    if (y < minY + 0.105) {
+      lowerCount += 1;
+      const dx = Math.abs(x - axisX);
+      if (dx > tireHalfW) tireHalfW = dx;
+    }
+    if (y < minY + 0.22) {
+      if (z < tireMinZ) tireMinZ = z;
+      if (z > tireMaxZ) tireMaxZ = z;
+    }
+  }
+  if (lowerCount >= 8 && Number.isFinite(tireMinZ) && tireMaxZ > tireMinZ + 0.18) {
+    const wheelRadius = clamp((tireMaxZ - tireMinZ) * 0.5, 0.12, 0.18);
+    const wheelCenterZ = (tireMinZ + tireMaxZ) * 0.5;
+    const wheelCenterY = minY + wheelRadius;
+    const wheelHalfWidth = clamp(tireHalfW, 0.03, 0.055);
+    return { minY, maxY, minZ, maxZ, wheelRadius, wheelCenterY, wheelCenterZ, wheelHalfWidth };
+  }
   return { minY, maxY, minZ, maxZ };
 }
 

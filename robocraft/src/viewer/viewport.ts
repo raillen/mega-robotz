@@ -94,6 +94,7 @@ import {
   type DismantlePartId,
   type DismantleSnapshot,
 } from './dismantle.ts';
+import { buildTinpetEndoskeleton, type TinpetEndoskeletonHandle } from './tinpet-skeleton.ts';
 
 export type {
   RenderStyle,
@@ -357,15 +358,33 @@ function createSkeletonOverlay(rig: CharacterRig): SkeletonOverlay {
   };
 
   collectBoneChain(rig.torso.root);
-  bonePairs.push([rig.torso.chest, rig.headAnchor]);
+  // Conecta cabeça pelo socket cervical dedicado (nunca solta/flutuando no esqueleto!)
+  bonePairs.push([rig.torso.cervicalSocket, rig.headAnchor]);
+  boneSet.add(rig.torso.cervicalSocket);
   boneSet.add(rig.headAnchor);
 
   if (rig.armL) collectBoneChain(rig.armL.root, rig.torso.chest);
   if (rig.armR) collectBoneChain(rig.armR.root, rig.torso.chest);
   if (rig.legL) collectBoneChain(rig.legL.root, rig.torso.pelvis);
   if (rig.legR) collectBoneChain(rig.legR.root, rig.torso.pelvis);
-  if (rig.tail) collectBoneChain(rig.tail.root, rig.torso.pelvis);
-  if (rig.wings) collectBoneChain(rig.wings.root, rig.torso.chest);
+
+  // Conecta cauda pelo socket sacral/caudal dedicado (ou dorsal quando acessório clássico de cauda)
+  if (rig.tail) {
+    const tailSocketParent = rig.acessorioKind === 'tail' ? rig.torso.dorsalSocket : rig.torso.caudalSocket;
+    collectBoneChain(rig.tail.root, tailSocketParent);
+  }
+  // Conecta asas, dorso (backPod) e acessório dorsal pelo socket dorsal dedicado na espinha!
+  if (rig.wings) collectBoneChain(rig.wings.root, rig.torso.dorsalSocket);
+  if (rig.backPodAnchor) {
+    bonePairs.push([rig.torso.dorsalSocket, rig.backPodAnchor]);
+    boneSet.add(rig.torso.dorsalSocket);
+    boneSet.add(rig.backPodAnchor);
+  }
+  if (rig.acessorioAnchor && rig.acessorioKind === 'pod') {
+    bonePairs.push([rig.torso.dorsalSocket, rig.acessorioAnchor]);
+    boneSet.add(rig.torso.dorsalSocket);
+    boneSet.add(rig.acessorioAnchor);
+  }
 
   const boneNodes = [...boneSet];
   const linePos = new Float32Array(Math.max(1, bonePairs.length) * 6);
@@ -864,15 +883,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   let lastDismantleKey = '';
   const dismantleListeners = new Set<(snap: DismantleSnapshot) => void>();
 
-  interface TinpetEndoLimb {
-    readonly root: THREE.Group;
-    readonly upper: THREE.Group;
-    readonly lower: THREE.Group;
-    readonly partId: DismantlePartId;
-    readonly kind: 'armL' | 'armR' | 'legL' | 'legR';
-  }
-  const endoPartGroups = new Map<DismantlePartId, THREE.Group>();
-  let endoLimbs: TinpetEndoLimb[] = [];
+  let currentTinpetEndo: TinpetEndoskeletonHandle | null = null;
+  let currentChestBadge: THREE.Mesh | null = null;
 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
@@ -1018,10 +1030,11 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     mesh: MeshData,
     weights: SkinWeightsResult,
     skeleton: THREE.Skeleton,
+    holder: THREE.Group,
     region: MaterialRegion,
     hex: string,
     finish: Finish,
-    pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton }[],
+    pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton; holder: THREE.Group }[],
     effective?: EffectivePbr,
     paintPattern: PaintPattern = 'solido',
     accentHex?: string,
@@ -1036,7 +1049,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       node.renderOrder = region === 'emissivo' ? 3 : region === 'junta' ? 2 : 1;
     }
     parent.add(node);
-    pendingBind.push({ mesh: node, skeleton });
+    pendingBind.push({ mesh: node, skeleton, holder });
 
     if (isXray) {
       const wire = new THREE.SkinnedMesh(geometry, shaders.getXrayWireframe(region, false));
@@ -1044,7 +1057,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       wire.renderOrder = region === 'junta' || region === 'emissivo' ? 4 : 5;
       wire.userData.xrayWireframe = true;
       parent.add(wire);
-      pendingBind.push({ mesh: wire, skeleton });
+      pendingBind.push({ mesh: wire, skeleton, holder });
     }
 
     if (options.contorno && region !== 'emissivo' && options.estilo !== 'holograma' && !isXray) {
@@ -1053,7 +1066,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       const hull = new THREE.SkinnedMesh(hullGeo, hullMat);
       hull.frustumCulled = false;
       parent.add(hull);
-      pendingBind.push({ mesh: hull, skeleton });
+      pendingBind.push({ mesh: hull, skeleton, holder });
     }
   }
 
@@ -1108,30 +1121,10 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       );
     }
 
-    // Atualiza visibilidade do endoesqueleto Tinpet (cada seção aparece assim que sua blindagem começa a sair, ou em Raio-X!)
-    const isXray = options.estilo === 'raiox';
-    const anyDetached = hasAnyDismantledPart(dismantleState);
-    for (const [partId, endoGroup] of endoPartGroups) {
-      const phase = dismantleState.entries[partId].phase;
-      endoGroup.visible = isXray || phase !== 'attached' || (partId === 'tronco' && anyDetached);
-    }
-    for (const limb of endoLimbs) {
-      const phase = dismantleState.entries[limb.partId].phase;
-      limb.root.visible = isXray || phase !== 'attached';
-      if (!limb.root.visible || !currentRig) continue;
-      if (limb.kind === 'armL' && currentRig.armL) {
-        limb.upper.quaternion.copy(currentRig.armL.shoulder.quaternion);
-        limb.lower.quaternion.copy(currentRig.armL.forearm.quaternion);
-      } else if (limb.kind === 'armR' && currentRig.armR) {
-        limb.upper.quaternion.copy(currentRig.armR.shoulder.quaternion);
-        limb.lower.quaternion.copy(currentRig.armR.forearm.quaternion);
-      } else if (limb.kind === 'legL' && currentRig.legL) {
-        limb.upper.quaternion.copy(currentRig.legL.hip.quaternion);
-        limb.lower.quaternion.copy(currentRig.legL.knee.quaternion);
-      } else if (limb.kind === 'legR' && currentRig.legR) {
-        limb.upper.quaternion.copy(currentRig.legR.hip.quaternion);
-        limb.lower.quaternion.copy(currentRig.legR.knee.quaternion);
-      }
+    // Atualiza visibilidade e poses do endoesqueleto Tinpet unificado (pescoço, coluna, dorso, asas, cauda e membros)
+    currentTinpetEndo?.sync(currentRig, dismantleState, options.estilo === 'raiox');
+    if (currentChestBadge) {
+      currentChestBadge.visible = dismantleState.entries.tronco.phase === 'attached';
     }
   }
 
@@ -1204,8 +1197,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     disposeGroup(rigOverlayRoot);
     slotNodes.clear();
     dismantleNodes.clear();
-    endoPartGroups.clear();
-    endoLimbs = [];
+    currentTinpetEndo = null;
+    currentChestBadge = null;
     currentRig = null;
     currentOverlay = null;
     selfCollisionState = createSelfCollisionState();
@@ -1268,16 +1261,61 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     addStaticMesh(frameGroup, robot.frame, 'junta', robot.framePalette.junta, finish, pbrFor('junta', 'tronco'), 'solido', undefined, true);
     pelvisAnchor.add(frameGroup);
 
-    const torsoBones = createTorsoBones(bodyPlan, segmentCount);
+    // Calcula posições exatas dos sockets cinemáticos (cervical, dorsal, caudal) em espaço não-escalado do tronco!
+    const invSX = 1 / Math.max(0.25, Math.abs(torsoScale[0]));
+    const invSY = 1 / Math.max(0.25, Math.abs(torsoScale[1]));
+    const invSZ = 1 / Math.max(0.25, Math.abs(torsoScale[2]));
+    const worldToTorsoLocal = (world: Vec3): Vec3 => [
+      (world[0] - torsoPos[0]) * invSX,
+      (world[1] - torsoPos[1]) * invSY,
+      (world[2] - torsoPos[2]) * invSZ,
+    ];
+    const dorsalAttachRef =
+      robot.attachments.find((a) => a.id === 'backPod') ??
+      robot.attachments.find((a) => a.id === 'wings');
+    const acessorioPartRef = robot.parts.find((p) => p.slot === 'acessorio');
+    const tailAttachRef = robot.attachments.find((a) => a.id === 'tail');
+    const torsoBones = createTorsoBones(bodyPlan, segmentCount, {
+      cervical: worldToTorsoLocal(headSocket),
+      dorsal: dorsalAttachRef
+        ? worldToTorsoLocal(dorsalAttachRef.position)
+        : acessorioPartRef
+          ? worldToTorsoLocal(acessorioPartRef.socket)
+          : undefined,
+      caudal: tailAttachRef ? worldToTorsoLocal(tailAttachRef.position) : undefined,
+    });
     let armLBones: ArmRigBones | undefined;
     let armRBones: ArmRigBones | undefined;
     let legLBones: LegRigBones | undefined;
     let legRBones: LegRigBones | undefined;
     let tailBones: TailRigBones | undefined;
     let wingBones: WingRigBones | undefined;
+    let acessorioAnchor: THREE.Object3D | undefined;
+    let acessorioKind: 'pod' | 'wings' | 'tail' | 'none' = 'none';
+    let acessorioWingBones: WingRigBones | undefined;
+    let acessorioTailBones: TailRigBones | undefined;
 
     const skeletonsToInit: THREE.Skeleton[] = [];
-    const pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton }[] = [];
+    const pendingBind: { mesh: THREE.SkinnedMesh; skeleton: THREE.Skeleton; holder: THREE.Group }[] = [];
+
+    /** Cria um nó estrutural permanente para os ossos do rig (nunca se desloca quando a carapaça externa é desmontada!). */
+    const createBoneHolder = (
+      parentAnchor: THREE.Group,
+      pos: Vec3,
+      rot: Vec3,
+      scale: Vec3,
+      name: string,
+      boneRoot?: THREE.Object3D,
+    ): THREE.Group => {
+      const holder = new THREE.Group();
+      holder.name = `rig_holder:${name}`;
+      holder.position.set(pos[0], pos[1], pos[2]);
+      holder.rotation.set(rot[0], rot[1], rot[2]);
+      holder.scale.set(scale[0], scale[1], scale[2]);
+      if (boneRoot) holder.add(boneRoot);
+      parentAnchor.add(holder);
+      return holder;
+    };
 
     const addPartOverlays = (group: THREE.Group, placed: Robot['parts'][number]): void => {
       if (options.pontos) {
@@ -1327,7 +1365,9 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       parentAnchor.add(group);
       const nodeEntry = { group, basePos: localPos, baseRot: placed.rotation, baseScale: placed.scale };
       slotNodes.set(slot, nodeEntry);
-      dismantleNodes.set(slot, nodeEntry);
+      if (slot !== 'acessorio' || Object.keys(placed.part.regions).length > 0) {
+        dismantleNodes.set(slot, nodeEntry);
+      }
       if (slot === 'cabeca' || slot === 'tronco') {
         registerFocusNode(slot, group);
       } else if (slot === 'bracoDireito' || slot === 'bracoEsquerdo') {
@@ -1373,13 +1413,13 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       }
 
       if (slot === 'tronco') {
-        group.add(torsoBones.root);
+        const torsoHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, slot, torsoBones.root);
         skeletonsToInit.push(torsoBones.skeleton);
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
           if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeTorsoSkinWeights(mesh.positions, bodyPlan, segmentCount);
-          addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
+          addSkinnedMesh(group, mesh, weights, torsoBones.skeleton, torsoHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
         // Emblema no peito (decalque + número de unidade) acompanhando o peito sem Z-fighting.
         if (
@@ -1410,6 +1450,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           badgeMesh.position.set(0, 0.055 * torsoScale[1], 0.165 * torsoScale[2]);
           badgeMesh.renderOrder = 4;
           chestAnchor.add(badgeMesh);
+          currentChestBadge = badgeMesh;
         }
       } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
         const isLeft = slot === 'bracoEsquerdo';
@@ -1417,7 +1458,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         const bones = createArmBones(isLeft ? 'esquerda' : 'direita', armMode);
         if (isLeft) armLBones = bones;
         else armRBones = bones;
-        group.add(bones.root);
+        const armHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, slot, bones.root);
         skeletonsToInit.push(bones.skeleton);
 
         // Localiza ponto de disparo real da arma (bazooka usa o cano frontal no antebraço!)
@@ -1443,25 +1484,29 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           const mesh = placed.part.regions[region];
           if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeArmSkinWeights(mesh.positions, armMode);
-          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, armHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
       } else if (slot === 'pernaEsquerda' || slot === 'pernaDireita') {
         const isLeft = slot === 'pernaEsquerda';
+        const sideSign: 1 | -1 = isLeft ? 1 : -1;
         const allPos = mergeRegionPositions(placed.part.regions);
-        const bounds = computePositionsBounds(allPos);
+        const bounds = computePositionsBounds(allPos, sideSign);
         const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds, segmentCount);
         if (isLeft) legLBones = bones;
         else legRBones = bones;
-        group.add(bones.root);
+        const legHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, slot, bones.root);
         skeletonsToInit.push(bones.skeleton);
 
         for (const region of MATERIAL_REGIONS) {
           const mesh = placed.part.regions[region];
           if (!mesh || shouldSkipRegion(region)) continue;
-          const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds, segmentCount);
-          addSkinnedMesh(group, mesh, weights, bones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
+          const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds, segmentCount, sideSign, region);
+          addSkinnedMesh(group, mesh, weights, bones.skeleton, legHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
         }
       } else if (slot === 'acessorio') {
+        if (Object.keys(placed.part.regions).length > 0) {
+          acessorioAnchor = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, 'acessorio_socket');
+        }
         const backKind = MOTIFS[placed.part.recipe.familia].costas;
         const isClassicCape = backKind === 'capa' && Object.keys(placed.part.regions).length > 0;
         const isClassicWings =
@@ -1471,6 +1516,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         const isClassicTail = (backKind === 'cauda' || isClassicScorpion) && Object.keys(placed.part.regions).length > 0;
 
         if (isClassicCape) {
+          acessorioKind = 'pod';
           // Mantém o manto/fechos blindados nos ombros e substitui a placa rígida de tecido por física Verlet real!
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
@@ -1492,30 +1538,35 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
             mountCapeCloth(group, [0, 0.098, -0.125], placed.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
           }
         } else if (isClassicWings && !wingBones) {
+          acessorioKind = 'wings';
           registerFocusNode('asas', group);
           wingBones = createWingBones();
-          group.add(wingBones.root);
+          acessorioWingBones = wingBones;
+          const wingHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, 'acessorio_wings', wingBones.root);
           skeletonsToInit.push(wingBones.skeleton);
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
             if (!mesh || shouldSkipRegion(region)) continue;
             const weights = computeWingSkinWeights(mesh.positions);
-            addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
+            addSkinnedMesh(group, mesh, weights, wingBones.skeleton, wingHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
         } else if (isClassicTail && !tailBones) {
+          acessorioKind = 'tail';
           registerFocusNode('cauda', group);
           const allPos = mergeRegionPositions(placed.part.regions);
           const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isClassicScorpion);
           tailBones = createTailBones(maxLength, tipDir, anchors);
-          group.add(tailBones.root);
+          acessorioTailBones = tailBones;
+          const tailHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, 'acessorio_tail', tailBones.root);
           skeletonsToInit.push(tailBones.skeleton);
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
             if (!mesh || shouldSkipRegion(region)) continue;
             const { weights } = computeTailSkinWeights(mesh.positions, isClassicScorpion);
-            addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
+            addSkinnedMesh(group, mesh, weights, tailBones.skeleton, tailHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
           }
         } else {
+          if (Object.keys(placed.part.regions).length > 0) acessorioKind = 'pod';
           for (const region of MATERIAL_REGIONS) {
             const mesh = placed.part.regions[region];
             if (mesh && !shouldSkipRegion(region)) addStaticMesh(group, mesh, region, placed.palette[region], finish, pbrFor(region, 'tronco'), paintPattern, placed.palette.acento);
@@ -1557,27 +1608,27 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         const allPos = mergeRegionPositions(attach.regions);
         const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isScorpionTail);
         tailBones = createTailBones(maxLength, tipDir, anchors);
-        group.add(tailBones.root);
+        const tailHolder = createBoneHolder(parentAnchor, attachPos, attach.rotation, attach.scale, 'tail', tailBones.root);
         skeletonsToInit.push(tailBones.skeleton);
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
           if (!mesh) continue;
           const { weights } = computeTailSkinWeights(mesh.positions, isScorpionTail);
-          addSkinnedMesh(group, mesh, weights, tailBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+          addSkinnedMesh(group, mesh, weights, tailBones.skeleton, tailHolder, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
         }
       } else if (attach.id === 'wings') {
         registerFocusNode('asas', group);
         wingBones = createWingBones();
-        group.add(wingBones.root);
+        const wingsHolder = createBoneHolder(parentAnchor, attachPos, attach.rotation, attach.scale, 'wings', wingBones.root);
         skeletonsToInit.push(wingBones.skeleton);
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
           if (!mesh) continue;
           const weights = computeWingSkinWeights(mesh.positions);
-          addSkinnedMesh(group, mesh, weights, wingBones.skeleton, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
+          addSkinnedMesh(group, mesh, weights, wingBones.skeleton, wingsHolder, region, attach.palette[region], finish, pendingBind, pbrFor(region, 'tronco'));
         }
       } else if (attach.id === 'backPod' && custom.dorso.tipo === 'capa') {
-        backPodAnchor = group;
+        backPodAnchor = createBoneHolder(parentAnchor, attachPos, attach.rotation, attach.scale, 'backPod_socket');
         registerFocusNode('dorso', group);
         for (const region of MATERIAL_REGIONS) {
           const mesh = attach.regions[region];
@@ -1598,7 +1649,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         mountCapeCloth(group, [0, 0.08, -0.058], attach.palette.acento, colliders, floorLocalY, pbrFor('acento', 'tronco'));
       } else {
         if (attach.id === 'backPod') {
-          backPodAnchor = group;
+          backPodAnchor = createBoneHolder(parentAnchor, attachPos, attach.rotation, attach.scale, 'backPod_socket');
           registerFocusNode('dorso', group);
         }
         for (const region of MATERIAL_REGIONS) {
@@ -1610,13 +1661,19 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
     shaders.pruneUnused();
 
-    // Inicializa matrizes de mundo em pose de repouso (T/A-pose exata) e vincula cada SkinnedMesh ao seu Skeleton!
+    // Inicializa matrizes de mundo em pose de repouso (T/A-pose exata) e vincula cada SkinnedMesh em DetachedBindMode
+    // ao seu `boneHolder` permanente (garante que ossos do esqueleto NUNCA flutuem ou voem com a carapaça ao desmontar!)
     robotGroup.updateMatrixWorld(true);
     for (const skel of skeletonsToInit) {
       skel.calculateInverses();
     }
     for (const item of pendingBind) {
-      item.mesh.bind(item.skeleton, item.mesh.matrixWorld);
+      item.mesh.bindMode = THREE.DetachedBindMode;
+      item.mesh.bind(item.skeleton, item.holder.matrixWorld);
+      const { mesh, holder } = item;
+      mesh.onBeforeRender = () => {
+        mesh.bindMatrixInverse.copy(holder.matrixWorld).invert();
+      };
     }
 
     const rigCtx = resolveRobotAnimationProfile(robot);
@@ -1694,6 +1751,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       chestAnchor,
       headAnchor,
       ...(backPodAnchor ? { backPodAnchor } : {}),
+      ...(acessorioAnchor ? { acessorioAnchor, acessorioKind } : {}),
       dimensions: collisionDimensions,
       torso: torsoBones,
       ...(armLBones ? { armL: armLBones } : {}),
@@ -1719,146 +1777,46 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       dorsalMuzzleLocal,
     };
 
-    // ---------- Endoesqueleto metálico articulado Tinpet (revelado ao desmontar peças ou em Raio-X) ----------
-    const endoMetalMat = new THREE.MeshStandardMaterial({
-      color: '#64748b',
-      metalness: 0.84,
-      roughness: 0.28,
-    });
-    const endoJointMat = new THREE.MeshStandardMaterial({
-      color: '#1e293b',
-      metalness: 0.72,
-      roughness: 0.36,
-    });
-    const endoCoreMat = new THREE.MeshStandardMaterial({
-      color: '#38bdf8',
-      emissive: '#38bdf8',
-      emissiveIntensity: 1.55,
-      metalness: 0.2,
-      roughness: 0.2,
-    });
-
-    const addEndoMesh = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, pos: Vec3, rot?: Vec3): THREE.Mesh => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(pos[0], pos[1], pos[2]);
-      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-      parent.add(m);
-      return m;
-    };
-
-    // 1. Esqueleto do Tronco (coluna vertebral, costelas metálicas, cintura pélvica e núcleo reator Tinpet)
-    const endoTorso = new THREE.Group();
-    endoTorso.name = 'tinpet_endo_torso';
-    if (horizontalPlan) {
-      // Espinha horizontal + travessas de ombro/quadril para quadrúpedes/aracnídeos/centopeias
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.032, 0.56 * torsoScale[2], 12), endoMetalMat, [0, 0.12 * torsoScale[1], 0], [Math.PI / 2, 0, 0]);
-      for (let i = -2; i <= 2; i += 1) {
-        addEndoMesh(endoTorso, new THREE.TorusGeometry(0.068 * torsoScale[0], 0.012, 8, 16), endoJointMat, [0, 0.12 * torsoScale[1], i * 0.1 * torsoScale[2]]);
-      }
-      addEndoMesh(endoTorso, new THREE.OctahedronGeometry(0.045), endoCoreMat, [0, 0.14 * torsoScale[1], 0.18 * torsoScale[2]]);
-    } else {
-      // Coluna vertebral vertical + gaiola torácica + anel pélvico + núcleo reator central
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.036, 0.48 * torsoScale[1], 12), endoMetalMat, [0, 0.2 * torsoScale[1], -0.015]);
-      for (let i = 0; i < 4; i += 1) {
-        const y = (0.04 + i * 0.095) * torsoScale[1];
-        addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.052, 0.052, 0.024, 12), endoJointMat, [0, y, -0.01]);
-      }
-      // Barra de ombros e quadris
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.026, 0.026, 0.42 * torsoScale[0], 10), endoMetalMat, [0, 0.36 * torsoScale[1], 0], [0, 0, Math.PI / 2]);
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.028, 0.028, 0.24 * torsoScale[0], 10), endoMetalMat, [0, -0.02 * torsoScale[1], 0], [0, 0, Math.PI / 2]);
-      // Costelas blindadas laterais
-      for (const yOff of [0.22, 0.31]) {
-        for (const sx of [-1, 1]) {
-          addEndoMesh(endoTorso, new THREE.BoxGeometry(0.095 * torsoScale[0], 0.022, 0.11 * torsoScale[2]), endoJointMat, [sx * 0.085 * torsoScale[0], yOff * torsoScale[1], 0.015]);
-        }
-      }
-      // Núcleo Reator / Medalha Tinpet brilhante no peito
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.048, 0.048, 0.036, 16), endoJointMat, [0, 0.27 * torsoScale[1], 0.055], [Math.PI / 2, 0, 0]);
-      addEndoMesh(endoTorso, new THREE.CylinderGeometry(0.032, 0.032, 0.042, 16), endoCoreMat, [0, 0.27 * torsoScale[1], 0.058], [Math.PI / 2, 0, 0]);
-    }
-    endoTorso.visible = false;
-    pelvisAnchor.add(endoTorso);
-    endoPartGroups.set('tronco', endoTorso);
-
-    // 2. Crânio interno Tinpet (pescoço hidráulico + crânio metálico + visor óptico duplo)
-    const endoHead = new THREE.Group();
-    endoHead.name = 'tinpet_endo_head';
-    addEndoMesh(endoHead, new THREE.CylinderGeometry(0.026, 0.032, 0.12, 10), endoJointMat, [0, 0.04, 0]);
-    addEndoMesh(endoHead, new THREE.SphereGeometry(0.092, 14, 12), endoMetalMat, [0, 0.16, 0]);
-    addEndoMesh(endoHead, new THREE.BoxGeometry(0.115, 0.042, 0.095), endoJointMat, [0, 0.115, 0.025]);
-    addEndoMesh(endoHead, new THREE.BoxGeometry(0.108, 0.024, 0.026), endoCoreMat, [0, 0.165, 0.082]);
-    for (const sx of [-1, 1]) {
-      addEndoMesh(endoHead, new THREE.CylinderGeometry(0.022, 0.022, 0.025, 10), endoJointMat, [sx * 0.092, 0.16, 0], [0, 0, Math.PI / 2]);
-    }
-    endoHead.visible = false;
-    headAnchor.add(endoHead);
-    endoPartGroups.set('cabeca', endoHead);
-
-    // 3. Membros articulados do esqueleto Tinpet (espelham os ossos vivos do rig FK/IK!)
-    const buildEndoLimb = (
-      partId: DismantlePartId,
-      kind: 'armL' | 'armR' | 'legL' | 'legR',
-      parent: THREE.Object3D,
-      basePos: Vec3,
-      upperLen: number,
-      lowerLen: number,
-      radius: number,
-      isLeg: boolean,
-    ): void => {
-      const root = new THREE.Group();
-      root.name = `tinpet_endo_${kind}`;
-      root.position.set(basePos[0], basePos[1], basePos[2]);
-      root.visible = false;
-
-      const upper = new THREE.Group();
-      root.add(upper);
-      // Articulação esférica (ombro ou quadril) + haste dupla metálica
-      addEndoMesh(upper, new THREE.SphereGeometry(radius * 1.45, 12, 10), endoJointMat, [0, 0, 0]);
-      addEndoMesh(upper, new THREE.CylinderGeometry(radius, radius * 0.9, Math.max(0.12, upperLen), 10), endoMetalMat, [0, -upperLen * 0.5, 0]);
-      addEndoMesh(upper, new THREE.CylinderGeometry(radius * 0.45, radius * 0.45, Math.max(0.1, upperLen * 0.85), 8), endoJointMat, [0, -upperLen * 0.5, -radius * 1.1]);
-
-      const lower = new THREE.Group();
-      lower.position.set(0, -upperLen, 0);
-      upper.add(lower);
-      // Tambor de cotovelo/joelho + antebraço/canela + pé/mão esquelética
-      addEndoMesh(lower, new THREE.CylinderGeometry(radius * 1.35, radius * 1.35, radius * 2.2, 12), endoJointMat, [0, 0, 0], [0, 0, Math.PI / 2]);
-      addEndoMesh(lower, new THREE.CylinderGeometry(radius * 0.85, radius * 0.72, Math.max(0.12, lowerLen), 10), endoMetalMat, [0, -lowerLen * 0.5, 0]);
-      if (isLeg) {
-        addEndoMesh(lower, new THREE.SphereGeometry(radius * 1.15, 10, 8), endoJointMat, [0, -lowerLen, 0]);
-        addEndoMesh(lower, new THREE.BoxGeometry(radius * 3.1, radius * 1.2, radius * 5.2), endoMetalMat, [0, -lowerLen - radius * 0.8, radius * 1.1]);
-      } else {
-        addEndoMesh(lower, new THREE.SphereGeometry(radius * 1.1, 10, 8), endoJointMat, [0, -lowerLen, 0]);
-        addEndoMesh(lower, new THREE.BoxGeometry(radius * 2.2, radius * 2.6, radius * 1.5), endoJointMat, [0, -lowerLen - radius * 1.6, 0.01]);
-      }
-
-      parent.add(root);
-      endoLimbs.push({ root, upper, lower, partId, kind });
-    };
-
+    // ---------- Endoesqueleto metálico articulado Tinpet (100% conectado osso-a-osso: pescoço, coluna, dorso, asas, cauda e membros) ----------
     const armLSlot = slotNodes.get('bracoEsquerdo');
-    if (armLSlot && armLBones) {
-      const uLen = Math.max(0.2, Math.abs(armLBones.forearm.position.y) * armLSlot.baseScale[1]);
-      const lLen = Math.max(0.2, Math.abs(armLBones.hand.position.y) * armLSlot.baseScale[1]);
-      buildEndoLimb('bracoEsquerdo', 'armL', chestAnchor, armLSlot.basePos, uLen, lLen, 0.026, false);
-    }
     const armRSlot = slotNodes.get('bracoDireito');
-    if (armRSlot && armRBones) {
-      const uLen = Math.max(0.2, Math.abs(armRBones.forearm.position.y) * armRSlot.baseScale[1]);
-      const lLen = Math.max(0.2, Math.abs(armRBones.hand.position.y) * armRSlot.baseScale[1]);
-      buildEndoLimb('bracoDireito', 'armR', chestAnchor, armRSlot.basePos, uLen, lLen, 0.026, false);
-    }
     const legLSlot = slotNodes.get('pernaEsquerda');
-    if (legLSlot && legLBones) {
-      const uLen = Math.max(0.26, Math.abs(legLBones.knee.position.y) * legLSlot.baseScale[1]);
-      const lLen = Math.max(0.28, Math.abs(legLBones.ankle.position.y) * legLSlot.baseScale[1]);
-      buildEndoLimb('pernaEsquerda', 'legL', pelvisAnchor, legLSlot.basePos, uLen, lLen, 0.032, true);
-    }
     const legRSlot = slotNodes.get('pernaDireita');
-    if (legRSlot && legRBones) {
-      const uLen = Math.max(0.26, Math.abs(legRBones.knee.position.y) * legRSlot.baseScale[1]);
-      const lLen = Math.max(0.28, Math.abs(legRBones.ankle.position.y) * legRSlot.baseScale[1]);
-      buildEndoLimb('pernaDireita', 'legR', pelvisAnchor, legRSlot.basePos, uLen, lLen, 0.032, true);
-    }
+    const backPodNode = dismantleNodes.get('backPod');
+    const wingsNode = dismantleNodes.get('wings');
+    const tailNode = dismantleNodes.get('tail');
+    const acessorioNode = dismantleNodes.get('acessorio');
+
+    currentTinpetEndo = buildTinpetEndoskeleton({
+      bodyPlan,
+      torsoScale,
+      pelvisAnchor,
+      chestAnchor,
+      headAnchor,
+      frameGroup,
+      chestRel: [0, chestRelY, chestRelZ],
+      headRelChest,
+      armL: armLSlot && armLBones ? { placement: armLSlot, bones: armLBones } : undefined,
+      armR: armRSlot && armRBones ? { placement: armRSlot, bones: armRBones } : undefined,
+      legL: legLSlot && legLBones ? { placement: legLSlot, bones: legLBones } : undefined,
+      legR: legRSlot && legRBones ? { placement: legRSlot, bones: legRBones } : undefined,
+      backPod: backPodNode,
+      wings:
+        wingsNode && wingBones && !acessorioWingBones
+          ? { placement: wingsNode, bones: wingBones, span: collisionDimensions.wingSpan }
+          : undefined,
+      tail: tailNode && tailBones && !acessorioTailBones ? { placement: tailNode, bones: tailBones } : undefined,
+      acessorio: acessorioNode
+        ? {
+            placement: acessorioNode,
+            kind: acessorioKind,
+            wingBones: acessorioWingBones,
+            tailBones: acessorioTailBones,
+            wingSpan: collisionDimensions.wingSpan,
+          }
+        : undefined,
+      centipedeSegmentZ: torsoBones.segmentBaseZ,
+    });
 
     currentOverlay = createSkeletonOverlay(currentRig);
     currentOverlay.group.visible = showSkeleton;
@@ -1872,6 +1830,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     applyAnimationsToNodes();
     robotGroup.updateMatrixWorld(true);
     resolveRigSelfCollisions(currentRig, selfCollisionState, 0.05, selfCollisionEnabled);
+    robotGroup.updateMatrixWorld(true);
     if (showSkeleton) currentOverlay.update();
 
     // Se havia foco ativo em alguma peça ou região antes da reconstrução da malha, re-vincula o brilho sutil à nova geometria!
