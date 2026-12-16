@@ -1,12 +1,14 @@
 # Publica o visualizador do RoboCraft no GitHub Pages.
-# Roda a cada push no main que mexa em robocraft/, ou à mão pela aba Actions.
+# Roda a cada push em main/master que mexa em robocraft/ ou dependências, ou à mão pela aba Actions.
 name: GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     paths:
       - "robocraft/**"
+      - "package.json"
+      - "bun.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -15,37 +17,46 @@ permissions:
   pages: write
   id-token: write
 
-# Só uma publicação por vez; a mais nova cancela a anterior.
+# Garante uma publicação por vez sem interromper deploy já em andamento.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: robocraft
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: robocraft/package-lock.json
 
-      - run: npm ci
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f robocraft/package-lock.json ]; then
+            npm --prefix robocraft ci
+          else
+            npm install --no-audit --no-fund
+          fi
 
       # Os testes rodam antes; se algum falhar, nada é publicado.
-      - run: npm test
+      - name: Run tests
+        run: npm test --workspace=robocraft
 
       # O vite.config.ts usa base './', então o site funciona em /mega-robotz/.
-      - run: npm run build
+      - name: Build RoboCraft Studio
+        run: npm run build --workspace=robocraft
 
-      - uses: actions/configure-pages@v6
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v5
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: robocraft/dist
 
@@ -56,5 +67,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v5
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
