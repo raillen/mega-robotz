@@ -1389,6 +1389,10 @@ export function resolveAssemblyPhysics(input: AssemblyPhysicsInput): AssemblyPhy
   addStrutIfMoved('back_pylon', origAttachPos.backPod, attachMap.backPod?.position, 0.026);
   addStrutIfMoved('tail_pylon', origAttachPos.tail, attachMap.tail?.position, 0.022);
   addStrutIfMoved('neck', origPartPos.cabeca, partMap.cabeca.position, 0.028);
+  addStrutIfMoved('shoulder', origPartPos.bracoEsquerdo, partMap.bracoEsquerdo.position, 0.022);
+  addStrutIfMoved('shoulder', origPartPos.bracoDireito, partMap.bracoDireito.position, 0.022);
+  addStrutIfMoved('hip', origPartPos.pernaEsquerda, partMap.pernaEsquerda.position, 0.024);
+  addStrutIfMoved('hip', origPartPos.pernaDireita, partMap.pernaDireita.position, 0.024);
 
   const afterStats = measureAllPairs();
 

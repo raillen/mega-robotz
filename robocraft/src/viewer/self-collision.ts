@@ -694,8 +694,9 @@ export function resolveRigSelfCollisions(
           }
         }
       } else {
-        const bpA = offsetWorld(rig.chestAnchor, [0, -0.05, -torsoRadius - backPodRadius * 0.65], _v0);
-        const bpB = offsetWorld(rig.chestAnchor, [0, 0.1, -torsoRadius - backPodRadius * 0.72], _v1);
+        const dorsalRef = rig.dorsalAnchor ?? rig.chestAnchor;
+        const bpA = offsetWorld(dorsalRef, [0, -0.05, -torsoRadius - backPodRadius * 0.65], _v0);
+        const bpB = offsetWorld(dorsalRef, [0, 0.1, -torsoRadius - backPodRadius * 0.72], _v1);
         backPodCaps.push({ a: bpA, b: bpB, radius: backPodRadius });
       }
     }
@@ -756,7 +757,7 @@ export function resolveRigSelfCollisions(
     if (armLLower && armLUpper) {
       for (const tCap of torsoCaps) {
         const hitLower = detectCapsuleCollision(armLLower, tCap);
-        if (hitLower.colliding && (!isLeftPaw || hitLower.penetration > 0.022)) {
+        if (hitLower.colliding && hitLower.penetration > (isLeftPaw ? 0.026 : 0.022)) {
           recordHit(iter, hitLower.penetration, 'Braço Esq. ↔ Tronco');
           if (isLeftPaw) {
             targetArmLZ = clamp(targetArmLZ + hitLower.penetration * 1.65, -0.1, 0.42);
@@ -767,14 +768,14 @@ export function resolveRigSelfCollisions(
           }
         }
         const hitUpper = detectCapsuleCollision(armLUpper, tCap);
-        if (hitUpper.colliding && hitUpper.penetration > (isLeftPaw ? 0.028 : 0.014)) {
+        if (hitUpper.colliding && hitUpper.penetration > 0.068) {
           recordHit(iter, hitUpper.penetration, 'Ombro Esq. ↔ Tronco');
-          targetArmLZ = clamp(targetArmLZ + hitUpper.penetration * (isLeftPaw ? 1.4 : 2.5), -0.25, isLeftPaw ? 0.38 : 1.15);
+          targetArmLZ = clamp(targetArmLZ + (hitUpper.penetration - 0.04) * (isLeftPaw ? 1.4 : 2.2), -0.25, isLeftPaw ? 0.38 : 1.15);
         }
       }
       for (const hCap of headCaps) {
         const hitHead = detectCapsuleCollision(armLLower, hCap);
-        if (hitHead.colliding) {
+        if (hitHead.colliding && hitHead.penetration > 0.015) {
           recordHit(iter, hitHead.penetration, 'Braço Esq. ↔ Cabeça');
           targetArmLZ = clamp(targetArmLZ + hitHead.penetration * (isLeftPaw ? 1.8 : 3.15), -0.25, isLeftPaw ? 0.5 : 1.15);
           if (!isLeftPaw) {
@@ -785,7 +786,7 @@ export function resolveRigSelfCollisions(
       }
       for (const bpCap of backPodCaps) {
         const hitPod = detectCapsuleCollision(armLLower, bpCap);
-        if (hitPod.colliding) {
+        if (hitPod.colliding && hitPod.penetration > 0.02) {
           recordHit(iter, hitPod.penetration, 'Braço Esq. ↔ Dorso');
           targetArmLZ = clamp(targetArmLZ + hitPod.penetration * 2.55, -0.25, 1.15);
           targetArmLX = clamp(targetArmLX - hitPod.penetration * 1.15, -0.7, 0.55);
@@ -798,11 +799,14 @@ export function resolveRigSelfCollisions(
           recordHit(iter, floorPen, 'Braço Esq. ↔ Solo');
           targetElbowL = clamp(targetElbowL - floorPen * 1.35, -0.42, 0);
         }
-      } else if (armLLower.b[1] < 0.03) {
-        const floorPen = 0.03 - armLLower.b[1];
-        recordHit(iter, floorPen, 'Braço Esq. ↔ Solo');
-        targetArmLX = clamp(targetArmLX - floorPen * 2.6, -0.8, 0.55);
-        targetElbowL = clamp(targetElbowL - floorPen * 1.85, -0.88, 0.55);
+      } else {
+        const armFloorLimit = rig.context.locomotionProfile === 'aranha' || rig.context.locomotionProfile === 'macaco' ? -0.015 : 0.0;
+        if (armLLower.b[1] < armFloorLimit) {
+          const floorPen = armFloorLimit - armLLower.b[1];
+          recordHit(iter, floorPen, 'Braço Esq. ↔ Solo');
+          targetArmLX = clamp(targetArmLX - floorPen * 2.6, -0.8, 0.55);
+          targetElbowL = clamp(targetElbowL - floorPen * 1.85, -0.88, 0.55);
+        }
       }
     }
 
@@ -810,7 +814,7 @@ export function resolveRigSelfCollisions(
     if (armRLower && armRUpper) {
       for (const tCap of torsoCaps) {
         const hitLower = detectCapsuleCollision(armRLower, tCap);
-        if (hitLower.colliding && (!isRightPaw || hitLower.penetration > 0.022)) {
+        if (hitLower.colliding && hitLower.penetration > (isRightPaw ? 0.026 : 0.022)) {
           recordHit(iter, hitLower.penetration, 'Braço Dir. ↔ Tronco');
           if (isRightPaw) {
             targetArmRZ = clamp(targetArmRZ - hitLower.penetration * 1.65, -0.42, 0.1);
@@ -821,14 +825,14 @@ export function resolveRigSelfCollisions(
           }
         }
         const hitUpper = detectCapsuleCollision(armRUpper, tCap);
-        if (hitUpper.colliding && hitUpper.penetration > (isRightPaw ? 0.028 : 0.014)) {
+        if (hitUpper.colliding && hitUpper.penetration > 0.068) {
           recordHit(iter, hitUpper.penetration, 'Ombro Dir. ↔ Tronco');
-          targetArmRZ = clamp(targetArmRZ - hitUpper.penetration * (isRightPaw ? 1.4 : 2.5), isRightPaw ? -0.38 : -1.15, 0.25);
+          targetArmRZ = clamp(targetArmRZ - (hitUpper.penetration - 0.04) * (isRightPaw ? 1.4 : 2.2), isRightPaw ? -0.38 : -1.15, 0.25);
         }
       }
       for (const hCap of headCaps) {
         const hitHead = detectCapsuleCollision(armRLower, hCap);
-        if (hitHead.colliding) {
+        if (hitHead.colliding && hitHead.penetration > 0.015) {
           recordHit(iter, hitHead.penetration, 'Braço Dir. ↔ Cabeça');
           targetArmRZ = clamp(targetArmRZ - hitHead.penetration * (isRightPaw ? 1.8 : 3.15), isRightPaw ? -0.5 : -1.15, 0.25);
           if (!isRightPaw) {
@@ -839,7 +843,7 @@ export function resolveRigSelfCollisions(
       }
       for (const bpCap of backPodCaps) {
         const hitPod = detectCapsuleCollision(armRLower, bpCap);
-        if (hitPod.colliding) {
+        if (hitPod.colliding && hitPod.penetration > 0.02) {
           recordHit(iter, hitPod.penetration, 'Braço Dir. ↔ Dorso');
           targetArmRZ = clamp(targetArmRZ - hitPod.penetration * 2.55, -1.15, 0.25);
           targetArmRX = clamp(targetArmRX - hitPod.penetration * 1.15, -0.7, 0.55);
@@ -851,18 +855,21 @@ export function resolveRigSelfCollisions(
           recordHit(iter, floorPen, 'Braço Dir. ↔ Solo');
           targetElbowR = clamp(targetElbowR - floorPen * 1.35, -0.42, 0);
         }
-      } else if (armRLower.b[1] < 0.03) {
-        const floorPen = 0.03 - armRLower.b[1];
-        recordHit(iter, floorPen, 'Braço Dir. ↔ Solo');
-        targetArmRX = clamp(targetArmRX - floorPen * 2.6, -0.8, 0.55);
-        targetElbowR = clamp(targetElbowR - floorPen * 1.85, -0.88, 0.55);
+      } else {
+        const armFloorLimit = rig.context.locomotionProfile === 'aranha' || rig.context.locomotionProfile === 'macaco' ? -0.015 : 0.0;
+        if (armRLower.b[1] < armFloorLimit) {
+          const floorPen = armFloorLimit - armRLower.b[1];
+          recordHit(iter, floorPen, 'Braço Dir. ↔ Solo');
+          targetArmRX = clamp(targetArmRX - floorPen * 2.6, -0.8, 0.55);
+          targetElbowR = clamp(targetElbowR - floorPen * 1.85, -0.88, 0.55);
+        }
       }
     }
 
     // 5. Braço Esquerdo vs Braço Direito (evita armas/escudos/punhos se cruzarem)
     if (armLLower && armRLower) {
       const hitArms = detectCapsuleCollision(armLLower, armRLower);
-      if (hitArms.colliding) {
+      if (hitArms.colliding && hitArms.penetration > 0.015) {
         recordHit(iter, hitArms.penetration, 'Braço Esq. ↔ Braço Dir.');
         const push = hitArms.penetration * 2.45;
         targetArmLZ = clamp(targetArmLZ + push, -0.25, 1.15);
@@ -892,7 +899,7 @@ export function resolveRigSelfCollisions(
       for (const cL of legLCaps) {
         for (const cR of legRCaps) {
           const hitLegs = detectCapsuleCollision(cL, cR);
-          if (hitLegs.colliding) {
+          if (hitLegs.colliding && hitLegs.penetration > 0.018) {
             recordHit(iter, hitLegs.penetration, 'Perna Esq. ↔ Perna Dir.');
             const push = hitLegs.penetration * 2.05;
             targetLegLZ = clamp(targetLegLZ + push, -0.15, 0.7);
@@ -904,13 +911,13 @@ export function resolveRigSelfCollisions(
       // Canelas vs Tronco e Dorso (evita chute alto ou agachamento extremo atravessar blindagem)
       for (const tCap of torsoCaps) {
         const hitShinL = detectCapsuleCollision(shinL, tCap);
-        if (hitShinL.colliding && hitShinL.penetration > 0.015) {
+        if (hitShinL.colliding && hitShinL.penetration > 0.018) {
           recordHit(iter, hitShinL.penetration, 'Perna Esq. ↔ Tronco');
           targetLegLZ = clamp(targetLegLZ + hitShinL.penetration * 1.85, -0.15, 0.7);
           targetLegLX = clamp(targetLegLX + hitShinL.penetration * 1.1, -0.55, 0.55);
         }
         const hitShinR = detectCapsuleCollision(shinR, tCap);
-        if (hitShinR.colliding && hitShinR.penetration > 0.015) {
+        if (hitShinR.colliding && hitShinR.penetration > 0.018) {
           recordHit(iter, hitShinR.penetration, 'Perna Dir. ↔ Tronco');
           targetLegRZ = clamp(targetLegRZ - hitShinR.penetration * 1.85, -0.7, 0.15);
           targetLegRX = clamp(targetLegRX + hitShinR.penetration * 1.1, -0.55, 0.55);
@@ -918,12 +925,12 @@ export function resolveRigSelfCollisions(
       }
       for (const bpCap of backPodCaps) {
         const hitBackL = detectCapsuleCollision(shinL, bpCap);
-        if (hitBackL.colliding) {
+        if (hitBackL.colliding && hitBackL.penetration > 0.018) {
           recordHit(iter, hitBackL.penetration, 'Perna Esq. ↔ Dorso');
           targetLegLX = clamp(targetLegLX - hitBackL.penetration * 2.1, -0.65, 0.55);
         }
         const hitBackR = detectCapsuleCollision(shinR, bpCap);
-        if (hitBackR.colliding) {
+        if (hitBackR.colliding && hitBackR.penetration > 0.018) {
           recordHit(iter, hitBackR.penetration, 'Perna Dir. ↔ Dorso');
           targetLegRX = clamp(targetLegRX - hitBackR.penetration * 2.1, -0.65, 0.55);
         }
@@ -943,18 +950,19 @@ export function resolveRigSelfCollisions(
       }
 
       // Braços (incluindo armas cruzando o corpo) vs ambas as pernas
+      const sameSideArmLegThresh = rig.context.locomotionProfile === 'macaco' ? 0.088 : 0.056;
       if (armLLower) {
         for (const cL of legLCaps) {
           const hit = detectCapsuleCollision(armLLower, cL);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > sameSideArmLegThresh) {
             recordHit(iter, hit.penetration, 'Braço Esq. ↔ Perna Esq.');
-            targetArmLZ = clamp(targetArmLZ + hit.penetration * 2.8, -0.2, 1.15);
-            targetArmLX = clamp(targetArmLX - hit.penetration * 0.72, -0.7, 0.55);
+            targetArmLZ = clamp(targetArmLZ + (hit.penetration - 0.03) * 2.5, -0.2, 1.15);
+            targetArmLX = clamp(targetArmLX - (hit.penetration - 0.03) * 0.65, -0.7, 0.55);
           }
         }
         for (const cR of legRCaps) {
           const hit = detectCapsuleCollision(armLLower, cR);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.028) {
             recordHit(iter, hit.penetration, 'Braço Esq. ↔ Perna Dir.');
             targetArmLZ = clamp(targetArmLZ + hit.penetration * 2.85, -0.2, 1.15);
           }
@@ -963,15 +971,15 @@ export function resolveRigSelfCollisions(
       if (armRLower) {
         for (const cR of legRCaps) {
           const hit = detectCapsuleCollision(armRLower, cR);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > sameSideArmLegThresh) {
             recordHit(iter, hit.penetration, 'Braço Dir. ↔ Perna Dir.');
-            targetArmRZ = clamp(targetArmRZ - hit.penetration * 2.8, -1.15, 0.2);
-            targetArmRX = clamp(targetArmRX - hit.penetration * 0.72, -0.7, 0.55);
+            targetArmRZ = clamp(targetArmRZ - (hit.penetration - 0.03) * 2.5, -1.15, 0.2);
+            targetArmRX = clamp(targetArmRX - (hit.penetration - 0.03) * 0.65, -0.7, 0.55);
           }
         }
         for (const cL of legLCaps) {
           const hit = detectCapsuleCollision(armRLower, cL);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.028) {
             recordHit(iter, hit.penetration, 'Braço Dir. ↔ Perna Esq.');
             targetArmRZ = clamp(targetArmRZ - hit.penetration * 2.85, -1.15, 0.2);
           }
@@ -1020,7 +1028,7 @@ export function resolveRigSelfCollisions(
       for (const a of frontLCaps) {
         for (const b of frontRCaps) {
           const hit = detectCapsuleCollision(a, b);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.018) {
             recordHit(iter, hit.penetration, 'Pata Diant. Esq. ↔ Dir.');
             const push = hit.penetration * 2.1;
             targetCentauroL[0] = clamp(targetCentauroL[0]! + push, -0.15, 0.6);
@@ -1032,7 +1040,7 @@ export function resolveRigSelfCollisions(
       for (const a of rearLCaps) {
         for (const b of rearRCaps) {
           const hit = detectCapsuleCollision(a, b);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.018) {
             recordHit(iter, hit.penetration, 'Pata Tras. Esq. ↔ Dir.');
             const push = hit.penetration * 2.1;
             targetCentauroL[2] = clamp(targetCentauroL[2]! + push, -0.15, 0.6);
@@ -1044,7 +1052,7 @@ export function resolveRigSelfCollisions(
       for (const f of frontLCaps) {
         for (const r of rearLCaps) {
           const hit = detectCapsuleCollision(f, r);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.018) {
             recordHit(iter, hit.penetration, 'Pata Diant. ↔ Tras. Esq.');
             const sep = hit.penetration * 2.0;
             targetCentauroL[1] = clamp(targetCentauroL[1]! - sep, -0.55, 0.45);
@@ -1055,7 +1063,7 @@ export function resolveRigSelfCollisions(
       for (const f of frontRCaps) {
         for (const r of rearRCaps) {
           const hit = detectCapsuleCollision(f, r);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.018) {
             recordHit(iter, hit.penetration, 'Pata Diant. ↔ Tras. Dir.');
             const sep = hit.penetration * 2.0;
             targetCentauroR[1] = clamp(targetCentauroR[1]! - sep, -0.55, 0.45);
@@ -1068,7 +1076,7 @@ export function resolveRigSelfCollisions(
       if (armLLower) {
         for (const f of frontLCaps) {
           const hit = detectCapsuleCollision(armLLower, f);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.024) {
             recordHit(iter, hit.penetration, 'Braço Esq. ↔ Pata Diant.');
             targetArmLZ = clamp(targetArmLZ + hit.penetration * 2.6, -0.25, 1.15);
             targetArmLX = clamp(targetArmLX - hit.penetration * 1.1, -0.7, 0.55);
@@ -1078,7 +1086,7 @@ export function resolveRigSelfCollisions(
       if (armRLower) {
         for (const f of frontRCaps) {
           const hit = detectCapsuleCollision(armRLower, f);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.024) {
             recordHit(iter, hit.penetration, 'Braço Dir. ↔ Pata Diant.');
             targetArmRZ = clamp(targetArmRZ - hit.penetration * 2.6, -1.15, 0.25);
             targetArmRX = clamp(targetArmRX - hit.penetration * 1.1, -0.7, 0.55);
@@ -1115,16 +1123,22 @@ export function resolveRigSelfCollisions(
       sideLabel: string,
     ): Capsule3D[] => {
       if (!bones || !targetsY || !targetsZ || bones.length === 0) return [];
+      const isSpiderRadial = rig.context.locomotion === 'aranha' && bones.length === 4;
+      const spiderSpreadZ = [0.38, 0.14, -0.13, -0.36];
       const caps: Capsule3D[] = [];
       for (let i = 0; i < bones.length; i += 1) {
         const b = bones[i]!;
-        const p0 = worldPos(b, _v0);
-        const p1 = offsetWorld(b, [sideSign * 0.34, -0.22, 0], _v1);
-        caps.push({ a: p0, b: p1, radius: 0.044 });
+        const p0 = offsetWorld(b, [sideSign * 0.12, 0.02, isSpiderRadial ? spiderSpreadZ[i]! * 0.22 : 0], _v0);
+        const p1 = offsetWorld(
+          b,
+          [sideSign * (isSpiderRadial ? 0.44 : 0.34), -0.22, isSpiderRadial ? spiderSpreadZ[i]! * 0.78 : 0],
+          _v1,
+        );
+        caps.push({ a: p0, b: p1, radius: 0.038 });
       }
       for (let i = 0; i < caps.length - 1; i += 1) {
         const hit = detectCapsuleCollision(caps[i]!, caps[i + 1]!);
-        if (hit.colliding) {
+        if (hit.colliding && hit.penetration > 0.02) {
           recordHit(iter, hit.penetration, `Multi-Perna ${sideLabel} ${i + 1}↔${i + 2}`);
           const spread = hit.penetration * 2.7;
           targetsY[i] = clamp(targetsY[i]! + sideSign * spread, -0.62, 0.62);
@@ -1141,7 +1155,7 @@ export function resolveRigSelfCollisions(
       }
       if (armCap && caps[0]) {
         const hitFront = detectCapsuleCollision(armCap, caps[0]);
-        if (hitFront.colliding) {
+        if (hitFront.colliding && hitFront.penetration > 0.024) {
           recordHit(iter, hitFront.penetration, `Braço ${sideLabel} ↔ Multi-Perna`);
           if (sideSign > 0) {
             targetArmLZ = clamp(targetArmLZ + hitFront.penetration * 2.3, -0.25, 1.15);
@@ -1165,7 +1179,7 @@ export function resolveRigSelfCollisions(
       const pairCount = Math.min(multiCapsL.length, multiCapsR.length);
       for (let i = 0; i < pairCount; i += 1) {
         const hitLR = detectCapsuleCollision(multiCapsL[i]!, multiCapsR[i]!);
-        if (hitLR.colliding) {
+        if (hitLR.colliding && hitLR.penetration > 0.018) {
           recordHit(iter, hitLR.penetration, `Multi-Perna Esq. ↔ Dir. ${i + 1}`);
           targetMultiLY[i] = clamp(targetMultiLY[i]! + hitLR.penetration * 2.1, -0.62, 0.62);
           targetMultiRY[i] = clamp(targetMultiRY[i]! - hitLR.penetration * 2.1, -0.62, 0.62);
@@ -1189,15 +1203,15 @@ export function resolveRigSelfCollisions(
         const p0 = worldPos(b0, _v0);
         const p1 = worldPos(b1, _v1);
         const p2 = worldPos(b2, _v2);
-        const tip = offsetWorld(b2, [sideSign * 0.1, -0.1, 0], _v3);
-        caps.push({ a: p0, b: p1, radius: 0.05 });
-        caps.push({ a: p1, b: p2, radius: 0.042 });
-        caps.push({ a: p2, b: tip, radius: 0.032 });
+        const tip = offsetWorld(b2, [sideSign * 0.06, 0.02, 0], _v3);
+        caps.push({ a: p0, b: p1, radius: 0.046 });
+        caps.push({ a: p1, b: p2, radius: 0.038 });
+        caps.push({ a: p2, b: tip, radius: 0.028 });
 
         // Contato com solo (evita pontas dos tentáculos atravessarem o piso)
         const minY = Math.min(p1[1], p2[1], tip[1]);
-        if (minY < 0.015) {
-          const floorPen = 0.015 - minY;
+        if (minY < -0.015) {
+          const floorPen = -0.015 - minY;
           recordHit(iter, floorPen, `Tentáculo ${sideLabel} ↔ Solo`);
           targetsZ[i] = clamp(targetsZ[i]! + sideSign * floorPen * 2.2, -0.5, 0.5);
         }
@@ -1205,7 +1219,7 @@ export function resolveRigSelfCollisions(
         // Braço do mesmo lado vs tentáculos frontais
         if (armCap && i <= 1) {
           const hitA = detectCapsuleCollision(armCap, caps[i * 3 + 1]!);
-          if (hitA.colliding) {
+          if (hitA.colliding && hitA.penetration > 0.024) {
             recordHit(iter, hitA.penetration, `Braço ${sideLabel} ↔ Tentáculo`);
             if (sideSign > 0) {
               targetArmLZ = clamp(targetArmLZ + hitA.penetration * 2.3, -0.25, 1.15);
@@ -1217,11 +1231,11 @@ export function resolveRigSelfCollisions(
         }
       }
       for (let i = 0; i < chains.length - 1; i += 1) {
-        for (let k = 0; k < 3; k += 1) {
+        for (let k = 1; k < 3; k += 1) {
           const hit = detectCapsuleCollision(caps[i * 3 + k]!, caps[(i + 1) * 3 + k]!);
-          if (hit.colliding) {
+          if (hit.colliding && hit.penetration > 0.024) {
             recordHit(iter, hit.penetration, `Tentáculo ${sideLabel} ${i + 1}↔${i + 2}`);
-            const spread = hit.penetration * 2.3;
+            const spread = (hit.penetration - 0.01) * 2.2;
             targetsY[i] = clamp(targetsY[i]! + sideSign * spread, -0.58, 0.58);
             targetsY[i + 1] = clamp(targetsY[i + 1]! - sideSign * spread, -0.58, 0.58);
           }
@@ -1240,7 +1254,7 @@ export function resolveRigSelfCollisions(
           const cR = tentCapsR[ti * 3 + k];
           if (!cL || !cR) continue;
           const hitCenter = detectCapsuleCollision(cL, cR);
-          if (hitCenter.colliding) {
+          if (hitCenter.colliding && hitCenter.penetration > 0.022) {
             recordHit(iter, hitCenter.penetration, 'Tentáculos Esq. ↔ Dir.');
             targetTentLY[ti] = clamp(targetTentLY[ti]! + hitCenter.penetration * 2.1, -0.58, 0.58);
             targetTentRY[ti] = clamp(targetTentRY[ti]! - hitCenter.penetration * 2.1, -0.58, 0.58);

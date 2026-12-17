@@ -527,6 +527,7 @@ export function buildFrame(
       sides: segs,
       axis: 'x',
     });
+    appendAdapterStruts();
     return finalizeMesh(b);
   }
 
@@ -549,6 +550,7 @@ export function buildFrame(
       sides: segs,
       axis: 'x',
     });
+    appendAdapterStruts();
     return finalizeMesh(b);
   }
 
@@ -571,6 +573,7 @@ export function buildFrame(
       sides: segs,
       axis: 'x',
     });
+    appendAdapterStruts();
     return finalizeMesh(b);
   }
 

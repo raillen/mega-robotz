@@ -519,9 +519,9 @@ export function computeArmSkinWeights(
     }
 
     if (isQuadPaw) {
-      const wElbow = smoothstep(-0.27, -0.36, y);
-      const wWrist = smoothstep(-0.57, -0.64, y);
-      const wToes = wWrist * smoothstep(0.055, 0.095, z);
+      const wElbow = smoothstep(-0.265, -0.355, y);
+      const wWrist = smoothstep(-0.565, -0.632, y);
+      const wToes = wWrist * smoothstep(0.045, 0.09, z) * smoothstep(-0.64, -0.69, y);
       writeWeights(
         skinIndices,
         skinWeights,
@@ -598,31 +598,45 @@ export function computeLegSkinWeights(
   const skinWeights = new Float32Array(count * 4);
 
   if (locomotion === 'aranha') {
-    // 5 ossos independentes: 0 = hip (trilho central), 1..4 = leg0..leg3 (4 pernas IRMÃS!)
-    // Cada vértice de perna se liga apenas à sua própria perna mais próxima (zero deformação borrachuda!).
-    const legZHips = [0.14, 0.06, -0.02, -0.1];
-    const legMidZ = [0.38, 0.15, -0.1, -0.33];
+    // 5 ossos independentes: 0 = hip (haste central interna no tórax), 1..4 = leg0..leg3 (4 pernas IRMÃS!)
+    // Cada perna inteira (esfera da coxa p0 em [0.02*s, -0.01, zHip] + fêmur + joelho + tarso) liga-se 100% ao seu próprio osso
+    // via distância 2D real às polilinhas em XZ — evitando rasgar ou esticar a base da coxa na articulação!
+    const segsXZ: readonly (readonly [number, number, number, number, number, number])[] = [
+      [0.02, 0.14, 0.42 * 0.62, 0.14 + 0.48 * 0.52, 0.42, 0.14 + 0.48],
+      [0.02, 0.06, 0.56 * 0.62, 0.06 + 0.18 * 0.52, 0.56, 0.06 + 0.18],
+      [0.02, -0.02, 0.56 * 0.62, -0.02 - 0.16 * 0.52, 0.56, -0.02 - 0.16],
+      [0.02, -0.1, 0.44 * 0.62, -0.1 - 0.46 * 0.52, 0.44, -0.1 - 0.46],
+    ];
+    const distPtSegSq = (px: number, pz: number, ax: number, az: number, bx: number, bz: number): number => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz || 1;
+      const t = clamp(((px - ax) * dx + (pz - az) * dz) / lenSq, 0, 1);
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+    };
     for (let i = 0; i < count; i += 1) {
       const x = positions[i * 3] ?? 0;
       const z = positions[i * 3 + 2] ?? 0;
-      const radialFlex = smoothstep(0.036, 0.11, Math.abs(x));
-      if (radialFlex < 0.01) {
+      const outwardX = x * sideSign;
+      if (outwardX <= -0.012) {
         writeWeights(skinIndices, skinWeights, i, 0, 1);
         continue;
       }
-      // Interpola o Z esperado de cada perna conforme distância radial em X (leque radial!)
-      const rFrac = clamp(Math.abs(x) / 0.56, 0, 1);
       let bestLeg = 0;
-      let bestDist = Infinity;
+      let bestDistSq = Infinity;
       for (let l = 0; l < 4; l += 1) {
-        const expectedZ = legZHips[l]! + (legMidZ[l]! - legZHips[l]!) * rFrac;
-        const d = Math.abs(z - expectedZ);
-        if (d < bestDist) {
-          bestDist = d;
+        const [x0, z0, x1, z1, x2, z2] = segsXZ[l]!;
+        const d0 = distPtSegSq(outwardX, z, x0, z0, x1, z1);
+        const d1 = distPtSegSq(outwardX, z, x1, z1, x2, z2);
+        const d = Math.min(d0, d1);
+        if (d < bestDistSq) {
+          bestDistSq = d;
           bestLeg = l;
         }
       }
-      writeWeights(skinIndices, skinWeights, i, 0, 1 - radialFlex, 1 + bestLeg, radialFlex);
+      writeWeights(skinIndices, skinWeights, i, 1 + bestLeg, 1);
     }
     return { skinIndices, skinWeights };
   }
@@ -4598,6 +4612,21 @@ export interface TailRigBones {
   readonly root: THREE.Bone;
   readonly chain: readonly [THREE.Bone, THREE.Bone, THREE.Bone, THREE.Bone, THREE.Bone];
   readonly skeleton: THREE.Skeleton;
+  readonly baseRootPos?: Vec3 | undefined;
+}
+
+export interface RigSocketSyncMetadata {
+  readonly restChestInv: THREE.Matrix4;
+  readonly restDorsalInv: THREE.Matrix4;
+  readonly restCaudalInv: THREE.Matrix4;
+  readonly torsoScale: Vec3;
+  readonly legScaleL?: Vec3 | undefined;
+  readonly legScaleR?: Vec3 | undefined;
+  readonly legHolderL?: THREE.Group | undefined;
+  readonly legHolderR?: THREE.Group | undefined;
+  readonly restSegmentsInv?: readonly THREE.Matrix4[] | undefined;
+  readonly restLegRootPelvisL?: readonly THREE.Vector3[] | undefined;
+  readonly restLegRootPelvisR?: readonly THREE.Vector3[] | undefined;
 }
 
 export interface WingRigBones {
@@ -4655,6 +4684,8 @@ export interface CharacterRig {
   readonly root: THREE.Group;
   readonly pelvisAnchor: THREE.Group;
   readonly chestAnchor: THREE.Group;
+  readonly dorsalAnchor?: THREE.Group | undefined;
+  readonly caudalAnchor?: THREE.Group | undefined;
   readonly headAnchor: THREE.Group;
   readonly backPodAnchor?: THREE.Object3D | undefined;
   readonly acessorioAnchor?: THREE.Object3D | undefined;
@@ -4676,7 +4707,10 @@ export interface CharacterRig {
   readonly availableAnimations: readonly AnimationOption[];
   readonly basePelvisPos: THREE.Vector3;
   readonly baseChestPos?: THREE.Vector3;
+  readonly baseDorsalPos?: THREE.Vector3 | undefined;
+  readonly baseCaudalPos?: THREE.Vector3 | undefined;
   readonly baseHeadRelChest: THREE.Vector3;
+  readonly socketSync?: RigSocketSyncMetadata | undefined;
   readonly muzzleLocalL: THREE.Vector3;
   readonly muzzleLocalR: THREE.Vector3;
   readonly muzzleBoneL?: THREE.Bone;
@@ -5045,7 +5079,7 @@ export function createLegBones(
     for (let i = 0; i < 4; i += 1) {
       const lb = new THREE.Bone();
       lb.name = `aranha_leg${i}_${suffix}`;
-      const pos: Vec3 = [sideSign * 0.03, -0.01, spiderZ[i]!];
+      const pos: Vec3 = [sideSign * 0.02, -0.01, spiderZ[i]!];
       lb.position.set(pos[0], pos[1], pos[2]);
       hip.add(lb);
       legBones.push(lb);
@@ -5229,7 +5263,99 @@ export function createTailBones(
   b3.add(b4);
 
   const skeleton = new THREE.Skeleton([b0, b1, b2, b3, b4]);
-  return { root: b0, chain: [b0, b1, b2, b3, b4], skeleton };
+  const baseRootPos: Vec3 = [b0.position.x, b0.position.y, b0.position.z];
+  return { root: b0, chain: [b0, b1, b2, b3, b4], skeleton, baseRootPos };
+}
+
+const _syncPelvisInv = new THREE.Matrix4();
+const _syncDelta = new THREE.Matrix4();
+const _syncRotMat = new THREE.Matrix4();
+const _syncAxisX = new THREE.Vector3();
+const _syncAxisY = new THREE.Vector3();
+const _syncAxisZ = new THREE.Vector3();
+const _syncPos = new THREE.Vector3();
+const _syncHolderInv = new THREE.Matrix4();
+
+function applyBoneDeltaToAnchor(
+  anchor: THREE.Group,
+  basePos: THREE.Vector3,
+  boneWorld: THREE.Matrix4,
+  restBoneInv: THREE.Matrix4,
+  pelvisInv: THREE.Matrix4,
+): void {
+  _syncDelta.copy(pelvisInv).multiply(boneWorld).multiply(restBoneInv);
+  anchor.position.copy(basePos).applyMatrix4(_syncDelta);
+  // Orthonormaliza a base 3x3 (remove cisalhamento quando torsoScale é não-uniforme) mantendo rotação pura exata!
+  _syncDelta.extractBasis(_syncAxisX, _syncAxisY, _syncAxisZ);
+  if (_syncAxisX.lengthSq() > 1e-8) _syncAxisX.normalize();
+  else _syncAxisX.set(1, 0, 0);
+  _syncAxisY.addScaledVector(_syncAxisX, -_syncAxisY.dot(_syncAxisX));
+  if (_syncAxisY.lengthSq() > 1e-8) _syncAxisY.normalize();
+  else _syncAxisY.set(0, 1, 0);
+  _syncAxisZ.crossVectors(_syncAxisX, _syncAxisY);
+  if (_syncAxisZ.lengthSq() > 1e-8) _syncAxisZ.normalize();
+  else _syncAxisZ.set(0, 0, 1);
+  _syncRotMat.makeBasis(_syncAxisX, _syncAxisY, _syncAxisZ);
+  anchor.quaternion.setFromRotationMatrix(_syncRotMat);
+}
+
+/**
+ * Sincroniza as âncoras filhas (`chestAnchor`, `dorsalAnchor`, `caudalAnchor`) e as patas da centopeia
+ * diretamente pelas matrizes mundiais reais dos ossos da coluna/segmentos do tronco.
+ * Elimina qualquer separação por escala não-uniforme, arqueamento lombar ou arco de rotação!
+ */
+export function syncRigSocketHierarchies(rig: CharacterRig): void {
+  const meta = rig.socketSync;
+  if (!meta) return;
+
+  rig.pelvisAnchor.updateMatrixWorld(true);
+  _syncPelvisInv.copy(rig.pelvisAnchor.matrixWorld).invert();
+
+  if (rig.baseChestPos) {
+    applyBoneDeltaToAnchor(rig.chestAnchor, rig.baseChestPos, rig.torso.chest.matrixWorld, meta.restChestInv, _syncPelvisInv);
+  }
+  if (rig.dorsalAnchor && rig.baseDorsalPos) {
+    applyBoneDeltaToAnchor(
+      rig.dorsalAnchor,
+      rig.baseDorsalPos,
+      rig.torso.dorsalSocket.matrixWorld,
+      meta.restDorsalInv,
+      _syncPelvisInv,
+    );
+  }
+  if (rig.caudalAnchor && rig.baseCaudalPos) {
+    applyBoneDeltaToAnchor(
+      rig.caudalAnchor,
+      rig.baseCaudalPos,
+      rig.torso.caudalSocket.matrixWorld,
+      meta.restCaudalInv,
+      _syncPelvisInv,
+    );
+  }
+
+  // Centopeia: acopla a posição real da raiz de cada perna à matriz deformada do seu segmento i (respeitando torsoScale vs legScale e arco lateral!).
+  const segs = rig.torso.segments;
+  const restSegsInv = meta.restSegmentsInv;
+  if (segs && restSegsInv && segs.length > 0) {
+    const syncSideLegs = (
+      legBones: LegRigBones | undefined,
+      legHolder: THREE.Group | undefined,
+      restRoots: readonly THREE.Vector3[] | undefined,
+    ): void => {
+      if (!legBones?.multiLegs || !legHolder || !restRoots) return;
+      _syncHolderInv.copy(legHolder.matrixWorld).invert();
+      const n = Math.min(legBones.multiLegs.length, segs.length, restSegsInv.length, restRoots.length);
+      for (let i = 0; i < n; i += 1) {
+        _syncDelta.copy(_syncPelvisInv).multiply(segs[i]!.matrixWorld).multiply(restSegsInv[i]!);
+        _syncPos.copy(restRoots[i]!).applyMatrix4(_syncDelta).applyMatrix4(rig.pelvisAnchor.matrixWorld).applyMatrix4(_syncHolderInv);
+        legBones.multiLegs[i]!.position.copy(_syncPos);
+      }
+    };
+    syncSideLegs(rig.legL, meta.legHolderL, meta.restLegRootPelvisL);
+    syncSideLegs(rig.legR, meta.legHolderR, meta.restLegRootPelvisR);
+  }
+
+  rig.pelvisAnchor.updateMatrixWorld(true);
 }
 
 /** Cria os ossos articulados das asas dorsais (wingRoot -> wingL, wingR). */
@@ -5279,37 +5405,41 @@ export function applyPoseToRig(rig: CharacterRig, pose: RigPose): void {
       sb.position.set(wave.lateralX, 0.125 + segLiftY, segBaseZ[i]!);
       sb.rotation.set(segPitch, wave.yaw, segRoll);
     }
-    const wave0 = evaluateCentipedeBodyWave(
-      0,
-      n,
-      centipedeGait.phase,
-      centipedeGait.bodyUndulationAmp,
-      centipedeGait.phaseLag,
-    );
-    const frontLiftY = Math.max(0, centipedeGait.rearUpPitch) * 0.16;
-    if (rig.baseChestPos) {
-      rig.chestAnchor.position.set(
-        rig.baseChestPos.x + wave0.lateralX,
-        rig.baseChestPos.y + frontLiftY,
-        rig.baseChestPos.z,
+    if (!rig.socketSync) {
+      const wave0 = evaluateCentipedeBodyWave(
+        0,
+        n,
+        centipedeGait.phase,
+        centipedeGait.bodyUndulationAmp,
+        centipedeGait.phaseLag,
+      );
+      const frontLiftY = Math.max(0, centipedeGait.rearUpPitch) * 0.16;
+      if (rig.baseChestPos) {
+        rig.chestAnchor.position.set(
+          rig.baseChestPos.x + wave0.lateralX,
+          rig.baseChestPos.y + frontLiftY,
+          rig.baseChestPos.z,
+        );
+      }
+      rig.chestAnchor.rotation.set(
+        pose.spine.x + pose.chest.x - centipedeGait.rearUpPitch,
+        wave0.yaw + pose.spine.y + pose.chest.y,
+        pose.spine.z + pose.chest.z - wave0.yaw * 0.12,
       );
     }
-    rig.chestAnchor.rotation.set(
-      pose.spine.x + pose.chest.x - centipedeGait.rearUpPitch,
-      wave0.yaw + pose.spine.y + pose.chest.y,
-      pose.spine.z + pose.chest.z - wave0.yaw * 0.12,
-    );
   } else {
-    if (rig.baseChestPos) {
-      rig.chestAnchor.position.copy(rig.baseChestPos);
-    }
     rig.torso.spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
     rig.torso.chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
-    rig.chestAnchor.rotation.set(
-      pose.spine.x + pose.chest.x,
-      pose.spine.y + pose.chest.y,
-      pose.spine.z + pose.chest.z,
-    );
+    if (!rig.socketSync) {
+      if (rig.baseChestPos) {
+        rig.chestAnchor.position.copy(rig.baseChestPos);
+      }
+      rig.chestAnchor.rotation.set(
+        pose.spine.x + pose.chest.x,
+        pose.spine.y + pose.chest.y,
+        pose.spine.z + pose.chest.z,
+      );
+    }
   }
 
   rig.headAnchor.rotation.set(pose.head.x, pose.head.y, pose.head.z);
@@ -5321,6 +5451,7 @@ export function applyPoseToRig(rig: CharacterRig, pose: RigPose): void {
   if (rig.legR) applyLegPose(rig.legR, pose.legR, centipedeGait, pose.snake, pose.octopus);
 
   if (rig.tail) {
+    const baseRoot = rig.tail.baseRootPos ?? ([0, 0, 0] as const);
     if (segs && segs.length > 0 && centipedeGait) {
       const lastWave = evaluateCentipedeBodyWave(
         segs.length - 1,
@@ -5329,15 +5460,15 @@ export function applyPoseToRig(rig: CharacterRig, pose: RigPose): void {
         centipedeGait.bodyUndulationAmp,
         centipedeGait.phaseLag,
       );
-      rig.tail.root.position.set(lastWave.lateralX, 0, 0);
+      rig.tail.root.position.set(rig.socketSync ? baseRoot[0] : baseRoot[0] + lastWave.lateralX, baseRoot[1], baseRoot[2]);
       for (let i = 0; i < 5; i += 1) {
         const b = rig.tail.chain[i]!;
         const e = pose.tail[i]!;
-        const contYaw = i === 0 ? lastWave.yaw * 0.85 : Math.sin(centipedeGait.phase - (segs.length + i * 0.7) * centipedeGait.phaseLag) * centipedeGait.bodyUndulationAmp * 2.2;
+        const contYaw = i === 0 ? (rig.socketSync ? 0 : lastWave.yaw * 0.85) : Math.sin(centipedeGait.phase - (segs.length + i * 0.7) * centipedeGait.phaseLag) * centipedeGait.bodyUndulationAmp * 2.2;
         b.rotation.set(e.x, e.y + contYaw, e.z);
       }
     } else {
-      rig.tail.root.position.set(0, 0, 0);
+      rig.tail.root.position.set(baseRoot[0], baseRoot[1], baseRoot[2]);
       for (let i = 0; i < 5; i += 1) {
         const b = rig.tail.chain[i]!;
         const e = pose.tail[i]!;
@@ -5350,6 +5481,8 @@ export function applyPoseToRig(rig: CharacterRig, pose: RigPose): void {
     rig.wings.wingL.rotation.set(pose.wingL.x, pose.wingL.y, pose.wingL.z);
     rig.wings.wingR.rotation.set(pose.wingR.x, pose.wingR.y, pose.wingR.z);
   }
+
+  syncRigSocketHierarchies(rig);
 }
 
 function applyArmPose(bones: ArmRigBones, pose: ArmPose): void {
@@ -5435,7 +5568,7 @@ function applyLegPose(
 
       const frontWeight = count > 1 ? Math.pow(1 - i / (count - 1), 1.4) : 1;
       const segLiftY = Math.max(0, rearUp) * frontWeight * 0.16;
-      const segPitch = -rearUp * frontWeight * 0.55;
+      const segPitch = -rearUp * frontWeight;
 
       if (basePos) {
         lb.position.set(basePos[0] + wave.lateralX, basePos[1] + segLiftY, basePos[2]);

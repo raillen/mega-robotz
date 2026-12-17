@@ -214,9 +214,13 @@ export interface BuildTinpetEndoskeletonParams {
   readonly torsoScale: Vec3;
   readonly pelvisAnchor: THREE.Group;
   readonly chestAnchor: THREE.Group;
+  readonly dorsalAnchor?: THREE.Group | undefined;
+  readonly caudalAnchor?: THREE.Group | undefined;
   readonly headAnchor: THREE.Group;
   readonly frameGroup: THREE.Group;
   readonly chestRel: Vec3;
+  readonly dorsalRel?: Vec3 | undefined;
+  readonly caudalRel?: Vec3 | undefined;
   readonly headRelChest: Vec3;
   readonly armL?: { readonly placement: TinpetNodePlacement; readonly bones: ArmRigBones } | undefined;
   readonly armR?: { readonly placement: TinpetNodePlacement; readonly bones: ArmRigBones } | undefined;
@@ -548,6 +552,19 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
   registerVis(endoHead, (st, isXray) => isXray || st.entries.cabeca.phase !== 'attached');
 
   // ---------- 5. Pontes Dorsais (backPod, acessorio dorsal) e Asas Articuladas (wings / acessorio asas) ----------
+  const dorsalMountParent: THREE.Group = (() => {
+    if (!params.dorsalAnchor || !params.dorsalRel) return chestAnchor;
+    const g = new THREE.Group();
+    g.name = 'tinpet_endo_dorsal_offset';
+    g.position.set(
+      chestRel[0] - params.dorsalRel[0],
+      chestRel[1] - params.dorsalRel[1],
+      chestRel[2] - params.dorsalRel[2],
+    );
+    params.dorsalAnchor.add(g);
+    return g;
+  })();
+
   const buildArticulatedEndoWings = (
     partId: DismantlePartId,
     placement: TinpetNodePlacement,
@@ -587,7 +604,7 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
       syncedBones.push({ target: wGroup, source: srcBone });
     }
 
-    chestAnchor.add(wingsRoot);
+    dorsalMountParent.add(wingsRoot);
     registerVis(wingsRoot, (st, isXray) => isXray || st.entries[partId].phase !== 'attached');
   };
 
@@ -612,7 +629,7 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
     // Flange/soquete de engate dorsal no ponto exato da peça
     addJointBall(pylon, bridge.to, 0.032, endoJointMat);
     addMeshAt(pylon, new THREE.CylinderGeometry(0.042, 0.042, 0.022, 12), endoMetalMat, bridge.to, [Math.PI / 2, 0, 0]);
-    chestAnchor.add(pylon);
+    dorsalMountParent.add(pylon);
     // Visível sempre que o tronco OU o próprio módulo dorsal/asas estiver desmontado (nunca deixa dorso flutuando!)
     registerVis(
       pylon,
@@ -632,6 +649,15 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
   }
 
   // ---------- 6. Ponte Sacral & Cauda Articulada de 5 Vértebras (tail ou acessorio clássico cauda) ----------
+  const caudalMountParent: THREE.Group = (() => {
+    if (!params.caudalAnchor || !params.caudalRel) return pelvisAnchor;
+    const g = new THREE.Group();
+    g.name = 'tinpet_endo_caudal_offset';
+    g.position.set(-params.caudalRel[0], -params.caudalRel[1], -params.caudalRel[2]);
+    params.caudalAnchor.add(g);
+    return g;
+  })();
+
   const buildArticulatedEndoTail = (
     partId: DismantlePartId,
     parentAnchor: THREE.Group,
@@ -700,7 +726,7 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
   };
 
   if (params.tail && plan.tailBridge && plan.tailBridge.partId === 'tail') {
-    buildArticulatedEndoTail('tail', pelvisAnchor, params.tail.placement, params.tail.bones, plan.tailBridge);
+    buildArticulatedEndoTail('tail', caudalMountParent, params.tail.placement, params.tail.bones, plan.tailBridge);
   } else if (
     params.acessorio?.kind === 'tail' &&
     params.acessorio.tailBones &&
@@ -709,7 +735,7 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
   ) {
     buildArticulatedEndoTail(
       'acessorio',
-      chestAnchor,
+      dorsalMountParent,
       params.acessorio.placement,
       params.acessorio.tailBones,
       plan.tailBridge,

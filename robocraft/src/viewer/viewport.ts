@@ -1270,24 +1270,52 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       (world[1] - torsoPos[1]) * invSY,
       (world[2] - torsoPos[2]) * invSZ,
     ];
-    const dorsalAttachRef =
-      robot.attachments.find((a) => a.id === 'backPod') ??
-      robot.attachments.find((a) => a.id === 'wings');
+    const backAttachRef = robot.attachments.find((a) => a.id === 'backPod');
+    const wingsAttachRef = robot.attachments.find((a) => a.id === 'wings');
+    const dorsalAttachRef = backAttachRef ?? wingsAttachRef;
     const acessorioPartRef = robot.parts.find((p) => p.slot === 'acessorio');
     const tailAttachRef = robot.attachments.find((a) => a.id === 'tail');
+    const dorsalWorld: Vec3 = dorsalAttachRef
+      ? dorsalAttachRef.position
+      : acessorioPartRef
+        ? acessorioPartRef.socket
+        : chestWorld;
+    const dorsalRelPelvis: Vec3 = [
+      dorsalWorld[0] - torsoPos[0],
+      dorsalWorld[1] - torsoPos[1],
+      dorsalWorld[2] - torsoPos[2],
+    ];
+    const dorsalAnchor = new THREE.Group();
+    dorsalAnchor.name = 'rig_dorsal_anchor';
+    dorsalAnchor.position.set(dorsalRelPelvis[0], dorsalRelPelvis[1], dorsalRelPelvis[2]);
+    pelvisAnchor.add(dorsalAnchor);
+
+    const caudalWorld: Vec3 = tailAttachRef
+      ? tailAttachRef.position
+      : [torsoPos[0], torsoPos[1], torsoPos[2] - 0.14 * torsoScale[2]];
+    const caudalRelPelvis: Vec3 = [
+      caudalWorld[0] - torsoPos[0],
+      caudalWorld[1] - torsoPos[1],
+      caudalWorld[2] - torsoPos[2],
+    ];
+    const caudalAnchor = new THREE.Group();
+    caudalAnchor.name = 'rig_caudal_anchor';
+    caudalAnchor.position.set(caudalRelPelvis[0], caudalRelPelvis[1], caudalRelPelvis[2]);
+    pelvisAnchor.add(caudalAnchor);
+
     const torsoBones = createTorsoBones(bodyPlan, segmentCount, {
       cervical: worldToTorsoLocal(headSocket),
-      dorsal: dorsalAttachRef
-        ? worldToTorsoLocal(dorsalAttachRef.position)
-        : acessorioPartRef
-          ? worldToTorsoLocal(acessorioPartRef.socket)
-          : undefined,
-      caudal: tailAttachRef ? worldToTorsoLocal(tailAttachRef.position) : undefined,
+      dorsal: worldToTorsoLocal(dorsalWorld),
+      caudal: tailAttachRef ? worldToTorsoLocal(tailAttachRef.position) : worldToTorsoLocal(caudalWorld),
     });
     let armLBones: ArmRigBones | undefined;
     let armRBones: ArmRigBones | undefined;
     let legLBones: LegRigBones | undefined;
     let legRBones: LegRigBones | undefined;
+    let legHolderL: THREE.Group | undefined;
+    let legHolderR: THREE.Group | undefined;
+    let legScaleL: Vec3 | undefined;
+    let legScaleR: Vec3 | undefined;
     let tailBones: TailRigBones | undefined;
     let wingBones: WingRigBones | undefined;
     let acessorioAnchor: THREE.Object3D | undefined;
@@ -1355,9 +1383,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       if (slot === 'cabeca') {
         parentAnchor = headAnchor;
         localPos = [0, 0, 0];
-      } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito' || slot === 'acessorio') {
+      } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
         parentAnchor = chestAnchor;
         localPos = [placed.socket[0] - chestWorld[0], placed.socket[1] - chestWorld[1], placed.socket[2] - chestWorld[2]];
+      } else if (slot === 'acessorio') {
+        parentAnchor = dorsalAnchor;
+        localPos = [placed.socket[0] - dorsalWorld[0], placed.socket[1] - dorsalWorld[1], placed.socket[2] - dorsalWorld[2]];
       }
 
       group.position.set(localPos[0], localPos[1], localPos[2]);
@@ -1492,9 +1523,16 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
         const allPos = mergeRegionPositions(placed.part.regions);
         const bounds = computePositionsBounds(allPos, sideSign);
         const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds, segmentCount);
-        if (isLeft) legLBones = bones;
-        else legRBones = bones;
+        if (isLeft) {
+          legLBones = bones;
+          legScaleL = placed.scale;
+        } else {
+          legRBones = bones;
+          legScaleR = placed.scale;
+        }
         const legHolder = createBoneHolder(parentAnchor, localPos, placed.rotation, placed.scale, slot, bones.root);
+        if (isLeft) legHolderL = legHolder;
+        else legHolderR = legHolder;
         skeletonsToInit.push(bones.skeleton);
 
         for (const region of MATERIAL_REGIONS) {
@@ -1591,9 +1629,9 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       group.scale.set(...attach.scale);
       group.name = `anexo:${attach.id}`;
 
-      const onPelvis = attach.id === 'tail';
-      const parentAnchor = onPelvis ? pelvisAnchor : chestAnchor;
-      const refWorld = onPelvis ? torsoPos : chestWorld;
+      const isTail = attach.id === 'tail';
+      const parentAnchor = isTail ? caudalAnchor : dorsalAnchor;
+      const refWorld = isTail ? caudalWorld : dorsalWorld;
       const attachPos: Vec3 = [attach.position[0] - refWorld[0], attach.position[1] - refWorld[1], attach.position[2] - refWorld[2]];
       group.position.set(attachPos[0], attachPos[1], attachPos[2]);
       if (attach.id === 'backPod' || attach.id === 'wings' || attach.id === 'tail') {
@@ -1664,6 +1702,35 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     // Inicializa matrizes de mundo em pose de repouso (T/A-pose exata) e vincula cada SkinnedMesh em DetachedBindMode
     // ao seu `boneHolder` permanente (garante que ossos do esqueleto NUNCA flutuem ou voem com a carapaça ao desmontar!)
     robotGroup.updateMatrixWorld(true);
+    const restPelvisInv = new THREE.Matrix4().copy(pelvisAnchor.matrixWorld).invert();
+    const restChestInv = new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.chest.matrixWorld).invert();
+    const restDorsalInv = new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.dorsalSocket.matrixWorld).invert();
+    const restCaudalInv = new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.caudalSocket.matrixWorld).invert();
+    const restSegmentsInv = torsoBones.segments?.map((sb) =>
+      new THREE.Matrix4().copy(restPelvisInv).multiply(sb.matrixWorld).invert(),
+    );
+    const extractLegRoots = (bones: LegRigBones | undefined): readonly THREE.Vector3[] | undefined => {
+      if (!bones?.multiLegs) return undefined;
+      const v = new THREE.Vector3();
+      return bones.multiLegs.map((lb) => {
+        lb.getWorldPosition(v);
+        return v.clone().applyMatrix4(restPelvisInv);
+      });
+    };
+    const socketSync = {
+      restChestInv,
+      restDorsalInv,
+      restCaudalInv,
+      torsoScale,
+      legScaleL,
+      legScaleR,
+      legHolderL,
+      legHolderR,
+      restSegmentsInv,
+      restLegRootPelvisL: extractLegRoots(legLBones),
+      restLegRootPelvisR: extractLegRoots(legRBones),
+    };
+
     for (const skel of skeletonsToInit) {
       skel.calculateInverses();
     }
@@ -1696,13 +1763,13 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     const pawBoneCount =
       (legLBones ? 2 : 0) + (legRBones ? 2 : 0) + (armLBones && leftIsPaw ? 2 : 0) + (armRBones && rightIsPaw ? 2 : 0);
 
-    // Ponto de boca do canhão dorsal relativo a chestAnchor (alinhado com os canos elevados ~16° acima da cabeça)
+    // Ponto de boca do canhão dorsal relativo a dorsalAnchor (alinhado com os canos elevados ~16° acima da cabeça)
     const backAttach = robot.attachments.find((a) => a.id === 'backPod');
     const dorsalMuzzleLocal = backAttach
       ? new THREE.Vector3(
-          backAttach.position[0] - chestWorld[0],
-          backAttach.position[1] - chestWorld[1] + 0.44 * backAttach.scale[1],
-          backAttach.position[2] - chestWorld[2] + 0.38 * backAttach.scale[2],
+          backAttach.position[0] - dorsalWorld[0],
+          backAttach.position[1] - dorsalWorld[1] + 0.44 * backAttach.scale[1],
+          backAttach.position[2] - dorsalWorld[2] + 0.38 * backAttach.scale[2],
         )
       : new THREE.Vector3(0, 0.42, 0.28);
 
@@ -1749,6 +1816,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       root: robotGroup,
       pelvisAnchor,
       chestAnchor,
+      dorsalAnchor,
+      caudalAnchor,
       headAnchor,
       ...(backPodAnchor ? { backPodAnchor } : {}),
       ...(acessorioAnchor ? { acessorioAnchor, acessorioKind } : {}),
@@ -1769,7 +1838,10 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
       availableAnimations,
       basePelvisPos: new THREE.Vector3(torsoPos[0], torsoPos[1], torsoPos[2]),
       baseChestPos: new THREE.Vector3(0, chestRelY, chestRelZ),
+      baseDorsalPos: new THREE.Vector3(dorsalRelPelvis[0], dorsalRelPelvis[1], dorsalRelPelvis[2]),
+      baseCaudalPos: new THREE.Vector3(caudalRelPelvis[0], caudalRelPelvis[1], caudalRelPelvis[2]),
       baseHeadRelChest: new THREE.Vector3(headRelChest[0], headRelChest[1], headRelChest[2]),
+      socketSync,
       muzzleLocalL,
       muzzleLocalR,
       ...(muzzleBoneL ? { muzzleBoneL } : {}),
@@ -1786,29 +1858,53 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     const wingsNode = dismantleNodes.get('wings');
     const tailNode = dismantleNodes.get('tail');
     const acessorioNode = dismantleNodes.get('acessorio');
+    const dorsalToChestPlacement = (
+      p: { basePos: Vec3; baseRot: Vec3; baseScale: Vec3 },
+    ): { basePos: Vec3; baseRot: Vec3; baseScale: Vec3 } => ({
+      ...p,
+      basePos: [
+        p.basePos[0] + dorsalRelPelvis[0],
+        p.basePos[1] + dorsalRelPelvis[1] - chestRelY,
+        p.basePos[2] + dorsalRelPelvis[2] - chestRelZ,
+      ],
+    });
+    const caudalToPelvisPlacement = (
+      p: { basePos: Vec3; baseRot: Vec3; baseScale: Vec3 },
+    ): { basePos: Vec3; baseRot: Vec3; baseScale: Vec3 } => ({
+      ...p,
+      basePos: [
+        p.basePos[0] + caudalRelPelvis[0],
+        p.basePos[1] + caudalRelPelvis[1],
+        p.basePos[2] + caudalRelPelvis[2],
+      ],
+    });
 
     currentTinpetEndo = buildTinpetEndoskeleton({
       bodyPlan,
       torsoScale,
       pelvisAnchor,
       chestAnchor,
+      dorsalAnchor,
+      caudalAnchor,
       headAnchor,
       frameGroup,
       chestRel: [0, chestRelY, chestRelZ],
+      dorsalRel: dorsalRelPelvis,
+      caudalRel: caudalRelPelvis,
       headRelChest,
       armL: armLSlot && armLBones ? { placement: armLSlot, bones: armLBones } : undefined,
       armR: armRSlot && armRBones ? { placement: armRSlot, bones: armRBones } : undefined,
       legL: legLSlot && legLBones ? { placement: legLSlot, bones: legLBones } : undefined,
       legR: legRSlot && legRBones ? { placement: legRSlot, bones: legRBones } : undefined,
-      backPod: backPodNode,
+      backPod: backPodNode ? dorsalToChestPlacement(backPodNode) : undefined,
       wings:
         wingsNode && wingBones && !acessorioWingBones
-          ? { placement: wingsNode, bones: wingBones, span: collisionDimensions.wingSpan }
+          ? { placement: dorsalToChestPlacement(wingsNode), bones: wingBones, span: collisionDimensions.wingSpan }
           : undefined,
-      tail: tailNode && tailBones && !acessorioTailBones ? { placement: tailNode, bones: tailBones } : undefined,
+      tail: tailNode && tailBones && !acessorioTailBones ? { placement: caudalToPelvisPlacement(tailNode), bones: tailBones } : undefined,
       acessorio: acessorioNode
         ? {
-            placement: acessorioNode,
+            placement: dorsalToChestPlacement(acessorioNode),
             kind: acessorioKind,
             wingBones: acessorioWingBones,
             tailBones: acessorioTailBones,
@@ -2110,11 +2206,12 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           _worldPos.copy(picked.localPos);
           picked.node.localToWorld(_worldPos);
         } else {
+          const dorsalRef = currentRig.dorsalAnchor ?? currentRig.chestAnchor;
           _worldPos.copy(currentRig.dorsalMuzzleLocal);
-          currentRig.chestAnchor.localToWorld(_worldPos);
+          dorsalRef.localToWorld(_worldPos);
           // Canos dorsais elevados ~16° para cima sobre a cabeça
           _worldDir.set(0, Math.sin(0.28), Math.cos(0.28));
-          currentRig.chestAnchor.getWorldQuaternion(_chestQuat);
+          dorsalRef.getWorldQuaternion(_chestQuat);
           _worldDir.applyQuaternion(_chestQuat).normalize();
         }
 
