@@ -4,7 +4,9 @@
 // Inclui esqueleto rígido (skins + JOINTS_0/WEIGHTS_0 com peso 1 por peça) e animações glTF 2.0
 // (Caminhar, Respirar, Piscar) conforme RetroCraft Fase 4, além dos padrões de pintura da Fase 3.
 
+import * as THREE from 'three';
 import { encodePngRgba } from '../core/encoding/png.ts';
+import { optimizeMeshData, subdivideLoop } from '../core/geometry/mesh-pipeline.ts';
 import { bakeChestBadgeRgba, type PaintPattern } from '../core/materials/atlas.ts';
 import { bakeRegionMaps, clearcoatFor, MATERIAL_TILE_METERS } from '../core/materials/recipes.ts';
 import { finishPbr, type Finish } from '../model/appearance.ts';
@@ -14,6 +16,25 @@ import { effectiveArmMode, effectiveLegLocomotion } from '../model/customization
 import { MOTIFS } from '../model/motifs.ts';
 import { DEFAULT_PBR_CONFIG, resolveEffectivePbr, type PbrConfig } from '../model/pbr-material.ts';
 import type { Robot } from '../generators/robot.ts';
+import { createIkRuntimeState, evaluateAndApplyAnimation } from '../viewer/ik-engine.ts';
+import { resolveRobotAnimationProfile } from '../viewer/rig-capabilities.ts';
+import {
+  computeArmSkinWeights,
+  computeLegSkinWeights,
+  computePositionsBounds,
+  computeTailSkinWeights,
+  computeTorsoSkinWeights,
+  computeWingSkinWeights,
+  createArmBones,
+  createLegBones,
+  createTailBones,
+  createTorsoBones,
+  createWingBones,
+  syncRigSocketHierarchies,
+  type AnimationId,
+  type CharacterRig,
+  type SkinWeightsResult,
+} from '../viewer/rig.ts';
 
 export type { Palette } from '../model/contract.ts';
 
@@ -40,6 +61,10 @@ export const GLB_MAP_SIZE = 128;
 export interface GlbOptions {
   /** Grava os mapas PBR assados dentro do arquivo. Padrão: sim. Sem eles, só os fatores de cor, metal e rugosidade. */
   readonly texturas?: boolean;
+  /** Executa otimização de cache/fetch de vértices nas malhas exportadas. Padrão: sim. */
+  readonly otimizarMalha?: boolean;
+  /** Nível de subdivisão Loop com preservação de vincos aplicada antes da exportação (0 ou 1). Padrão: 0. */
+  readonly subdividir?: 0 | 1;
 }
 
 interface GltfNode {
@@ -112,26 +137,6 @@ function mulQuat(
   ]);
 }
 
-function conjugateQuat(q: readonly [number, number, number, number]): [number, number, number, number] {
-  return [-q[0], -q[1], -q[2], q[3]];
-}
-
-function rotateVecByQuat(v: Vec3, q: readonly [number, number, number, number]): Vec3 {
-  const qx = q[0];
-  const qy = q[1];
-  const qz = q[2];
-  const qw = q[3];
-  const ix = qw * v[0] + qy * v[2] - qz * v[1];
-  const iy = qw * v[1] + qz * v[0] - qx * v[2];
-  const iz = qw * v[2] + qx * v[1] - qy * v[0];
-  const iw = -qx * v[0] - qy * v[1] - qz * v[2];
-  return [
-    ix * qw + iw * -qx + iy * -qz - iz * -qy,
-    iy * qw + iw * -qy + iz * -qx - ix * -qz,
-    iz * qw + iw * -qz + ix * -qy - iy * -qx,
-  ];
-}
-
 function decodeBase64Bytes(b64: string): Uint8Array | null {
   try {
     if (typeof Buffer !== 'undefined') {
@@ -188,6 +193,8 @@ interface Writer {
   readonly images: { bufferView: number; mimeType: 'image/png' | 'image/jpeg' }[];
   readonly textureList: { sampler: 0; source: number }[];
   readonly extensions: Set<string>;
+  readonly optimizeMesh: boolean;
+  readonly subdivideLevel: 0 | 1;
 }
 
 function align4(writer: Writer): void {
@@ -343,6 +350,12 @@ function materialFor(writer: Writer, region: MaterialRegion, hex: string, slot?:
   return writer.materials.length - 1;
 }
 
+interface SkinBindSpec {
+  readonly baseJointOffset: number;
+  readonly boneCount: number;
+  readonly compute: (positions: Float32Array, region: MaterialRegion) => SkinWeightsResult;
+}
+
 function addMesh(
   writer: Writer,
   name: string,
@@ -350,11 +363,14 @@ function addMesh(
   palette: Palette,
   slot?: SlotId,
   rigidJointIndex?: number,
+  skinSpec?: SkinBindSpec,
 ): number | undefined {
   const primitives: Writer['meshes'][number]['primitives'] = [];
   MATERIAL_REGIONS.forEach((region) => {
-    const mesh = regions[region];
-    if (!mesh || mesh.indices.length === 0) return;
+    const rawMesh = regions[region];
+    if (!rawMesh || rawMesh.indices.length === 0) return;
+    let mesh = writer.subdivideLevel > 0 ? subdivideLoop(rawMesh, { levels: writer.subdivideLevel }) : rawMesh;
+    if (writer.optimizeMesh) mesh = optimizeMeshData(mesh).mesh;
     const count = mesh.positions.length / 3;
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
@@ -382,8 +398,44 @@ function addMesh(
       TEXCOORD_0: uvAccessor,
     };
 
-    // Esqueleto rígido (RetroCraft Fase 4): peso 1.0 no joint da própria peça.
-    if (rigidJointIndex !== undefined) {
+    if (skinSpec && skinSpec.boneCount > 0) {
+      const computed = skinSpec.compute(mesh.positions, region);
+      const jointsArr = new Uint16Array(count * 4);
+      const weightsArr = new Float32Array(count * 4);
+      const fallbackJoint = rigidJointIndex ?? skinSpec.baseJointOffset;
+      const maxLocalBone = skinSpec.boneCount - 1;
+      const clampJoint = (localIdx: number): number =>
+        skinSpec.baseJointOffset + Math.max(0, Math.min(maxLocalBone, localIdx));
+      for (let i = 0; i < count; i += 1) {
+        const w0 = computed.skinWeights[i * 4] ?? 0;
+        const w1 = computed.skinWeights[i * 4 + 1] ?? 0;
+        const w2 = computed.skinWeights[i * 4 + 2] ?? 0;
+        const w3 = computed.skinWeights[i * 4 + 3] ?? 0;
+        const sum = w0 + w1 + w2 + w3;
+        if (sum > 1e-6) {
+          const inv = 1 / sum;
+          jointsArr[i * 4] = clampJoint(computed.skinIndices[i * 4] ?? 0);
+          jointsArr[i * 4 + 1] = clampJoint(computed.skinIndices[i * 4 + 1] ?? 0);
+          jointsArr[i * 4 + 2] = clampJoint(computed.skinIndices[i * 4 + 2] ?? 0);
+          jointsArr[i * 4 + 3] = clampJoint(computed.skinIndices[i * 4 + 3] ?? 0);
+          weightsArr[i * 4] = w0 * inv;
+          weightsArr[i * 4 + 1] = w1 * inv;
+          weightsArr[i * 4 + 2] = w2 * inv;
+          weightsArr[i * 4 + 3] = w3 * inv;
+        } else {
+          jointsArr[i * 4] = fallbackJoint;
+          weightsArr[i * 4] = 1;
+        }
+      }
+      const jView = addView(writer, bytes(jointsArr), 34962);
+      writer.accessors.push({ bufferView: jView, componentType: 5123, count, type: 'VEC4' });
+      attributes['JOINTS_0'] = writer.accessors.length - 1;
+
+      const wView = addView(writer, bytes(weightsArr), 34962);
+      writer.accessors.push({ bufferView: wView, componentType: 5126, count, type: 'VEC4' });
+      attributes['WEIGHTS_0'] = writer.accessors.length - 1;
+    } else if (rigidJointIndex !== undefined) {
+      // Esqueleto rígido: peso 1.0 no joint da própria peça.
       const jointsArr = new Uint16Array(count * 4);
       const weightsArr = new Float32Array(count * 4);
       for (let i = 0; i < count; i += 1) {
@@ -557,6 +609,7 @@ function partNode(
   rigidJointIndex?: number,
   skinIndex?: number,
   broken = false,
+  skinSpec?: SkinBindSpec,
 ): { nodeIndex: number; eyeNodeIndex?: number } {
   const { indices: children, eyeNodeIndex } = pointNodes(writer, part.points);
   let regions = part.regions;
@@ -569,7 +622,7 @@ function partNode(
     }
     regions = filtered;
   }
-  const mesh = addMesh(writer, name, regions, palette, slot, rigidJointIndex);
+  const mesh = addMesh(writer, name, regions, palette, slot, rigidJointIndex, skinSpec);
   const hasRot = rotation.some((v) => Math.abs(v) > 1e-6);
   const node: GltfNode = {
     name,
@@ -667,14 +720,101 @@ function detectGlbCapabilities(robot: Robot): GlbAnimationCapabilities {
   return { hasFirearm, hasTailAttack, canFly };
 }
 
-function buildRobotAnimations(
+function mergeRegionPositions(regions: Partial<Record<MaterialRegion, MeshData>>): Float32Array {
+  const parts: Float32Array[] = [];
+  let total = 0;
+  for (const r of MATERIAL_REGIONS) {
+    const m = regions[r];
+    if (m && m.positions.length > 0) {
+      parts.push(m.positions);
+      total += m.positions.length;
+    }
+  }
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+interface GlbBoneBinding {
+  readonly threeBone: THREE.Bone;
+  readonly gltfNodeIndex: number;
+  readonly basePos: Vec3;
+}
+
+/**
+ * Grava um `THREE.Skeleton` no grafo glTF preservando exatamente a ordem de `threeSkeleton.bones[0..N-1]`,
+ * garantindo alinhamento 1:1 com os índices de `compute*SkinWeights` e `inverseBindMatrices` exatas.
+ */
+function appendThreeSkeleton(
   writer: Writer,
-  slotNodeMap: ReadonlyMap<SlotId, RigNodeEntry>,
-  torsoRig: RigNodeEntry | undefined,
-  attachNodeMap: ReadonlyMap<string, RigNodeEntry>,
-  caps: GlbAnimationCapabilities,
-  eyeNodeIndex?: number,
-): void {
+  threeSkeleton: THREE.Skeleton,
+  jointNodes: number[],
+  bindings: GlbBoneBinding[],
+  ibms: Float32Array[],
+  bindHost: THREE.Object3D,
+): number[] {
+  const bones = threeSkeleton.bones;
+  if (bones.length === 0) return [];
+  const baseNodeIdx = writer.nodes.length;
+  const boneToIdx = new Map<THREE.Bone, number>();
+  for (let i = 0; i < bones.length; i += 1) {
+    boneToIdx.set(bones[i]!, baseNodeIdx + i);
+  }
+  bindHost.updateMatrixWorld(true);
+  for (let i = 0; i < bones.length; i += 1) {
+    const bone = bones[i]!;
+    const childIndices: number[] = [];
+    for (const ch of bone.children) {
+      if (ch instanceof THREE.Bone) {
+        const chIdx = boneToIdx.get(ch);
+        if (chIdx !== undefined) childIndices.push(chIdx);
+      }
+    }
+    const basePos: Vec3 = [bone.position.x, bone.position.y, bone.position.z];
+    const gltfNodeIndex = baseNodeIdx + i;
+    writer.nodes.push({
+      name: `osso:${bone.name || `bone_${i}`}`,
+      translation: [...basePos],
+      ...(childIndices.length > 0 ? { children: childIndices } : {}),
+    });
+    const invMat = new THREE.Matrix4().copy(bone.matrixWorld).invert();
+    ibms.push(Float32Array.from(invMat.elements));
+    jointNodes.push(gltfNodeIndex);
+    bindings.push({ threeBone: bone, gltfNodeIndex, basePos });
+  }
+  const rootBoneNodes: number[] = [];
+  for (let i = 0; i < bones.length; i += 1) {
+    const bone = bones[i]!;
+    if (!(bone.parent instanceof THREE.Bone) || !boneToIdx.has(bone.parent)) {
+      rootBoneNodes.push(baseNodeIdx + i);
+    }
+  }
+  return rootBoneNodes;
+}
+
+function pushIdentityIbm(ibms: Float32Array[]): void {
+  const m = new Float32Array(16);
+  m[0] = 1;
+  m[5] = 1;
+  m[10] = 1;
+  m[15] = 1;
+  ibms.push(m);
+}
+
+interface RobotGlbBakeContext {
+  readonly rig: CharacterRig;
+  readonly torsoRigEntry: RigNodeEntry | undefined;
+  readonly headEntry: RigNodeEntry | undefined;
+  readonly boneBindings: readonly GlbBoneBinding[];
+  readonly eyeNodeIndex: number | undefined;
+  readonly caps: GlbAnimationCapabilities;
+}
+
+function buildRobotAnimationsFromEngine(writer: Writer, bake: RobotGlbBakeContext): void {
   const addClip = (
     name: string,
     times: readonly number[],
@@ -698,143 +838,150 @@ function buildRobotAnimations(
     writer.animations.push({ name, samplers, channels });
   };
 
-  const rotKeys = (baseQ: readonly [number, number, number, number], deltas: readonly Vec3[]): number[] => {
-    const out: number[] = [];
-    for (const d of deltas) {
-      const q = mulQuat(baseQ, eulerXyzToQuat(d));
-      out.push(q[0], q[1], q[2], q[3]);
+  const { rig, torsoRigEntry, headEntry, boneBindings, caps, eyeNodeIndex } = bake;
+  const basePelvis = rig.basePelvisPos;
+  const useIk = rig.context.locomotionProfile !== 'cobra';
+
+  const resetRigPose = (): void => {
+    rig.pelvisAnchor.position.copy(basePelvis);
+    rig.pelvisAnchor.rotation.set(0, 0, 0);
+    rig.torso.pelvis.rotation.set(0, 0, 0);
+    rig.torso.spine.rotation.set(0, 0, 0);
+    rig.torso.chest.rotation.set(0, 0, 0);
+    rig.headAnchor.rotation.set(0, 0, 0);
+    for (const b of boneBindings) {
+      b.threeBone.position.set(b.basePos[0], b.basePos[1], b.basePos[2]);
+      b.threeBone.rotation.set(0, 0, 0);
     }
-    return out;
+    syncRigSocketHierarchies(rig);
   };
 
-  const posKeys = (basePos: Vec3, deltas: readonly Vec3[]): number[] => {
-    const out: number[] = [];
-    for (const d of deltas) {
-      out.push(basePos[0] + d[0], basePos[1] + d[1], basePos[2] + d[2]);
+  const bakeMotionClip = (
+    clipName: string,
+    animId: AnimationId,
+    duration: number,
+    steps: number,
+    forceFk = false,
+  ): void => {
+    const times: number[] = [];
+    const dt = duration / steps;
+    const ikState = createIkRuntimeState();
+
+    const torsoTrans: number[] = [];
+    const torsoRots: number[] = [];
+    const headTrans: number[] = [];
+    const headRots: number[] = [];
+    const boneTrans = boneBindings.map(() => [] as number[]);
+    const boneRots = boneBindings.map(() => [] as number[]);
+    const headVec = new THREE.Vector3();
+
+    resetRigPose();
+    for (let s = 0; s <= steps; s += 1) {
+      const t = Math.min(duration, s * dt);
+      times.push(t);
+
+      if (useIk && !forceFk) {
+        evaluateAndApplyAnimation('ik', animId, t, dt, rig, ikState);
+      } else {
+        evaluateAndApplyAnimation('fk', animId, t, dt, rig, ikState);
+      }
+
+      if (torsoRigEntry) {
+        torsoTrans.push(rig.pelvisAnchor.position.x, rig.pelvisAnchor.position.y, rig.pelvisAnchor.position.z);
+        const pq = normalizeQuat([
+          rig.pelvisAnchor.quaternion.x,
+          rig.pelvisAnchor.quaternion.y,
+          rig.pelvisAnchor.quaternion.z,
+          rig.pelvisAnchor.quaternion.w,
+        ]);
+        torsoRots.push(pq[0], pq[1], pq[2], pq[3]);
+      }
+
+      if (headEntry) {
+        headVec.copy(rig.headAnchor.position).applyQuaternion(rig.chestAnchor.quaternion).add(rig.chestAnchor.position);
+        headTrans.push(headVec.x, headVec.y, headVec.z);
+        const cq = normalizeQuat([
+          rig.chestAnchor.quaternion.x,
+          rig.chestAnchor.quaternion.y,
+          rig.chestAnchor.quaternion.z,
+          rig.chestAnchor.quaternion.w,
+        ]);
+        const hq = normalizeQuat([
+          rig.headAnchor.quaternion.x,
+          rig.headAnchor.quaternion.y,
+          rig.headAnchor.quaternion.z,
+          rig.headAnchor.quaternion.w,
+        ]);
+        const rq = mulQuat(mulQuat(cq, hq), headEntry.baseQuat);
+        headRots.push(rq[0], rq[1], rq[2], rq[3]);
+      }
+
+      for (let bi = 0; bi < boneBindings.length; bi += 1) {
+        const b = boneBindings[bi]!.threeBone;
+        boneTrans[bi]!.push(b.position.x, b.position.y, b.position.z);
+        const q = normalizeQuat([b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w]);
+        boneRots[bi]!.push(q[0], q[1], q[2], q[3]);
+      }
     }
-    return out;
+
+    const tracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
+    if (torsoRigEntry) {
+      tracks.push({ node: torsoRigEntry.nodeIndex, path: 'translation', values: torsoTrans });
+      tracks.push({ node: torsoRigEntry.nodeIndex, path: 'rotation', values: torsoRots });
+    }
+    if (headEntry) {
+      tracks.push({ node: headEntry.nodeIndex, path: 'translation', values: headTrans });
+      tracks.push({ node: headEntry.nodeIndex, path: 'rotation', values: headRots });
+    }
+    for (let bi = 0; bi < boneBindings.length; bi += 1) {
+      const binding = boneBindings[bi]!;
+      const target = binding.gltfNodeIndex;
+      const tVals = boneTrans[bi]!;
+      let movedPos = false;
+      for (let k = 0; k < tVals.length; k += 3) {
+        if (
+          Math.abs((tVals[k] ?? 0) - binding.basePos[0]) > 1e-4 ||
+          Math.abs((tVals[k + 1] ?? 0) - binding.basePos[1]) > 1e-4 ||
+          Math.abs((tVals[k + 2] ?? 0) - binding.basePos[2]) > 1e-4
+        ) {
+          movedPos = true;
+          break;
+        }
+      }
+      if (movedPos) tracks.push({ node: target, path: 'translation', values: tVals });
+
+      const rVals = boneRots[bi]!;
+      let movedRot = false;
+      for (let k = 0; k < rVals.length; k += 4) {
+        if (Math.abs((rVals[k + 3] ?? 1) - 1) > 1e-4) {
+          movedRot = true;
+          break;
+        }
+      }
+      if (movedRot) tracks.push({ node: target, path: 'rotation', values: rVals });
+    }
+    addClip(clipName, times, tracks);
   };
 
-  const scaleKeys = (baseScale: Vec3, mults: readonly Vec3[]): number[] => {
-    const out: number[] = [];
-    for (const m of mults) {
-      out.push(baseScale[0] * m[0], baseScale[1] * m[1], baseScale[2] * m[2]);
-    }
-    return out;
-  };
+  bakeMotionClip('Caminhar', 'caminhar', 1.2, 12);
+  bakeMotionClip('Correr', 'correr', 0.84, 12);
+  bakeMotionClip('Respirar', 'parado', 2.4, 8);
 
-  const torso = torsoRig ?? slotNodeMap.get('tronco');
-  const head = slotNodeMap.get('cabeca');
-  const armR = slotNodeMap.get('bracoDireito');
-  const armL = slotNodeMap.get('bracoEsquerdo');
-  const legR = slotNodeMap.get('pernaDireita');
-  const legL = slotNodeMap.get('pernaEsquerda');
-  const back = slotNodeMap.get('acessorio');
-  const tailNode = attachNodeMap.get('tail');
-  const wingsNode = attachNodeMap.get('wings');
-
-  // 1. Caminhar (1.0s loop)
-  const walkTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-  if (legR) {
-    walkTracks.push({
-      node: legR.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(legR.baseQuat, [[0, 0, 0], [0.42, 0, 0], [0, 0, 0], [-0.42, 0, 0], [0, 0, 0]]),
-    });
-  }
-  if (legL) {
-    walkTracks.push({
-      node: legL.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(legL.baseQuat, [[0, 0, 0], [-0.42, 0, 0], [0, 0, 0], [0.42, 0, 0], [0, 0, 0]]),
-    });
-  }
-  if (armR) {
-    walkTracks.push({
-      node: armR.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armR.baseQuat, [[0, 0, 0], [-0.32, 0, 0], [0, 0, 0], [0.32, 0, 0], [0, 0, 0]]),
-    });
-  }
-  if (armL) {
-    walkTracks.push({
-      node: armL.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armL.baseQuat, [[0, 0, 0], [0.32, 0, 0], [0, 0, 0], [-0.32, 0, 0], [0, 0, 0]]),
-    });
-  }
-  if (torso) {
-    walkTracks.push({
-      node: torso.nodeIndex,
-      path: 'translation',
-      values: posKeys(torso.basePos, [[0, 0, 0], [0, 0.028, 0], [0, 0, 0], [0, 0.028, 0], [0, 0, 0]]),
-    });
-    walkTracks.push({
-      node: torso.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(torso.baseQuat, [[0, 0, 0], [0, -0.07, 0], [0, 0, 0], [0, 0.07, 0], [0, 0, 0]]),
-    });
-  }
-  if (head) {
-    walkTracks.push({
-      node: head.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(head.baseQuat, [[0, 0, 0], [0, 0.04, 0], [0, 0, 0], [0, -0.04, 0], [0, 0, 0]]),
-    });
-  }
-  addClip('Caminhar', [0, 0.25, 0.5, 0.75, 1.0], walkTracks);
-
-  // 2. Respirar (2.4s loop)
-  const breathTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-  if (torso) {
-    breathTracks.push({
-      node: torso.nodeIndex,
-      path: 'translation',
-      values: posKeys(torso.basePos, [[0, 0, 0], [0, 0.014, 0], [0, 0.022, 0], [0, 0.01, 0], [0, 0, 0]]),
-    });
-  }
-  if (head) {
-    breathTracks.push({
-      node: head.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(head.baseQuat, [[0, 0, 0], [-0.03, 0.05, 0], [0, 0, 0], [-0.02, -0.05, 0], [0, 0, 0]]),
-    });
-  }
-  if (armR) {
-    breathTracks.push({
-      node: armR.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armR.baseQuat, [[0, 0, 0], [0, 0, -0.04], [0, 0, -0.06], [0, 0, -0.02], [0, 0, 0]]),
-    });
-  }
-  if (armL) {
-    breathTracks.push({
-      node: armL.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armL.baseQuat, [[0, 0, 0], [0, 0, 0.04], [0, 0, 0.06], [0, 0, 0.02], [0, 0, 0]]),
-    });
-  }
-  if (back) {
-    breathTracks.push({
-      node: back.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(back.baseQuat, [[0, 0, 0], [0.02, 0, 0], [0.03, 0, 0], [0.015, 0, 0], [0, 0, 0]]),
-    });
-  }
-  addClip('Respirar', [0, 0.6, 1.2, 1.8, 2.4], breathTracks);
-
-  // 3. Piscar (3.2s loop com piscada rápida de visor/ponto:olho)
+  // Piscar: piscada rápida de visor/ponto:olho combinada com respiração sutil da cabeça
   const blinkTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-  if (head) {
+  if (headEntry) {
+    const qNorm = headEntry.baseQuat;
+    const qDip = mulQuat(headEntry.baseQuat, eulerXyzToQuat([0.045, 0, 0]));
     blinkTracks.push({
-      node: head.nodeIndex,
+      node: headEntry.nodeIndex,
       path: 'rotation',
-      values: rotKeys(head.baseQuat, [[0, 0, 0], [0, 0, 0], [0.045, 0, 0], [0, 0, 0], [0, 0, 0]]),
+      values: [...qNorm, ...qNorm, ...qDip, ...qNorm, ...qNorm],
     });
+    const s0 = headEntry.baseScale;
     blinkTracks.push({
-      node: head.nodeIndex,
+      node: headEntry.nodeIndex,
       path: 'scale',
-      values: scaleKeys(head.baseScale, [[1, 1, 1], [1, 1, 1], [1.01, 0.96, 1], [1, 1, 1], [1, 1, 1]]),
+      values: [...s0, ...s0, s0[0] * 1.01, s0[1] * 0.96, s0[2], ...s0, ...s0],
     });
   }
   if (eyeNodeIndex !== undefined) {
@@ -846,124 +993,12 @@ function buildRobotAnimations(
   }
   addClip('Piscar', [0, 1.4, 1.52, 1.66, 3.2], blinkTracks);
 
-  // 4. Combate (1.2s loop de golpes alternados com torção de tronco)
-  const combatTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-  if (torso) {
-    combatTracks.push({
-      node: torso.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(torso.baseQuat, [[0.06, -0.18, 0], [0.12, 0.24, 0], [0.05, 0.14, 0], [0.1, -0.22, 0], [0.06, -0.18, 0]]),
-    });
-  }
-  if (armR) {
-    combatTracks.push({
-      node: armR.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armR.baseQuat, [[-0.35, 0, -0.1], [-1.35, 0.22, -0.18], [-0.45, 0, -0.08], [-0.85, -0.1, -0.12], [-0.35, 0, -0.1]]),
-    });
-  }
-  if (armL) {
-    combatTracks.push({
-      node: armL.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(armL.baseQuat, [[-0.55, 0, 0.12], [-0.35, -0.12, 0.16], [-1.25, -0.2, 0.14], [-0.4, 0, 0.1], [-0.55, 0, 0.12]]),
-    });
-  }
-  if (head) {
-    combatTracks.push({
-      node: head.nodeIndex,
-      path: 'rotation',
-      values: rotKeys(head.baseQuat, [[-0.04, 0.14, 0], [-0.08, -0.18, 0], [-0.04, -0.1, 0], [-0.06, 0.16, 0], [-0.04, 0.14, 0]]),
-    });
-  }
-  addClip('Combate', [0, 0.3, 0.6, 0.9, 1.2], combatTracks);
-
-  // 5. Disparar (1.0s loop com mira e recuo quando há armas de fogo/dorsal/cabeça)
-  if (caps.hasFirearm) {
-    const fireTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-    if (torso) {
-      fireTracks.push({
-        node: torso.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(torso.baseQuat, [[0.04, 0, 0], [-0.09, 0.04, 0], [0.03, 0, 0], [-0.08, -0.04, 0], [0.04, 0, 0]]),
-      });
-    }
-    if (armR) {
-      fireTracks.push({
-        node: armR.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(armR.baseQuat, [[-1.32, 0, -0.05], [-1.52, 0, -0.08], [-1.32, 0, -0.05], [-1.42, 0, -0.06], [-1.32, 0, -0.05]]),
-      });
-    }
-    if (armL) {
-      fireTracks.push({
-        node: armL.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(armL.baseQuat, [[-1.24, 0, 0.05], [-1.3, 0, 0.06], [-1.48, 0, 0.08], [-1.26, 0, 0.05], [-1.24, 0, 0.05]]),
-      });
-    }
-    addClip('Disparar', [0, 0.2, 0.5, 0.72, 1.0], fireTracks);
-  }
-
-  // 6. AtaqueFerrao (1.1s loop de golpe caudal para escorpião/caudas)
-  if (caps.hasTailAttack) {
-    const tailTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-    if (torso) {
-      tailTracks.push({
-        node: torso.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(torso.baseQuat, [[0, 0, 0], [-0.14, 0, 0], [0.24, 0, 0], [0.06, 0, 0], [0, 0, 0]]),
-      });
-    }
-    const targetTail = tailNode ?? back;
-    if (targetTail) {
-      tailTracks.push({
-        node: targetTail.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(targetTail.baseQuat, [[0, 0, 0], [-0.38, 0, 0], [0.76, 0, 0], [0.18, 0, 0], [0, 0, 0]]),
-      });
-    }
-    addClip('AtaqueFerrao', [0, 0.28, 0.56, 0.84, 1.1], tailTracks);
-  }
-
-  // 7. Voo (1.6s loop aéreo com elevação e batimento de asas/propulsores)
-  if (caps.canFly) {
-    const flyTracks: { node: number; path: 'translation' | 'rotation' | 'scale'; values: number[] }[] = [];
-    if (torso) {
-      flyTracks.push({
-        node: torso.nodeIndex,
-        path: 'translation',
-        values: posKeys(torso.basePos, [[0, 0.14, 0], [0, 0.24, 0], [0, 0.16, 0], [0, 0.22, 0], [0, 0.14, 0]]),
-      });
-      flyTracks.push({
-        node: torso.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(torso.baseQuat, [[0.18, 0, 0], [0.22, 0, 0.04], [0.18, 0, 0], [0.22, 0, -0.04], [0.18, 0, 0]]),
-      });
-    }
-    if (legR) {
-      flyTracks.push({
-        node: legR.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(legR.baseQuat, [[0.28, 0, 0], [0.34, 0, 0], [0.26, 0, 0], [0.32, 0, 0], [0.28, 0, 0]]),
-      });
-    }
-    if (legL) {
-      flyTracks.push({
-        node: legL.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(legL.baseQuat, [[0.22, 0, 0], [0.28, 0, 0], [0.2, 0, 0], [0.26, 0, 0], [0.22, 0, 0]]),
-      });
-    }
-    const wingTarget = wingsNode ?? back;
-    if (wingTarget) {
-      flyTracks.push({
-        node: wingTarget.nodeIndex,
-        path: 'rotation',
-        values: rotKeys(wingTarget.baseQuat, [[0, 0, 0], [-0.18, 0, 0], [0.16, 0, 0], [-0.16, 0, 0], [0, 0, 0]]),
-      });
-    }
-    addClip('Voo', [0, 0.4, 0.8, 1.2, 1.6], flyTracks);
+  bakeMotionClip('Combate', 'combate', 1.2, 12);
+  if (caps.hasFirearm) bakeMotionClip('Disparar', 'disparar', 1.0, 10);
+  if (caps.hasTailAttack) bakeMotionClip('AtaqueFerrao', 'ataque_cauda', 1.1, 12);
+  if (caps.canFly) bakeMotionClip('Voo', 'voo', 1.4, 12);
+  if (rig.context.locomotionProfile === 'aquatico' || rig.context.locomotionProfile === 'cobra') {
+    bakeMotionClip('Nado', 'caminhar', 1.2, 12);
   }
 }
 
@@ -1039,13 +1074,15 @@ function createWriter(
     images: [],
     textureList: [],
     extensions: new Set(),
+    optimizeMesh: options.otimizarMalha ?? true,
+    subdivideLevel: options.subdividir ?? 0,
   };
 }
 
 /**
  * Robô inteiro: raiz "robo:<nome>" -> "chassi" (armação), pernas e nó articulado "rig:tronco" ->
- * ("encaixe:tronco", "encaixe:cabeca", braços, dorso e anexos), esqueleto rígido (skins + JOINTS_0/WEIGHTS_0)
- * e animações glTF 2.0 (Caminhar, Respirar, Piscar, Combate e clipes contextuais Disparar/AtaqueFerrao/Voo).
+ * ("encaixe:tronco", "rig:chest", "rig:dorsal", "rig:caudal"), esqueleto anatômico multi-osso
+ * (skins + JOINTS_0/WEIGHTS_0 + inverseBindMatrices) e animações glTF 2.0 amostradas dos motores FK/IK.
  */
 export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Array {
   const writer = createWriter(
@@ -1057,8 +1094,16 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
   const rootChildren: number[] = [];
   const torsoRigChildren: number[] = [];
   const jointNodes: number[] = [];
+  const ibmList: Float32Array[] = [];
+  const boneBindings: GlbBoneBinding[] = [];
   const slotNodeMap = new Map<SlotId, RigNodeEntry>();
-  const attachNodeMap = new Map<string, RigNodeEntry>();
+
+  const rigCtx = resolveRobotAnimationProfile(robot);
+  const custom = robot.appearance.personalizacao;
+  const locomotion = effectiveLegLocomotion(custom);
+  const bodyPlan = custom.tronco.plano;
+  const segmentCount = custom.tronco.segmentosColuna;
+  const horizontalPlan = bodyPlan === 'quadrupede' || bodyPlan === 'aranha' || bodyPlan === 'centopeia';
 
   // Joint 0: chassi (armação interna)
   const frameMesh = addMesh(writer, 'chassi', { junta: robot.frame }, robot.framePalette, undefined, 0);
@@ -1071,100 +1116,263 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
   const frameIdx = writer.nodes.length - 1;
   rootChildren.push(frameIdx);
   jointNodes.push(frameIdx);
+  pushIdentityIbm(ibmList);
 
   const torsoPlaced = robot.parts.find((p) => p.slot === 'tronco');
-  const torsoPos: Vec3 = torsoPlaced?.socket ?? [0, 0, 0];
-  const torsoRot: Vec3 = torsoPlaced?.rotation ?? [0, 0, 0];
-  const torsoQuat = eulerXyzToQuat(torsoRot);
-  const invTorsoQuat = conjugateQuat(torsoQuat);
-  const hasTorsoRot = torsoRot.some((v) => Math.abs(v) > 1e-6);
+  const torsoPos: Vec3 = torsoPlaced?.socket ?? [0, 0.9, 0];
+  const torsoScale: Vec3 = torsoPlaced?.scale ?? [1, 1, 1];
 
-  // Nó pivô articulado do tronco (sem escala não-uniforme) para que cabeça/braços/dorso/anexos sigam o tronco
+  // Espelho headless fiel à hierarquia de viewport.ts para inverseBindMatrices e amostragem FK/IK
+  const simRoot = new THREE.Group();
+  const pelvisAnchor = new THREE.Group();
+  pelvisAnchor.position.set(torsoPos[0], torsoPos[1], torsoPos[2]);
+  simRoot.add(pelvisAnchor);
+
+  const chestRelY = horizontalPlan ? 0.14 * torsoScale[1] : 0.24 * torsoScale[1];
+  const chestRelZ =
+    bodyPlan === 'centopeia'
+      ? (((Math.max(3, Math.min(7, segmentCount)) - 1) * 0.22) / 2) * torsoScale[2]
+      : horizontalPlan
+        ? 0.16 * torsoScale[2]
+        : 0;
+  const chestPos: Vec3 = [0, chestRelY, chestRelZ];
+  const chestWorld: Vec3 = [torsoPos[0], torsoPos[1] + chestRelY, torsoPos[2] + chestRelZ];
+  const chestAnchor = new THREE.Group();
+  chestAnchor.position.set(chestPos[0], chestPos[1], chestPos[2]);
+  pelvisAnchor.add(chestAnchor);
+
+  const invSX = 1 / Math.max(0.25, Math.abs(torsoScale[0]));
+  const invSY = 1 / Math.max(0.25, Math.abs(torsoScale[1]));
+  const invSZ = 1 / Math.max(0.25, Math.abs(torsoScale[2]));
+  const worldToTorsoLocal = (world: Vec3): Vec3 => [
+    (world[0] - torsoPos[0]) * invSX,
+    (world[1] - torsoPos[1]) * invSY,
+    (world[2] - torsoPos[2]) * invSZ,
+  ];
+
+  const backAttachRef = robot.attachments.find((a) => a.id === 'backPod');
+  const wingsAttachRef = robot.attachments.find((a) => a.id === 'wings');
+  const dorsalAttachRef = backAttachRef ?? wingsAttachRef;
+  const acessorioPartRef = robot.parts.find((p) => p.slot === 'acessorio');
+  const tailAttachRef = robot.attachments.find((a) => a.id === 'tail');
+
+  const dorsalWorld: Vec3 = dorsalAttachRef
+    ? dorsalAttachRef.position
+    : acessorioPartRef
+      ? acessorioPartRef.socket
+      : chestWorld;
+  const dorsalRelPelvis: Vec3 = [
+    dorsalWorld[0] - torsoPos[0],
+    dorsalWorld[1] - torsoPos[1],
+    dorsalWorld[2] - torsoPos[2],
+  ];
+  const dorsalAnchor = new THREE.Group();
+  dorsalAnchor.position.set(dorsalRelPelvis[0], dorsalRelPelvis[1], dorsalRelPelvis[2]);
+  pelvisAnchor.add(dorsalAnchor);
+
+  const caudalWorld: Vec3 = tailAttachRef
+    ? tailAttachRef.position
+    : [torsoPos[0], torsoPos[1], torsoPos[2] - 0.14 * torsoScale[2]];
+  const caudalRelPelvis: Vec3 = [
+    caudalWorld[0] - torsoPos[0],
+    caudalWorld[1] - torsoPos[1],
+    caudalWorld[2] - torsoPos[2],
+  ];
+  const caudalAnchor = new THREE.Group();
+  caudalAnchor.position.set(caudalRelPelvis[0], caudalRelPelvis[1], caudalRelPelvis[2]);
+  pelvisAnchor.add(caudalAnchor);
+
+  const headPlaced = robot.parts.find((p) => p.slot === 'cabeca');
+  const headSocket: Vec3 = headPlaced?.socket ?? [0, torsoPos[1] + 0.5, 0];
+  const headRelChest: Vec3 = [
+    headSocket[0] - chestWorld[0],
+    headSocket[1] - chestWorld[1],
+    headSocket[2] - chestWorld[2],
+  ];
+  const headAnchor = new THREE.Group();
+  headAnchor.position.set(headRelChest[0], headRelChest[1], headRelChest[2]);
+  chestAnchor.add(headAnchor);
+
+  const torsoBones = createTorsoBones(bodyPlan, segmentCount, {
+    cervical: worldToTorsoLocal(headSocket),
+    dorsal: worldToTorsoLocal(dorsalWorld),
+    caudal: tailAttachRef ? worldToTorsoLocal(tailAttachRef.position) : worldToTorsoLocal(caudalWorld),
+  });
+
+  const createBoneHolder = (
+    parentAnchor: THREE.Group,
+    pos: Vec3,
+    rot: Vec3,
+    scale: Vec3,
+    name: string,
+    boneRoot?: THREE.Object3D,
+  ): THREE.Group => {
+    const holder = new THREE.Group();
+    holder.name = `rig_holder:${name}`;
+    holder.position.set(pos[0], pos[1], pos[2]);
+    holder.rotation.set(rot[0], rot[1], rot[2]);
+    holder.scale.set(scale[0], scale[1], scale[2]);
+    if (boneRoot) holder.add(boneRoot);
+    parentAnchor.add(holder);
+    return holder;
+  };
+
   let torsoRigIdx: number | undefined;
   let torsoRigEntry: RigNodeEntry | undefined;
+
   if (torsoPlaced) {
-    writer.nodes.push({
-      name: 'rig:tronco',
-      translation: [...torsoPos],
-      ...(hasTorsoRot ? { rotation: [...torsoQuat] } : {}),
-      children: [],
-    });
+    writer.nodes.push({ name: 'rig:tronco', translation: [...torsoPos], children: [] });
     torsoRigIdx = writer.nodes.length - 1;
     rootChildren.push(torsoRigIdx);
-    torsoRigEntry = {
-      nodeIndex: torsoRigIdx,
-      basePos: torsoPos,
-      baseQuat: torsoQuat,
-      baseScale: [1, 1, 1],
-    };
+    torsoRigEntry = { nodeIndex: torsoRigIdx, basePos: torsoPos, baseQuat: [0, 0, 0, 1], baseScale: [1, 1, 1] };
   }
 
   const UPPER_SLOTS = new Set<SlotId>(['tronco', 'cabeca', 'bracoDireito', 'bracoEsquerdo', 'acessorio']);
-
   let eyeNodeIndex: number | undefined;
   const brokenSlots = new Set<SlotId>(robot.appearance.pecasQuebradas);
-  const bodyPlan = robot.appearance.personalizacao.tronco.plano;
-  const horizontalPlan = bodyPlan === 'quadrupede' || bodyPlan === 'aranha' || bodyPlan === 'centopeia';
   const hasChestBadge =
     writer.textures &&
     !horizontalPlan &&
     (robot.appearance.decalque !== 'nenhum' || robot.appearance.numeroPeito !== '');
 
+  let armLBones: ReturnType<typeof createArmBones> | undefined;
+  let armRBones: ReturnType<typeof createArmBones> | undefined;
+  let legLBones: ReturnType<typeof createLegBones> | undefined;
+  let legRBones: ReturnType<typeof createLegBones> | undefined;
+  let legHolderL: THREE.Group | undefined;
+  let legHolderR: THREE.Group | undefined;
+  let legScaleL: Vec3 | undefined;
+  let legScaleR: Vec3 | undefined;
+  let tailBones: ReturnType<typeof createTailBones> | undefined;
+  let wingBones: ReturnType<typeof createWingBones> | undefined;
+
   for (const placed of robot.parts) {
-    const jointIdx = jointNodes.length;
-    const isUpper = torsoRigIdx !== undefined && UPPER_SLOTS.has(placed.slot);
-    let localPos: Vec3 = placed.socket;
-    let localQuat = eulerXyzToQuat(placed.rotation);
-    let localRotArg: Vec3 = placed.rotation;
-    if (isUpper) {
-      if (placed.slot === 'tronco') {
-        localPos = [0, 0, 0];
-        localRotArg = [0, 0, 0];
-        localQuat = [0, 0, 0, 1];
+    const slot = placed.slot;
+    const rigidJointIdx = jointNodes.length;
+    const subBaseOffset = rigidJointIdx + 1;
+    const isUpper = torsoRigIdx !== undefined && UPPER_SLOTS.has(slot);
+
+    // Posição no grafo glTF (diretamente relativa a rig:tronco para UPPER_SLOTS)
+    const gltfLocalPos: Vec3 = isUpper
+      ? [placed.socket[0] - torsoPos[0], placed.socket[1] - torsoPos[1], placed.socket[2] - torsoPos[2]]
+      : [...placed.socket];
+
+    // Posição na árvore cinemática Three.js espelhando viewport.ts
+    let simLocalPos: Vec3 = [placed.socket[0] - torsoPos[0], placed.socket[1] - torsoPos[1], placed.socket[2] - torsoPos[2]];
+    let simParentAnchor = torsoRigIdx !== undefined ? pelvisAnchor : simRoot;
+    if (slot === 'cabeca') {
+      simLocalPos = [0, 0, 0];
+      simParentAnchor = chestAnchor;
+    } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
+      simLocalPos = [placed.socket[0] - chestWorld[0], placed.socket[1] - chestWorld[1], placed.socket[2] - chestWorld[2]];
+      simParentAnchor = chestAnchor;
+    } else if (slot === 'acessorio') {
+      simLocalPos = [placed.socket[0] - dorsalWorld[0], placed.socket[1] - dorsalWorld[1], placed.socket[2] - dorsalWorld[2]];
+      simParentAnchor = dorsalAnchor;
+    }
+
+    let subSkeleton: THREE.Skeleton | undefined;
+    let skinSpec: SkinBindSpec | undefined;
+
+    if (slot === 'tronco') {
+      createBoneHolder(simParentAnchor, simLocalPos, placed.rotation, placed.scale, slot, torsoBones.root);
+      subSkeleton = torsoBones.skeleton;
+      skinSpec = {
+        baseJointOffset: subBaseOffset,
+        boneCount: torsoBones.skeleton.bones.length,
+        compute: (pos) => computeTorsoSkinWeights(pos, bodyPlan, segmentCount),
+      };
+    } else if (slot === 'bracoEsquerdo' || slot === 'bracoDireito') {
+      const isLeft = slot === 'bracoEsquerdo';
+      const armMode = isLeft ? rigCtx.leftArmMode : rigCtx.rightArmMode;
+      const bones = createArmBones(isLeft ? 'esquerda' : 'direita', armMode);
+      if (isLeft) armLBones = bones;
+      else armRBones = bones;
+      createBoneHolder(simParentAnchor, simLocalPos, placed.rotation, placed.scale, slot, bones.root);
+      subSkeleton = bones.skeleton;
+      skinSpec = {
+        baseJointOffset: subBaseOffset,
+        boneCount: bones.skeleton.bones.length,
+        compute: (pos) => computeArmSkinWeights(pos, armMode),
+      };
+    } else if (slot === 'pernaEsquerda' || slot === 'pernaDireita') {
+      const isLeft = slot === 'pernaEsquerda';
+      const sideSign: 1 | -1 = isLeft ? 1 : -1;
+      const allPos = mergeRegionPositions(placed.part.regions);
+      const bounds = computePositionsBounds(allPos, sideSign);
+      const bones = createLegBones(isLeft ? 'esquerda' : 'direita', locomotion, bounds, segmentCount);
+      const legHolder = createBoneHolder(simParentAnchor, simLocalPos, placed.rotation, placed.scale, slot, bones.root);
+      if (isLeft) {
+        legLBones = bones;
+        legHolderL = legHolder;
+        legScaleL = placed.scale;
       } else {
-        const diff: Vec3 = [
-          placed.socket[0] - torsoPos[0],
-          placed.socket[1] - torsoPos[1],
-          placed.socket[2] - torsoPos[2],
-        ];
-        localPos = rotateVecByQuat(diff, invTorsoQuat);
-        localQuat = mulQuat(invTorsoQuat, eulerXyzToQuat(placed.rotation));
-        localRotArg = [0, 0, 0];
+        legRBones = bones;
+        legHolderR = legHolder;
+        legScaleR = placed.scale;
+      }
+      subSkeleton = bones.skeleton;
+      skinSpec = {
+        baseJointOffset: subBaseOffset,
+        boneCount: bones.skeleton.bones.length,
+        compute: (pos, region) => computeLegSkinWeights(pos, locomotion, bounds, segmentCount, sideSign, region),
+      };
+    } else if (slot === 'acessorio' && Object.keys(placed.part.regions).length > 0) {
+      const backKind = MOTIFS[placed.part.recipe.familia].costas;
+      const isClassicScorpion = backKind === 'cauda_escorpiao';
+      const isClassicTail = backKind === 'cauda' || isClassicScorpion;
+      const isClassicWings =
+        backKind === 'asas_inseto' || backKind === 'asas_ave' || backKind === 'asas_morcego' || backKind === 'asas_dragao';
+      if (isClassicTail && !tailBones) {
+        const allPos = mergeRegionPositions(placed.part.regions);
+        const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isClassicScorpion);
+        const tBones = createTailBones(maxLength, tipDir, anchors);
+        tailBones = tBones;
+        createBoneHolder(simParentAnchor, simLocalPos, placed.rotation, placed.scale, 'acessorio_tail', tBones.root);
+        subSkeleton = tBones.skeleton;
+        skinSpec = {
+          baseJointOffset: subBaseOffset,
+          boneCount: tBones.skeleton.bones.length,
+          compute: (pos) => computeTailSkinWeights(pos, isClassicScorpion).weights,
+        };
+      } else if (isClassicWings && !wingBones) {
+        const wBones = createWingBones();
+        wingBones = wBones;
+        createBoneHolder(simParentAnchor, simLocalPos, placed.rotation, placed.scale, 'acessorio_wings', wBones.root);
+        subSkeleton = wBones.skeleton;
+        skinSpec = {
+          baseJointOffset: subBaseOffset,
+          boneCount: wBones.skeleton.bones.length,
+          compute: (pos) => computeWingSkinWeights(pos),
+        };
       }
     }
 
+    const localQuat = eulerXyzToQuat(placed.rotation);
     const { nodeIndex, eyeNodeIndex: foundEye } = partNode(
       writer,
-      `encaixe:${placed.slot}`,
-      localPos,
+      `encaixe:${slot}`,
+      gltfLocalPos,
       placed.part,
       placed.palette,
       placed.scale,
-      localRotArg,
-      placed.slot,
-      jointIdx,
+      placed.rotation,
+      slot,
+      rigidJointIdx,
       0,
-      brokenSlots.has(placed.slot),
+      brokenSlots.has(slot),
+      skinSpec,
     );
-    if (isUpper && placed.slot !== 'tronco') {
-      const node = writer.nodes[nodeIndex];
-      const isIdentityQ =
-        Math.abs(localQuat[0]) < 1e-6 &&
-        Math.abs(localQuat[1]) < 1e-6 &&
-        Math.abs(localQuat[2]) < 1e-6 &&
-        Math.abs(localQuat[3] - 1) < 1e-6;
-      if (node && !isIdentityQ) node.rotation = [...localQuat];
-    }
 
     if (foundEye !== undefined) eyeNodeIndex = foundEye;
-    if (placed.slot === 'tronco' && hasChestBadge) {
+    if (slot === 'tronco' && hasChestBadge) {
       const badgeIdx = addChestBadgeNode(
         writer,
         robot.appearance.decalque,
         robot.appearance.numeroPeito,
         placed.palette.placa,
         placed.palette.acento,
-        jointIdx,
+        rigidJointIdx,
         0,
         placed.scale,
       );
@@ -1177,39 +1385,77 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
     if (isUpper) torsoRigChildren.push(nodeIndex);
     else rootChildren.push(nodeIndex);
     jointNodes.push(nodeIndex);
-    slotNodeMap.set(placed.slot, {
+    pushIdentityIbm(ibmList);
+
+    if (subSkeleton && subSkeleton.bones.length > 0) {
+      const subRootBone = subSkeleton.bones[0]!;
+      const savedParent = subRootBone.parent;
+      const bindHost = new THREE.Group();
+      bindHost.add(subRootBone);
+      const boneRootNodes = appendThreeSkeleton(writer, subSkeleton, jointNodes, boneBindings, ibmList, bindHost);
+      if (savedParent) savedParent.add(subRootBone);
+      const pNode = writer.nodes[nodeIndex];
+      if (pNode && boneRootNodes.length > 0) {
+        pNode.children = [...(pNode.children ?? []), ...boneRootNodes];
+      }
+    }
+
+    slotNodeMap.set(slot, {
       nodeIndex,
-      basePos: localPos,
+      basePos: gltfLocalPos,
       baseQuat: localQuat,
       baseScale: placed.scale,
     });
   }
 
   for (const attach of robot.attachments) {
-    const jointIdx = jointNodes.length;
-    const mesh = addMesh(writer, `anexo:${attach.id}`, attach.regions, attach.palette, 'tronco', jointIdx);
-    const parentedToTorso = torsoRigIdx !== undefined;
-    let localPos: Vec3 = attach.position;
-    let localQuat = eulerXyzToQuat(attach.rotation);
-    if (parentedToTorso) {
-      const diff: Vec3 = [
-        attach.position[0] - torsoPos[0],
-        attach.position[1] - torsoPos[1],
-        attach.position[2] - torsoPos[2],
-      ];
-      localPos = rotateVecByQuat(diff, invTorsoQuat);
-      localQuat = mulQuat(invTorsoQuat, localQuat);
+    const rigidJointIdx = jointNodes.length;
+    const subBaseOffset = rigidJointIdx + 1;
+    const isTail = attach.id === 'tail';
+    const refWorld = isTail ? caudalWorld : dorsalWorld;
+    const simParentAnchor = torsoRigIdx !== undefined ? (isTail ? caudalAnchor : dorsalAnchor) : simRoot;
+    const simLocalPos: Vec3 = torsoRigIdx !== undefined
+      ? [attach.position[0] - refWorld[0], attach.position[1] - refWorld[1], attach.position[2] - refWorld[2]]
+      : [...attach.position];
+    const gltfLocalPos: Vec3 = torsoRigIdx !== undefined
+      ? [attach.position[0] - torsoPos[0], attach.position[1] - torsoPos[1], attach.position[2] - torsoPos[2]]
+      : [...attach.position];
+
+    let subSkeleton: THREE.Skeleton | undefined;
+    let skinSpec: SkinBindSpec | undefined;
+
+    if (attach.id === 'tail' && !tailBones) {
+      const isScorpionTail = custom.cauda.tipo === 'escorpiao';
+      const allPos = mergeRegionPositions(attach.regions);
+      const { maxLength, tipDir, anchors } = computeTailSkinWeights(allPos, isScorpionTail);
+      const tBones = createTailBones(maxLength, tipDir, anchors);
+      tailBones = tBones;
+      createBoneHolder(simParentAnchor, simLocalPos, attach.rotation, attach.scale, 'tail', tBones.root);
+      subSkeleton = tBones.skeleton;
+      skinSpec = {
+        baseJointOffset: subBaseOffset,
+        boneCount: tBones.skeleton.bones.length,
+        compute: (pos) => computeTailSkinWeights(pos, isScorpionTail).weights,
+      };
+    } else if (attach.id === 'wings' && !wingBones) {
+      const wBones = createWingBones();
+      wingBones = wBones;
+      createBoneHolder(simParentAnchor, simLocalPos, attach.rotation, attach.scale, 'wings', wBones.root);
+      subSkeleton = wBones.skeleton;
+      skinSpec = {
+        baseJointOffset: subBaseOffset,
+        boneCount: wBones.skeleton.bones.length,
+        compute: (pos) => computeWingSkinWeights(pos),
+      };
     }
-    const isIdentityQ =
-      Math.abs(localQuat[0]) < 1e-6 &&
-      Math.abs(localQuat[1]) < 1e-6 &&
-      Math.abs(localQuat[2]) < 1e-6 &&
-      Math.abs(localQuat[3] - 1) < 1e-6;
+
+    const mesh = addMesh(writer, `anexo:${attach.id}`, attach.regions, attach.palette, 'tronco', rigidJointIdx, skinSpec);
+    const hasRot = attach.rotation.some((v) => Math.abs(v) > 1e-6);
 
     const node: GltfNode = {
       name: `anexo:${attach.id}`,
-      translation: [...localPos],
-      ...(!isIdentityQ ? { rotation: [...localQuat] } : {}),
+      translation: [...gltfLocalPos],
+      ...(hasRot ? { rotation: eulerXyzToQuat(attach.rotation) } : {}),
       ...(attach.scale.some((v) => Math.abs(v - 1) > 1e-9) ? { scale: [...attach.scale] } : {}),
       extras: { socket: attach.socketId, triangulos: attach.triangleCount },
     };
@@ -1219,15 +1465,22 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
     }
     writer.nodes.push(node);
     const attachIdx = writer.nodes.length - 1;
-    if (parentedToTorso) torsoRigChildren.push(attachIdx);
+    if (torsoRigIdx !== undefined) torsoRigChildren.push(attachIdx);
     else rootChildren.push(attachIdx);
     jointNodes.push(attachIdx);
-    attachNodeMap.set(attach.id, {
-      nodeIndex: attachIdx,
-      basePos: localPos,
-      baseQuat: localQuat,
-      baseScale: attach.scale,
-    });
+    pushIdentityIbm(ibmList);
+
+    if (subSkeleton && subSkeleton.bones.length > 0) {
+      const subRootBone = subSkeleton.bones[0]!;
+      const savedParent = subRootBone.parent;
+      const bindHost = new THREE.Group();
+      bindHost.add(subRootBone);
+      const boneRootNodes = appendThreeSkeleton(writer, subSkeleton, jointNodes, boneBindings, ibmList, bindHost);
+      if (savedParent) savedParent.add(subRootBone);
+      if (boneRootNodes.length > 0) {
+        node.children = [...(node.children ?? []), ...boneRootNodes];
+      }
+    }
   }
 
   if (torsoRigIdx !== undefined) {
@@ -1235,7 +1488,7 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
     if (rigNode) rigNode.children = torsoRigChildren;
   }
 
-  // Nó raiz do robô (também raiz do esqueleto rígido)
+  // Nó raiz do robô (também raiz do esqueleto anatômico)
   writer.nodes.push({
     name: `robo:${robot.recipe.nome}`,
     children: rootChildren,
@@ -1243,14 +1496,9 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
   });
   const rootIdx = writer.nodes.length - 1;
 
-  // Matriz inversa de vínculo = identidade 4×4 por joint (cada peça é rígida no seu próprio espaço local).
   const ibm = new Float32Array(jointNodes.length * 16);
   for (let j = 0; j < jointNodes.length; j += 1) {
-    const o = j * 16;
-    ibm[o] = 1;
-    ibm[o + 5] = 1;
-    ibm[o + 10] = 1;
-    ibm[o + 15] = 1;
+    ibm.set(ibmList[j]!, j * 16);
   }
   const ibmAccessor = addFloatAccessor(writer, ibm, 'MAT4', jointNodes.length, false);
   writer.skins.push({
@@ -1260,9 +1508,101 @@ export function exportRobotGlb(robot: Robot, options: GlbOptions = {}): Uint8Arr
     inverseBindMatrices: ibmAccessor,
   });
 
-  // Clipes de animação glTF 2.0 (Caminhar, Respirar, Piscar, Combate + contextuais)
+  // Monta CharacterRig sintético idêntico ao viewport para amostrar curvas reais FK/IK
+  simRoot.updateMatrixWorld(true);
+  const restPelvisInv = new THREE.Matrix4().copy(pelvisAnchor.matrixWorld).invert();
+  const extractLegRoots = (bones?: ReturnType<typeof createLegBones>): readonly THREE.Vector3[] | undefined => {
+    if (!bones?.multiLegs || bones.multiLegs.length === 0) return undefined;
+    const v = new THREE.Vector3();
+    return bones.multiLegs.map((lb) => {
+      lb.getWorldPosition(v);
+      return v.clone().applyMatrix4(restPelvisInv);
+    });
+  };
+  const effLeft = rigCtx.leftArmMode;
+  const effRight = rigCtx.rightArmMode;
+  const leftHasFingers = effLeft === 'padrao' || effLeft === 'membro';
+  const rightHasFingers = effRight === 'padrao' || effRight === 'membro';
+  const fingerBoneCount = (armLBones && leftHasFingers ? 5 : 0) + (armRBones && rightHasFingers ? 5 : 0);
+  const pawBoneCount =
+    (legLBones ? 2 : 0) + (legRBones ? 2 : 0) + (armLBones && effLeft === 'pata' ? 2 : 0) + (armRBones && effRight === 'pata' ? 2 : 0);
+
+  const charRig: CharacterRig = {
+    root: simRoot,
+    pelvisAnchor,
+    chestAnchor,
+    dorsalAnchor,
+    caudalAnchor,
+    headAnchor,
+    dimensions: {
+      torsoRadius: 0.16,
+      torsoWidth: 0.22,
+      torsoDepth: 0.2,
+      headRadius: 0.15,
+      headHeight: 0.22,
+      headSnoutOffset: 0.08,
+      armRadiusL: 0.08,
+      armRadiusR: 0.08,
+      weaponReachL: 0.6,
+      weaponReachR: 0.6,
+      legRadius: 0.08,
+      wingSpan: 0.45,
+      hasBackPod: robot.attachments.some((a) => a.id === 'backPod'),
+      backPodRadius: 0.12,
+      hasTail: Boolean(tailBones),
+    },
+    torso: torsoBones,
+    ...(armLBones ? { armL: armLBones } : {}),
+    ...(armRBones ? { armR: armRBones } : {}),
+    ...(legLBones ? { legL: legLBones } : {}),
+    ...(legRBones ? { legR: legRBones } : {}),
+    ...(tailBones ? { tail: tailBones } : {}),
+    ...(wingBones ? { wings: wingBones } : {}),
+    boneCount: 2 + boneBindings.length,
+    fingerBoneCount,
+    tailBoneCount: tailBones ? 5 : 0,
+    pawBoneCount,
+    helperGroup: new THREE.Group(),
+    context: rigCtx,
+    availableAnimations: [],
+    basePelvisPos: new THREE.Vector3(torsoPos[0], torsoPos[1], torsoPos[2]),
+    baseChestPos: new THREE.Vector3(chestPos[0], chestPos[1], chestPos[2]),
+    baseDorsalPos: new THREE.Vector3(dorsalRelPelvis[0], dorsalRelPelvis[1], dorsalRelPelvis[2]),
+    baseCaudalPos: new THREE.Vector3(caudalRelPelvis[0], caudalRelPelvis[1], caudalRelPelvis[2]),
+    baseHeadRelChest: new THREE.Vector3(headRelChest[0], headRelChest[1], headRelChest[2]),
+    muzzleLocalL: new THREE.Vector3(0, -0.14, 0.14),
+    muzzleLocalR: new THREE.Vector3(0, -0.14, 0.14),
+    dorsalMuzzleLocal: new THREE.Vector3(0, 0.42, 0.28),
+    socketSync: {
+      restChestInv: new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.chest.matrixWorld).invert(),
+      restDorsalInv: new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.dorsalSocket.matrixWorld).invert(),
+      restCaudalInv: new THREE.Matrix4().copy(restPelvisInv).multiply(torsoBones.caudalSocket.matrixWorld).invert(),
+      torsoScale,
+      legScaleL,
+      legScaleR,
+      legHolderL,
+      legHolderR,
+      ...(torsoBones.segments
+        ? {
+            restSegmentsInv: torsoBones.segments.map((sb) =>
+              new THREE.Matrix4().copy(restPelvisInv).multiply(sb.matrixWorld).invert(),
+            ),
+          }
+        : {}),
+      ...(extractLegRoots(legLBones) ? { restLegRootPelvisL: extractLegRoots(legLBones) } : {}),
+      ...(extractLegRoots(legRBones) ? { restLegRootPelvisR: extractLegRoots(legRBones) } : {}),
+    },
+  };
+
   const caps = detectGlbCapabilities(robot);
-  buildRobotAnimations(writer, slotNodeMap, torsoRigEntry, attachNodeMap, caps, eyeNodeIndex);
+  buildRobotAnimationsFromEngine(writer, {
+    rig: charRig,
+    torsoRigEntry,
+    headEntry: slotNodeMap.get('cabeca'),
+    boneBindings,
+    eyeNodeIndex,
+    caps,
+  });
 
   return encode(writer, [rootIdx], { formato: 'robocraft-robo', versao: 3 });
 }

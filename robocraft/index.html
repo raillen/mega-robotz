@@ -43,7 +43,16 @@
         </div>
 
         <div class="topbar-right">
-          <div class="search-box" role="search">
+          <button
+            id="btn-search-mobile"
+            class="hdr-btn icon-only mobile-search-toggle"
+            type="button"
+            title="Pesquisar modelos, peças e opções"
+            aria-label="Abrir busca"
+            aria-expanded="false"
+            aria-controls="search-box"
+          ></button>
+          <div class="search-box" id="search-box" role="search">
             <span class="search-icon" id="search-icon" aria-hidden="true"></span>
             <input
               id="global-search"
@@ -51,18 +60,20 @@
               autocomplete="off"
               placeholder="Pesquisar modelos, peças, armas..."
               aria-label="Pesquisar modelos, peças, armas e opções"
+              aria-controls="search-results"
+              aria-autocomplete="list"
             />
             <kbd class="search-kbd" aria-hidden="true">Ctrl+K</kbd>
             <div class="search-dropdown" id="search-results" role="listbox" hidden></div>
           </div>
 
-          <button id="btn-reset-top" class="hdr-btn" type="button" title="Restaurar robô padrão">
+          <button id="btn-reset-top" class="hdr-btn" type="button" title="Restaurar robô padrão" aria-label="Restaurar robô padrão">
             <span class="hdr-btn-ico" data-ico="reset"></span>
             <span class="hdr-btn-lbl">Restaurar</span>
           </button>
-          <button id="btn-help" class="hdr-btn icon-only" type="button" title="Atalhos e ajuda (?)" aria-label="Ajuda"></button>
-          <button id="btn-theme" class="hdr-btn icon-only" type="button" title="Alternar tema claro / escuro" aria-label="Tema"></button>
-          <button id="btn-export-top" class="hdr-cta" type="button" title="Exportar modelo 3D em formato GLB">
+          <button id="btn-help" class="hdr-btn icon-only" type="button" title="Atalhos e ajuda (?)" aria-label="Ajuda e atalhos"></button>
+          <button id="btn-theme" class="hdr-btn icon-only" type="button" title="Alternar tema claro / escuro" aria-label="Alternar tema"></button>
+          <button id="btn-export-top" class="hdr-cta" type="button" title="Exportar modelo 3D em formato GLB" aria-label="Exportar modelo 3D GLB">
             <span class="hdr-btn-ico" data-ico="download"></span>
             <span>Exportar 3D</span>
           </button>
@@ -74,9 +85,9 @@
         <main class="stage" aria-label="Visualização 3D do robô">
           <div id="viewport" class="viewport"></div>
 
-          <!-- Barra flutuante central no topo do viewport (estilo VehicleCraft) -->
-          <div class="stage-top-bar" role="toolbar" aria-label="Ferramentas rápidas da cena">
-            <div class="vbar-group">
+          <!-- Barra flutuante central no topo do viewport agrupada por função -->
+          <div class="stage-top-bar" role="toolbar" aria-label="Edição, cena e área de trabalho">
+            <div class="vbar-group" role="group" aria-label="Edição e histórico">
               <button id="btn-undo" class="vbtn" type="button" title="Desfazer (Ctrl+Z)" aria-label="Desfazer"></button>
               <button id="btn-redo" class="vbtn" type="button" title="Refazer (Ctrl+Y)" aria-label="Refazer"></button>
               <div class="popover-anchor">
@@ -88,62 +99,80 @@
                   aria-label="Histórico de alterações"
                   aria-haspopup="menu"
                   aria-expanded="false"
+                  aria-controls="history-menu"
                 ></button>
                 <div class="popover down history-popover" id="history-menu" role="menu" hidden></div>
               </div>
             </div>
             <span class="vbar-sep" aria-hidden="true"></span>
-            <button id="btn-zen" class="vbtn text" type="button" title="Ocultar ou mostrar painel lateral" aria-pressed="false"></button>
-            <span class="vbar-sep" aria-hidden="true"></span>
-            <div class="popover-anchor">
-              <button
-                id="btn-shader"
-                class="vbtn text"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                title="Trocar shader em tempo real"
-              ></button>
-              <div class="popover down" id="shader-menu" role="menu" hidden></div>
+            <div class="vbar-group" role="group" aria-label="Renderização e áudio">
+              <div class="popover-anchor">
+                <button
+                  id="btn-shader"
+                  class="vbtn text"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="shader-menu"
+                  title="Trocar shader em tempo real (S)"
+                ></button>
+                <div class="popover down" id="shader-menu" role="menu" hidden></div>
+              </div>
+              <button id="btn-sound" class="vbtn" type="button" title="Ligar/desligar som procedural (M)" aria-label="Som procedural" aria-pressed="true"></button>
             </div>
-            <button id="btn-sound" class="vbtn" type="button" title="Ligar/desligar som procedural" aria-label="Som" aria-pressed="true"></button>
-            <button id="btn-rig-top" class="vbtn" type="button" title="Mostrar ou ocultar esqueleto (Rig)" aria-label="Esqueleto" aria-pressed="false"></button>
+            <span class="vbar-sep" aria-hidden="true"></span>
+            <button id="btn-zen" class="vbtn text" type="button" title="Ocultar ou mostrar painel lateral" aria-pressed="false"></button>
           </div>
 
           <!-- Bússola de câmera N / E / S / W no canto superior direito do viewport -->
           <div class="camera-compass" id="camera-compass" role="group" aria-label="Orientação da câmera">
-            <button type="button" class="compass-dir n" data-view="frente" title="Vista Frontal (N / Tecla 1)">N</button>
-            <button type="button" class="compass-dir e" data-view="lado" title="Vista Direita (E / Tecla 2)">E</button>
-            <button type="button" class="compass-dir s" data-view="tras" title="Vista Traseira (S / Tecla 4)">S</button>
-            <button type="button" class="compass-dir w" data-view="ladoEsq" title="Vista Esquerda (W / Tecla 5)">W</button>
+            <button type="button" class="compass-dir n" data-view="frente" title="Vista Frontal (N / Tecla 1)" aria-label="Vista Frontal (N)">N</button>
+            <button type="button" class="compass-dir e" data-view="lado" title="Vista Direita (E / Tecla 2)" aria-label="Vista Direita (E)">E</button>
+            <button type="button" class="compass-dir s" data-view="tras" title="Vista Traseira (S / Tecla 4)" aria-label="Vista Traseira (S)">S</button>
+            <button type="button" class="compass-dir w" data-view="ladoEsq" title="Vista Esquerda (W / Tecla 5)" aria-label="Vista Esquerda (W)">W</button>
             <button type="button" class="compass-center" data-view="iso" title="Vista Isométrica (Tecla 3)" aria-label="Vista Isométrica"></button>
           </div>
 
-          <!-- Barra inferior esquerda: Zoom, Enquadrar, Girar, Visuais, LOD -->
+          <!-- Barra inferior esquerda: Grupo Câmera + Grupo Inspeção 3D & LOD -->
           <div class="hud-bottom-left">
-            <div class="vbar" role="toolbar" aria-label="Controles de câmera e exibição">
-              <button class="vbtn" data-act="zoomOut" type="button" title="Afastar (-)" aria-label="Afastar"></button>
-              <button class="vbtn" data-act="zoomIn" type="button" title="Aproximar (+)" aria-label="Aproximar"></button>
-              <button class="vbtn" data-act="frame" type="button" title="Enquadrar robô (F)" aria-label="Enquadrar"></button>
-              <button class="vbtn" data-act="spin" type="button" title="Girar automaticamente (G)" aria-label="Girar" aria-pressed="false"></button>
-              <span class="vbar-sep" aria-hidden="true"></span>
-              <button class="vbtn" data-act="outline" type="button" title="Contorno cartoon (O)" aria-label="Contorno" aria-pressed="false"></button>
+            <div class="vbar camera-vbar" role="toolbar" aria-label="Controles de câmera">
+              <button class="vbtn" data-act="zoomOut" type="button" title="Afastar (-)" aria-label="Afastar câmera"></button>
+              <button class="vbtn" data-act="zoomIn" type="button" title="Aproximar (+)" aria-label="Aproximar câmera"></button>
+              <button class="vbtn" data-act="frame" type="button" title="Enquadrar robô (F)" aria-label="Enquadrar robô"></button>
+              <button class="vbtn hide-mobile-inline" data-act="spin" type="button" title="Girar automaticamente (G)" aria-label="Girar automaticamente" aria-pressed="false"></button>
+            </div>
+            <div class="vbar inspect-vbar" role="toolbar" aria-label="Inspeção 3D e nível de detalhe">
+              <button id="btn-rig-top" class="vbtn" type="button" title="Mostrar ou ocultar esqueleto (Rig · B)" aria-label="Mostrar esqueleto (Rig)" aria-pressed="false"></button>
+              <button class="vbtn" data-act="outline" type="button" title="Contorno cartoon (O)" aria-label="Contorno cartoon" aria-pressed="false"></button>
               <button class="vbtn" data-act="points" type="button" title="Pontos de encaixe" aria-label="Pontos de encaixe" aria-pressed="false"></button>
-              <button class="vbtn" data-act="boxes" type="button" title="Envelopes de encaixe" aria-label="Envelopes" aria-pressed="false"></button>
-              <span class="vbar-sep hide-xs" aria-hidden="true"></span>
-              <div class="lod-group hide-xs" id="lod-group" role="group" aria-label="Detalhe da malha"></div>
+              <button class="vbtn" data-act="boxes" type="button" title="Envelopes de encaixe" aria-label="Envelopes de encaixe" aria-pressed="false"></button>
+              <span class="vbar-sep" aria-hidden="true"></span>
+              <div class="lod-group" id="lod-group" role="group" aria-label="Detalhe da malha"></div>
+            </div>
+            <div class="popover-anchor mobile-inspect-anchor">
+              <button
+                id="btn-inspect-menu"
+                class="dock-btn inspect-mobile-btn"
+                type="button"
+                aria-label="Exibir opções 3D, giro e LOD"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="inspect-menu"
+                title="Opções de inspeção 3D, giro e LOD"
+              ></button>
+              <div class="popover up inspect-popover" id="inspect-menu" role="menu" hidden></div>
             </div>
           </div>
 
           <!-- Barra inferior direita: Ação ▾, Aleatório, Arquivo ▾ -->
-          <div class="hud-bottom-right">
+          <div class="hud-bottom-right" role="group" aria-label="Ações rápidas e exportação">
             <div class="popover-anchor">
-              <button id="btn-action" class="dock-btn" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+              <button id="btn-action" class="dock-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="action-menu"></button>
               <div class="popover up" id="action-menu" role="menu" hidden></div>
             </div>
-            <button id="btn-random" class="dock-btn" type="button" title="Gerar robô aleatório (R)"></button>
+            <button id="btn-random" class="dock-btn" type="button" title="Gerar robô aleatório (R)" aria-label="Gerar robô aleatório"></button>
             <div class="popover-anchor">
-              <button id="btn-file" class="dock-btn primary" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+              <button id="btn-file" class="dock-btn primary" type="button" aria-label="Arquivo e exportação" title="Arquivo e exportação" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu"></button>
               <div class="popover up" id="file-menu" role="menu" hidden></div>
             </div>
           </div>
@@ -170,7 +199,7 @@
           </div>
 
           <nav class="tab-bar" id="tab-bar" role="tablist" aria-label="Categorias de personalização"></nav>
-          <div class="panel-body" id="panel-body"></div>
+          <div class="panel-body" id="panel-body" role="tabpanel"></div>
         </aside>
       </div>
     </div>

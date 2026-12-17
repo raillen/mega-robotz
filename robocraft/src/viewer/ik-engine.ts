@@ -2630,18 +2630,19 @@ export function evaluateAndApplyAnimation(
     totalErr += centRes.err;
     footLockedL = centRes.lockedL;
     footLockedR = centRes.lockedR;
-  } else if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda') {
-    const suspSquat = clamp(-dynPelvisY * 1.4, -0.2, 0.35);
+  } else if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda' || ctx.locomotion === 'esteira') {
+    const isTread = ctx.locomotion === 'esteira';
+    const suspSquat = clamp(-dynPelvisY * (isTread ? 0.75 : 1.4), -0.18, 0.32);
     if (rig.legL) {
-      rig.legL.hip.rotation.x = clamp(-suspSquat * 0.65, -0.35, 0.35);
-      rig.legL.shin.rotation.x = clamp(suspSquat * 0.9, -0.25, 0.55);
+      rig.legL.hip.rotation.x = clamp(-suspSquat * (isTread ? 0.42 : 0.65), -0.35, 0.35);
+      rig.legL.shin.rotation.x = clamp(suspSquat * (isTread ? 0.55 : 0.9), -0.25, 0.55);
       rig.legL.foot.rotation.set(basePose.legL.wheelSpin ?? 0, 0, 0);
       activeChains += 1;
       footLockedL = plan.airHeight < 0.08;
     }
     if (rig.legR) {
-      rig.legR.hip.rotation.x = clamp(-suspSquat * 0.65, -0.35, 0.35);
-      rig.legR.shin.rotation.x = clamp(suspSquat * 0.9, -0.25, 0.55);
+      rig.legR.hip.rotation.x = clamp(-suspSquat * (isTread ? 0.42 : 0.65), -0.35, 0.35);
+      rig.legR.shin.rotation.x = clamp(suspSquat * (isTread ? 0.55 : 0.9), -0.25, 0.55);
       rig.legR.foot.rotation.set(basePose.legR.wheelSpin ?? 0, 0, 0);
       activeChains += 1;
       footLockedR = plan.airHeight < 0.08;

@@ -121,6 +121,7 @@ const brandMark = document.querySelector<HTMLElement>('.brand-mark');
 if (brandMark) brandMark.innerHTML = icon('robot', 18);
 
 el('search-icon').innerHTML = icon('search', 14);
+el('btn-search-mobile').innerHTML = icon('search', 16);
 for (const span of document.querySelectorAll<HTMLElement>('[data-ico]')) {
   const name = span.dataset['ico'] as Parameters<typeof icon>[0] | undefined;
   if (name) span.innerHTML = icon(name, 14);
@@ -325,7 +326,114 @@ shaderMenu.addEventListener('keydown', (event) => {
   }
 });
 
-// ---------- Barra inferior esquerda (Câmera + Visuais + LOD) ----------
+// ---------- Barra inferior esquerda (Câmera + Inspeção 3D + LOD + Menu Móvel) ----------
+const inspectButton = el('btn-inspect-menu');
+const inspectMenu = el('inspect-menu');
+
+function setInspectMenu(openMenu: boolean): void {
+  inspectMenu.hidden = !openMenu;
+  inspectButton.setAttribute('aria-expanded', String(openMenu));
+  if (openMenu) {
+    renderInspectMenu();
+    inspectMenu.querySelector<HTMLButtonElement>('button')?.focus();
+  }
+}
+
+function renderInspectMenu(): void {
+  const opts = viewport?.options();
+  const items: { label: string; active: boolean; ico: Parameters<typeof icon>[0]; onClick: () => void }[] = [
+    {
+      label: 'Girar automaticamente (G)',
+      active: viewport?.turntable() ?? false,
+      ico: 'rotate',
+      onClick: () => {
+        if (!viewport) return;
+        viewport.setTurntable(!viewport.turntable());
+        panel.render();
+      },
+    },
+    {
+      label: 'Esqueleto / Rig (B)',
+      active: viewport?.showSkeleton() ?? false,
+      ico: 'bone',
+      onClick: () => {
+        if (!viewport) return;
+        const next = !viewport.showSkeleton();
+        viewport.setShowSkeleton(next);
+        renderRigButton();
+        panel.render();
+      },
+    },
+    {
+      label: 'Contorno cartoon (O)',
+      active: opts?.contorno ?? false,
+      ico: 'outline',
+      onClick: () => viewport?.setOptions({ contorno: !viewport.options().contorno }),
+    },
+    {
+      label: 'Pontos de encaixe',
+      active: opts?.pontos ?? false,
+      ico: 'points',
+      onClick: () => viewport?.setOptions({ pontos: !viewport.options().pontos }),
+    },
+    {
+      label: 'Envelopes de encaixe',
+      active: opts?.envelopes ?? false,
+      ico: 'box',
+      onClick: () => viewport?.setOptions({ envelopes: !viewport.options().envelopes }),
+    },
+  ];
+
+  const menuNodes: HTMLElement[] = items.map((entry) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitemcheckbox');
+    btn.setAttribute('aria-checked', String(entry.active));
+    btn.className = `menu-item${entry.active ? ' on' : ''}`;
+    btn.innerHTML = `${icon(entry.ico, 15)}<span class="menu-text"><strong>${entry.label}</strong></span>${entry.active ? icon('check', 14) : ''}`;
+    btn.addEventListener('click', () => {
+      sound.playUiClick();
+      entry.onClick();
+      renderBottomLeftBar();
+      renderInspectMenu();
+    });
+    return btn;
+  });
+
+  const sep = document.createElement('div');
+  sep.className = 'menu-sep';
+
+  const lodRow = document.createElement('div');
+  lodRow.className = 'inspect-lod-bar';
+  lodRow.setAttribute('role', 'group');
+  lodRow.setAttribute('aria-label', 'Nível de detalhe (LOD)');
+  for (const n of [0, 1, 2] as const) {
+    const lb = document.createElement('button');
+    lb.type = 'button';
+    lb.className = `action-engine-btn${lod === n ? ' on' : ''}`;
+    lb.textContent = `LOD${n}`;
+    lb.setAttribute('aria-pressed', String(lod === n));
+    lb.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      sound.playUiClick();
+      lod = n;
+      refresh();
+      renderInspectMenu();
+    });
+    lodRow.append(lb);
+  }
+
+  inspectMenu.replaceChildren(...menuNodes, sep, lodRow);
+}
+
+inspectButton.addEventListener('click', () => setInspectMenu(inspectMenu.hidden !== false));
+inspectMenu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    setInspectMenu(false);
+    inspectButton.focus();
+  }
+});
+
 function renderBottomLeftBar(): void {
   const opts = viewport?.options();
   const stateMap: Record<string, boolean> = {
@@ -342,6 +450,15 @@ function renderBottomLeftBar(): void {
       btn.classList.toggle('on', on);
     }
   }
+
+  const activeOverlays =
+    Number(viewport?.turntable() ?? false) +
+    Number(viewport?.showSkeleton() ?? false) +
+    Number(opts?.contorno ?? false) +
+    Number(opts?.pontos ?? false) +
+    Number(opts?.envelopes ?? false);
+  inspectButton.innerHTML = `${icon('layers', 14)}<span>Exibir${activeOverlays > 0 ? ` (${activeOverlays})` : ''}</span>${icon('chevron', 13)}`;
+  if (!inspectMenu.hidden) renderInspectMenu();
 
   const lodGroup = el('lod-group');
   const lodButtons = ([0, 1, 2] as const).map((n) => {
@@ -769,7 +886,7 @@ function buildSearchIndex(): SearchEntry[] {
       run: () => {
         studio.dispatch({ type: 'peca.trocar', slot: 'cabeca', modelo: model.id });
         viewport?.focusPart('cabeca');
-        panel.setTab('cabeca');
+        panel.setTab('cabeca', 'cabeca-modelo');
         toast(`Cabeça equipada: ${model.nome}`);
       },
     });
@@ -779,12 +896,12 @@ function buildSearchIndex(): SearchEntry[] {
     list.push({
       title: `Arma Dorso: ${model.nome}`,
       sub: `${model.id} · categoria ${model.categoria}`,
-      category: 'Dorso',
+      category: 'Armas',
       keywords: `arma dorso mochila costas ${model.nome} ${model.id} ${model.categoria} ${model.familia}`,
       run: () => {
         studio.dispatch({ type: 'peca.trocar', slot: 'acessorio', modelo: model.id });
         viewport?.focusPart('dorso');
-        panel.setTab('corpo', 'corpo-peca-dorso');
+        panel.setTab('armas', 'armas-secundarias');
         toast(`Mochila equipada: ${model.nome}`);
       },
     });
@@ -815,7 +932,7 @@ function buildSearchIndex(): SearchEntry[] {
     list.push({
       title: `Pintura: ${patternLabels[pat]}`,
       sub: 'Aplicar padrão de pintura nas placas',
-      category: 'Pintura',
+      category: 'Visual',
       keywords: `pintura padrao atlas ${patternLabels[pat]} ${pat}`,
       run: () => {
         studio.dispatch({ type: 'pintura.padrao', padrao: pat });
@@ -828,7 +945,7 @@ function buildSearchIndex(): SearchEntry[] {
     list.push({
       title: `Decalque: ${dec}`,
       sub: 'Aplicar emblema no peito do robô',
-      category: 'Pintura',
+      category: 'Visual',
       keywords: `decalque emblema peito numero ${dec}`,
       run: () => {
         studio.dispatch({ type: 'emblema.definir', decalque: dec });
@@ -848,6 +965,13 @@ function buildSearchIndex(): SearchEntry[] {
   }
   list.push(
     {
+      title: 'Blindagem & Armação do chassi',
+      sub: 'Leve, média, pesada e reforços de placa',
+      category: 'Corpo',
+      keywords: 'blindagem chassi armacao leve media pesada placa',
+      run: () => panel.setTab('corpo', 'corpo-plano'),
+    },
+    {
       title: 'Anticolisão de membros',
       sub: 'Abrir controles de física e rig',
       category: 'Física',
@@ -855,18 +979,25 @@ function buildSearchIndex(): SearchEntry[] {
       run: () => panel.setTab('animacao', 'anim-fisica'),
     },
     {
+      title: 'Peso, Carga & Desempenho',
+      sub: 'Atributos RPG, carga por peça e perfil locomotor',
+      category: 'Sistema',
+      keywords: 'peso carga desempenho agilidade velocidade forca blindagem atributos',
+      run: () => panel.setTab('sistema', 'sistema-peso'),
+    },
+    {
       title: 'Desmontagem (Dismantle / Esqueleto Tinpet)',
       sub: 'Remover peças individualmente ou tudo até o esqueleto 3D',
-      category: 'Combate',
+      category: 'Sistema',
       keywords: 'desmontagem dismantle esqueleto tinpet drop remover pecas',
-      run: () => panel.setTab('animacao', 'anim-desmontagem'),
+      run: () => panel.setTab('sistema', 'sistema-desmontagem'),
     },
     {
       title: 'Dano em combate & Drop fiel',
       sub: 'Quebrar peças com faíscas e simular drop ×2',
-      category: 'Combate',
+      category: 'Sistema',
       keywords: 'dano quebrada faisca combate drop sorteio peca',
-      run: () => panel.setTab('animacao', 'anim-combate'),
+      run: () => panel.setTab('sistema', 'sistema-combate'),
     },
     {
       title: 'Favoritos salvos',
@@ -878,23 +1009,23 @@ function buildSearchIndex(): SearchEntry[] {
     {
       title: 'Material PBR & Desgaste',
       sub: 'Rugosidade, metalidade, brilho, ferrugem e mapas',
-      category: 'Pintura',
+      category: 'Visual',
       keywords: 'pbr rugosidade metalidade brilho ferrugem desgaste textura mapa',
       run: () => panel.setTab('pintura', 'pintura-pbr'),
     },
     {
       title: 'Partículas & VFX (Jatos, Armas, Passos)',
       sub: 'Personalize estilo, intensidade e cor das partículas 3D',
-      category: 'Animação',
+      category: 'Visual',
       keywords: 'vfx particulas jatos armas passos plasma fogo eletrico gelo toxina dourado',
-      run: () => panel.setTab('animacao', 'anim-vfx'),
+      run: () => panel.setTab('pintura', 'pintura-vfx'),
     },
     {
       title: 'Bateria & Energia (HUD Técnico)',
       sub: 'Capacidade Wh, consumo em Watts, autonomia e subsistemas',
-      category: 'Técnico',
+      category: 'Sistema',
       keywords: 'bateria energia consumo watts wh autonomia hud tecnico sobrecarga temperatura',
-      run: () => openInfoModal(),
+      run: () => panel.setTab('sistema', 'sistema-energia'),
     },
   );
   return list;
@@ -903,6 +1034,24 @@ function buildSearchIndex(): SearchEntry[] {
 const searchIndex = buildSearchIndex();
 const searchInput = el<HTMLInputElement>('global-search');
 const searchDropdown = el('search-results');
+const searchMobileBtn = el<HTMLButtonElement>('btn-search-mobile');
+const searchBoxEl = el('search-box');
+
+function setMobileSearchOpen(openSearch: boolean): void {
+  el('app').classList.toggle('search-open', openSearch);
+  searchMobileBtn.setAttribute('aria-expanded', String(openSearch));
+  if (openSearch) {
+    searchInput.focus();
+  } else {
+    searchDropdown.hidden = true;
+  }
+}
+
+searchMobileBtn.addEventListener('click', () => {
+  sound.playUiClick();
+  const isOpen = el('app').classList.contains('search-open');
+  setMobileSearchOpen(!isOpen);
+});
 
 function normalizeStr(s: string): string {
   return s
@@ -934,6 +1083,7 @@ function renderSearchResults(query: string): void {
       m.run();
       searchInput.value = '';
       searchDropdown.hidden = true;
+      setMobileSearchOpen(false);
     });
     return btn;
   });
@@ -947,6 +1097,7 @@ searchInput.addEventListener('focus', () => {
 searchInput.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     searchDropdown.hidden = true;
+    setMobileSearchOpen(false);
     searchInput.blur();
   } else if (event.key === 'Enter') {
     const first = searchDropdown.querySelector<HTMLButtonElement>('.search-item');
@@ -968,12 +1119,14 @@ function resetAllToDefault(): void {
   renderZenButton();
   searchInput.value = '';
   searchDropdown.hidden = true;
+  setMobileSearchOpen(false);
   helpBackdrop.hidden = true;
   infoBackdrop.hidden = true;
   setFileMenu(false);
   setShaderMenu(false);
   setActionMenu(false);
   setHistoryMenu(false);
+  setInspectMenu(false);
   panel.resetUiState();
   studio.dispatch({ type: 'robo.restaurar' });
   if (viewport) {
@@ -987,7 +1140,7 @@ function resetAllToDefault(): void {
     viewport.setAnimSpeed(1.0);
     viewport.setWind(1.0);
     viewport.setTurntable(false);
-    viewport.setSelfCollision(true);
+    viewport.setSelfCollision(false);
     viewport.setShowSkeleton(false);
     viewport.setDismantlePickMode(false);
     viewport.resetDismantle();
@@ -1142,7 +1295,15 @@ document.addEventListener('click', (event) => {
   if (!shaderMenu.hidden && !shaderMenu.contains(target) && !shaderButton.contains(target)) setShaderMenu(false);
   if (!actionMenu.hidden && !actionMenu.contains(target) && !actionButton.contains(target)) setActionMenu(false);
   if (!historyMenu.hidden && !historyMenu.contains(target) && !historyButton.contains(target)) setHistoryMenu(false);
+  if (!inspectMenu.hidden && !inspectMenu.contains(target) && !inspectButton.contains(target)) setInspectMenu(false);
   if (!searchDropdown.hidden && !searchDropdown.contains(target) && target !== searchInput) searchDropdown.hidden = true;
+  if (
+    el('app').classList.contains('search-open') &&
+    !searchBoxEl.contains(target) &&
+    !searchMobileBtn.contains(target)
+  ) {
+    setMobileSearchOpen(false);
+  }
 });
 
 // ---------- Atalhos de teclado ----------
@@ -1152,6 +1313,7 @@ document.addEventListener('keydown', (event) => {
 
   if (mod && key === 'k') {
     event.preventDefault();
+    setMobileSearchOpen(true);
     searchInput.focus();
     searchInput.select();
     return;
@@ -1164,6 +1326,8 @@ document.addEventListener('keydown', (event) => {
     setShaderMenu(false);
     setActionMenu(false);
     setHistoryMenu(false);
+    setInspectMenu(false);
+    setMobileSearchOpen(false);
     searchDropdown.hidden = true;
     return;
   }
@@ -1247,8 +1411,9 @@ const panel = createPanel(el('side-panel'), studio, toast, {
   setShowSkeleton: (on: boolean) => {
     viewport?.setShowSkeleton(on);
     renderRigButton();
+    renderBottomLeftBar();
   },
-  getSelfCollision: () => viewport?.selfCollision() ?? true,
+  getSelfCollision: () => viewport?.selfCollision() ?? false,
   setSelfCollision: (on: boolean) => viewport?.setSelfCollision(on),
   getTurntable: () => viewport?.turntable() ?? false,
   setTurntable: (on: boolean) => {
@@ -1280,7 +1445,7 @@ const panel = createPanel(el('side-panel'), studio, toast, {
 });
 
 viewport?.onDismantleChange(() => {
-  if (panel.getTab() === 'animacao') panel.render();
+  if (panel.getTab() === 'sistema') panel.render();
 });
 
 // Delegação de som sutil de hover (Web Audio) para botões e cards interativos
@@ -1344,7 +1509,7 @@ function refresh(): void {
     viewport?.setSelfCollision(on);
     panel.render();
   },
-  selfCollision: () => viewport?.selfCollision() ?? true,
+  selfCollision: () => viewport?.selfCollision() ?? false,
   setZen: (on: boolean) => {
     zenMode = on;
     renderZenButton();

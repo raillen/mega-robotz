@@ -949,7 +949,7 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   let animSpeed = 1.0;
   let windStrength = 1.0;
   let showSkeleton = false;
-  let selfCollisionEnabled = true;
+  let selfCollisionEnabled = false;
   let selfCollisionState = createSelfCollisionState();
 
   // Marcadores visuais dos alvos IK (exibidos quando Esqueleto + Motor IK estão ativos)
@@ -976,6 +976,14 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
   let currentRig: CharacterRig | null = null;
   let currentOverlay: SkeletonOverlay | null = null;
   let liveCapes: LiveCapeCloth[] = [];
+  let liveTreads: {
+    readonly slot: 'pernaEsquerda' | 'pernaDireita';
+    readonly isBroken: boolean;
+    readonly root: THREE.Group;
+    readonly footBone: THREE.Bone;
+    readonly update: (spinRad: number) => void;
+    readonly dispose: () => void;
+  }[] = [];
 
   // Memória de borda de disparo/golpe/pulo/passos/cauda/cabeça para eventos de VFX e Áudio
   let prevFireL = 0;
@@ -1193,6 +1201,8 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
     dorsalAnchorCursor = 0;
     for (const cape of liveCapes) cape.dispose();
     liveCapes = [];
+    for (const tread of liveTreads) tread.dispose();
+    liveTreads = [];
     disposeGroup(robotGroup);
     disposeGroup(rigOverlayRoot);
     slotNodes.clear();
@@ -1540,6 +1550,124 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
           if (!mesh || shouldSkipRegion(region)) continue;
           const weights = computeLegSkinWeights(mesh.positions, locomotion, bounds, segmentCount, sideSign, region);
           addSkinnedMesh(group, mesh, weights, bones.skeleton, legHolder, region, placed.palette[region], finish, pendingBind, pbrFor(region, slot), paintPattern, placed.palette.acento);
+        }
+
+        if (locomotion === 'esteira') {
+          let tMinX = Infinity;
+          let tMaxX = -Infinity;
+          let tMinZ = Infinity;
+          let tMaxZ = -Infinity;
+          let tMinY = Infinity;
+          let tMaxY = -Infinity;
+          for (let i = 0; i < allPos.length; i += 3) {
+            const x = allPos[i] ?? 0;
+            const y = allPos[i + 1] ?? 0;
+            const z = allPos[i + 2] ?? 0;
+            if (y <= bounds.minY + 0.275) {
+              if (x < tMinX) tMinX = x;
+              if (x > tMaxX) tMaxX = x;
+              if (y < tMinY) tMinY = y;
+              if (y > tMaxY) tMaxY = y;
+              if (z < tMinZ) tMinZ = z;
+              if (z > tMaxZ) tMaxZ = z;
+            }
+          }
+          const trackH = Number.isFinite(tMaxY) ? Math.max(0.2, Math.min(0.28, tMaxY - tMinY)) : 0.26;
+          const radius = trackH * 0.5;
+          const halfW = Number.isFinite(tMaxX) ? Math.min(0.082, Math.max(0.056, (tMaxX - tMinX) * 0.45)) : 0.068;
+          const zBack = Number.isFinite(tMinZ) ? tMinZ + radius : 0.008;
+          const zFront = Number.isFinite(tMaxZ) ? Math.max(zBack + 0.02, tMaxZ - radius) : 0.062;
+          const centerX = Number.isFinite(tMinX) ? (tMinX + tMaxX) * 0.5 - bones.shin.position.x : 0;
+          const centerY = (Number.isFinite(tMinY) ? tMinY + radius : -0.82) - bones.shin.position.y;
+          const zMid = (zFront + zBack) * 0.5;
+          const spanZ = Math.max(0.03, zFront - zBack);
+
+          const treadRoot = new THREE.Group();
+          treadRoot.name = `tread_animator_${slot}`;
+          bones.shin.add(treadRoot);
+
+          const cleatGeo = new THREE.BoxGeometry(halfW * 1.9, 0.014, 0.024);
+          const hubBoltGeo = new THREE.BoxGeometry(0.014, radius * 0.62, 0.014);
+          const hubCrossGeo = new THREE.BoxGeometry(0.014, 0.014, radius * 0.62);
+          const cleatMat = shaders.get('junta', placed.palette.junta, finish, options.estilo, pbrFor('junta', slot), paintPattern, placed.palette.acento);
+          const hubMat = shaders.get('acento', placed.palette.acento, finish, options.estilo, pbrFor('acento', slot), paintPattern, placed.palette.acento);
+
+          const wheelHubs: THREE.Group[] = [];
+          for (let wi = 0; wi < 4; wi += 1) {
+            const wz = zBack + (spanZ * wi) / 3;
+            for (const s of [-1, 1]) {
+              const hub = new THREE.Group();
+              hub.position.set(centerX + s * (halfW + 0.001), centerY, wz);
+              const b1 = new THREE.Mesh(hubBoltGeo, hubMat);
+              const b2 = new THREE.Mesh(hubCrossGeo, hubMat);
+              hub.add(b1, b2);
+              treadRoot.add(hub);
+              wheelHubs.push(hub);
+            }
+          }
+
+          const cleats: THREE.Mesh[] = [];
+          const cleatCount = 12;
+          const cleatR = radius + 0.003;
+          const perimeter = 2 * spanZ + 2 * Math.PI * cleatR;
+          for (let ci = 0; ci < cleatCount; ci += 1) {
+            const m = new THREE.Mesh(cleatGeo, cleatMat);
+            treadRoot.add(m);
+            cleats.push(m);
+          }
+
+          const updateTread = (spinRad: number): void => {
+            for (const hub of wheelHubs) hub.rotation.x = spinRad;
+            const travel = spinRad * cleatR;
+            for (let ci = 0; ci < cleats.length; ci += 1) {
+              const rawU = ((ci / cleatCount) * perimeter + travel) % perimeter;
+              const u = rawU < 0 ? rawU + perimeter : rawU;
+              let py = centerY;
+              let pz = zMid;
+              let rx = 0;
+              if (u < spanZ) {
+                // Topo avançando para +Z
+                pz = zBack + u;
+                py = centerY + cleatR;
+                rx = 0;
+              } else if (u < spanZ + Math.PI * cleatR) {
+                // Arco dianteiro descendo em +Z
+                const a = (u - spanZ) / cleatR;
+                pz = zFront + Math.sin(a) * cleatR;
+                py = centerY + Math.cos(a) * cleatR;
+                rx = a;
+              } else if (u < 2 * spanZ + Math.PI * cleatR) {
+                // Base retornando para -Z
+                const d = u - (spanZ + Math.PI * cleatR);
+                pz = zFront - d;
+                py = centerY - cleatR;
+                rx = Math.PI;
+              } else {
+                // Arco traseiro subindo em -Z
+                const a = (u - (2 * spanZ + Math.PI * cleatR)) / cleatR;
+                pz = zBack - Math.sin(a) * cleatR;
+                py = centerY - Math.cos(a) * cleatR;
+                rx = Math.PI + a;
+              }
+              const cm = cleats[ci]!;
+              cm.position.set(centerX, py, pz);
+              cm.rotation.set(rx, 0, 0);
+            }
+          };
+          updateTread(0);
+
+          liveTreads.push({
+            slot,
+            isBroken,
+            root: treadRoot,
+            footBone: bones.foot,
+            update: updateTread,
+            dispose: () => {
+              cleatGeo.dispose();
+              hubBoltGeo.dispose();
+              hubCrossGeo.dispose();
+            },
+          });
         }
       } else if (slot === 'acessorio') {
         if (Object.keys(placed.part.regions).length > 0) {
@@ -2065,6 +2193,14 @@ export function createViewport(container: HTMLElement, sound?: SoundEngine): Vie
 
       // Física de detecção e desvio de autocolisão entre membros (braços, pernas, tronco, cabeça, cauda, asas)
       resolveRigSelfCollisions(currentRig, selfCollisionState, dt, selfCollisionEnabled);
+
+      // Atualiza giro das lagartas e roletes para `esteira`
+      if (liveTreads.length > 0) {
+        for (const tread of liveTreads) {
+          tread.root.visible = !tread.isBroken && dismantleState.entries[tread.slot].phase === 'attached';
+          tread.update(tread.footBone.rotation.x);
+        }
+      }
 
       // Física Verlet em tempo real nas capas (reage à gravidade + movimento do peito + fluxo de ar da corrida/pulo/vento!)
       if (liveCapes.length > 0) {

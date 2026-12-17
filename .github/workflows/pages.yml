@@ -1,15 +1,10 @@
 # Publica o visualizador do RoboCraft no GitHub Pages.
-# Roda a cada push em main/master que mexa em robocraft/ ou dependências, ou à mão pela aba Actions.
+# Roda a cada push em main/master, ou manualmente pela aba Actions.
 name: GitHub Pages
 
 on:
   push:
     branches: [main, master]
-    paths:
-      - "robocraft/**"
-      - "package.json"
-      - "bun.lock"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -45,15 +40,22 @@ jobs:
           fi
 
       # Os testes rodam antes; se algum falhar, nada é publicado.
-      - name: Run tests
-        run: npm test --workspace=robocraft
+      - name: Typecheck and Run tests
+        run: |
+          npm run typecheck --workspace=robocraft
+          npm test --workspace=robocraft
 
-      # O vite.config.ts usa base './', então o site funciona em /mega-robotz/.
+      # O vite.config.ts usa base './', então o site funciona em subcaminhos do GitHub Pages.
       - name: Build RoboCraft Studio
         run: npm run build --workspace=robocraft
 
+      - name: Ensure .nojekyll in dist
+        run: touch robocraft/dist/.nojekyll
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

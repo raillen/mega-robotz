@@ -3,6 +3,7 @@
 
 import { GEOMETRY_EPSILON, type Bounds, type MeshData, type Vec3 } from '../../model/contract.ts';
 import { pushLoft, type LoftFrame, type LoftRing } from './loft.ts';
+import { optimizeMeshData } from './mesh-pipeline.ts';
 
 export type Axis = 'x' | 'y' | 'z';
 
@@ -439,12 +440,12 @@ export function pushBand(builder: MeshBuilder, center: Vec3, radius: number, len
 
 
 export function finalizeMesh(builder: MeshBuilder): MeshData {
-  return {
+  return optimizeMeshData({
     positions: Float32Array.from(builder.positions),
     normals: Float32Array.from(builder.normals),
     uvs: Float32Array.from(builder.uvs),
     indices: Uint32Array.from(builder.indices),
-  };
+  }).mesh;
 }
 
 export function triangleCount(mesh: MeshData): number {

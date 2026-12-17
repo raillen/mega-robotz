@@ -151,7 +151,7 @@ import {
   wingArt,
 } from './visual-cards.ts';
 
-export type TabId = 'modelos' | 'corpo' | 'cabeca' | 'armas' | 'pintura' | 'animacao';
+export type TabId = 'modelos' | 'corpo' | 'cabeca' | 'armas' | 'pintura' | 'animacao' | 'sistema';
 type ModelFilterId = 'todos' | 'animais' | 'multipiernas' | 'combate' | 'classicos';
 
 const MODEL_FILTERS: readonly { id: ModelFilterId; label: string }[] = [
@@ -186,8 +186,9 @@ const TABS: readonly { id: TabId; label: string; icon: Parameters<typeof icon>[0
   { id: 'corpo', label: 'Corpo', icon: 'body' },
   { id: 'cabeca', label: 'Cabeça', icon: 'head' },
   { id: 'armas', label: 'Armas', icon: 'sword' },
-  { id: 'pintura', label: 'Pintura', icon: 'palette' },
+  { id: 'pintura', label: 'Visual', icon: 'palette' },
   { id: 'animacao', label: 'Animação', icon: 'play' },
+  { id: 'sistema', label: 'Sistema', icon: 'shield' },
 ];
 
 export const SLOT_LABELS: Readonly<Record<SlotId, string>> = {
@@ -429,8 +430,8 @@ export function createPanel(
   let tab: TabId = 'modelos';
   let modelFilter: ModelFilterId = 'todos';
   let activeArmSlot: 'bracoDireito' | 'bracoEsquerdo' = 'bracoDireito';
+  let activeSecondaryWeaponSlot: 'acessorio' | 'cabeca' = 'acessorio';
   const DEFAULT_OPEN_SECTIONS = [
-    'corpo-peso',
     'corpo-plano',
     'corpo-locomocao',
     'corpo-cauda',
@@ -441,12 +442,13 @@ export function createPanel(
     'pintura-cores',
     'pintura-padrao',
     'pintura-pbr',
+    'pintura-vfx',
     'anim-acoes',
-    'anim-desmontagem',
-    'anim-vfx',
-    'anim-energia',
-    'anim-combate',
     'anim-fisica',
+    'sistema-peso',
+    'sistema-energia',
+    'sistema-desmontagem',
+    'sistema-combate',
   ] as const;
   const open = new Set<string>(DEFAULT_OPEN_SECTIONS);
   let paintTarget: LootSlotId | 'robo' = 'robo';
@@ -973,7 +975,7 @@ export function createPanel(
     ];
   }
 
-  // ---------- 2. CORPO (Plano, Locomoção, Pés, Cauda, Asas, Dorso, Proporções & Peças 3D) ----------
+  // ---------- 2. CORPO (Plano & Chassi, Tronco, Locomoção, Dorso, Asas, Cauda & Proporções) ----------
   function renderCorpo(): HTMLElement[] {
     const state = studio.state();
     const robot = studio.robot();
@@ -1004,6 +1006,31 @@ export function createPanel(
           ),
         );
       }
+      items.push(
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Armação (Chassi)'),
+          segmented(
+            'Armação',
+            CHASSIS_IDS.map((id) => ({ value: id, label: CHASSIS[id].label.replace('Armação ', '') })),
+            state.recipe.chassi,
+            (chassi: ChassisId) => run({ type: 'robo.armacao', chassi }),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'field' },
+          h('span', { class: 'label' }, 'Blindagem do chassi'),
+          visualCardGrid<ArmorTier>(
+            'Blindagem do chassi',
+            ARMOR_TIERS.map((tier) => ({ value: tier, label: ARMOR_TIER_LABELS[tier], art: armorTierArt(tier) })),
+            tr.blindagem,
+            (blindagem) => patchCustom({ tronco: { blindagem } }),
+            2,
+          ),
+        ),
+      );
       return items;
     };
 
@@ -1063,117 +1090,35 @@ export function createPanel(
     const resetProps = h('button', { type: 'button', class: 'btn sm ghost' }, 'Tudo em 100%');
     resetProps.addEventListener('click', () => run({ type: 'proporcao.padrao' }));
 
-    const peso = robot.stats.peso;
-    const det = peso.detalhamento;
-    const attrs = peso.atributos;
-    const loadPct = Math.min(100, Math.round(det.razaoCarga * 100));
-
-    const weightContent = (): HTMLElement[] => {
-      const attrItems: readonly [string, number][] = [
-        ['Agilidade', attrs.agilidade],
-        ['Velocidade', attrs.velocidade],
-        ['Força', attrs.forca],
-        ['Blindagem (Tank)', attrs.blindagem],
-        ['Evasão', attrs.evasao],
-        ['Estabilidade', attrs.estabilidade],
-      ];
-
-      const attrGrid = h(
-        'div',
-        { class: 'attr-grid' },
-        ...attrItems.map(([label, val]) =>
-          h(
-            'div',
-            { class: 'attr-item' },
-            h('div', { class: 'attr-top' }, h('span', {}, label), h('strong', { class: 'mono' }, String(val))),
-            h('div', { class: 'attr-track' }, h('div', { class: 'attr-fill', style: `width:${val}%` })),
-          ),
-        ),
-      );
-
-      const vulns = peso.locomocaoSpec.vulnerabilidades;
-      const vulnText = vulns.length > 0 ? vulns.map((v) => VULNERABILITY_LABELS[v]).join(', ') : 'Nenhuma';
-
-      const breakdownGrid = h(
-        'div',
-        { class: 'mass-grid mono' },
-        h('span', {}, `Tronco ${det.troncoKg}kg`),
-        h('span', {}, `Cabeça ${det.cabecaKg}kg`),
-        h('span', {}, `Braços ${(det.bracoDireitoKg + det.bracoEsquerdoKg).toFixed(1)}kg`),
-        h('span', {}, `Pernas ${det.pernasKg}kg`),
-        h('span', {}, `Módulos ${det.modulosKg}kg`),
-        h('span', {}, `Mat. ×${det.fatorMaterial.toFixed(2)}`),
-      );
-
-      const fis = peso.fisica;
-      const dmgPct = Math.round(fis.damageReduction * 100);
-
-      return [
-        h(
-          'div',
-          { class: 'weight-summary-row' },
-          h('span', { class: `weight-badge ${peso.classePeso}` }, `${peso.classePesoSpec.nome} · ${peso.classePesoSpec.papel}`),
-          h('span', { class: 'mono weight-kg' }, `${det.totalKg.toFixed(1)} / ${det.capacidadeCargaKg} kg`),
-        ),
-        h(
-          'div',
-          { class: `weight-gauge ${peso.classePeso}${peso.sobrecarga ? ' overload' : ''}` },
-          h('div', { class: 'weight-gauge-fill', style: `width:${loadPct}%` }),
-        ),
-        h('p', { class: 'hint' }, `${peso.classePesoSpec.resumo}`),
-        h(
-          'div',
-          { class: 'field' },
-          h('span', { class: 'label' }, 'Blindagem do chassi'),
-          visualCardGrid<ArmorTier>(
-            'Blindagem do chassi',
-            ARMOR_TIERS.map((tier) => ({ value: tier, label: ARMOR_TIER_LABELS[tier], art: armorTierArt(tier) })),
-            tr.blindagem,
-            (blindagem) => patchCustom({ tronco: { blindagem } }),
-            2,
-          ),
-        ),
-        h(
-          'div',
-          { class: 'loco-profile-box' },
-          h('div', { class: 'loco-profile-row' }, h('span', {}, 'Classe locomotora'), h('strong', {}, `${peso.locomocaoSpec.nome} (${peso.locomocaoSpec.nomeEn})`)),
-          h('div', { class: 'loco-profile-row' }, h('span', {}, 'Terreno favorável'), h('strong', {}, peso.locomocaoSpec.terrenoFavoravel)),
-          h(
-            'div',
-            { class: 'loco-profile-row' },
-            h('span', {}, 'Vulnerabilidade'),
-            h('strong', { class: vulns.length > 0 ? 'vuln-text' : '' }, vulnText),
-          ),
-          h(
-            'div',
-            { class: 'loco-profile-row' },
-            h('span', {}, 'Física na animação'),
-            h(
-              'strong',
-              { class: `mono${peso.sobrecarga ? ' vuln-text' : ''}` },
-              `Vel\u00A0×${fis.animSpeedMultiplier.toFixed(2)} · Salto\u00A0×${fis.jumpHeightMultiplier.toFixed(2)} · Golpe\u00A0×${fis.meleeImpactMultiplier.toFixed(2)}`,
-            ),
-          ),
-          h(
-            'div',
-            { class: 'loco-profile-row' },
-            h('span', {}, 'Mitigação (Tank)'),
-            h('strong', { class: 'mono' }, `-${dmgPct}% dano recebido`),
-          ),
-        ),
-        attrGrid,
-        breakdownGrid,
-      ];
-    };
+    const chassisShort = CHASSIS[state.recipe.chassi].label.replace('Armação ', '');
 
     return [
       section(
-        'corpo-peso',
-        'Peso & Desempenho',
-        `${peso.classePesoSpec.nome} · ${det.totalKg.toFixed(0)}/${det.capacidadeCargaKg} kg · ${peso.locomocaoSpec.nome}`,
-        weightContent,
+        'corpo-plano',
+        'Plano corporal & Chassi',
+        `${BODY_PLAN_LABELS[tr.plano]} · ${chassisShort} · ${ARMOR_TIER_LABELS[tr.blindagem]}`,
+        planContent,
       ),
-      section('corpo-plano', 'Plano corporal', BODY_PLAN_LABELS[tr.plano], planContent),
+      section(
+        'corpo-tronco',
+        'Tronco, Ombros & Postura',
+        `Largura ${Math.round(tr.largura * 100)}% · Ombros ${Math.round(tr.aberturaOmbros * 100)}%`,
+        () => [
+          makeSlider('Largura do tronco', tr.largura, 0.45, 1.6, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { largura: v } }, 'tr-w')),
+          makeSlider('Abertura dos ombros', tr.aberturaOmbros, 0.42, 1.5, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaOmbros: v } }, 'tr-sh')),
+          makeSlider('Ângulo dos ombros', tr.anguloOmbros, -20, 35, 1, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`, (v) => patchCustom({ tronco: { anguloOmbros: v } }, 'tr-ang')),
+          makeSlider('Altura dos ombros', tr.alturaOmbros, -0.12, 0.12, 0.01, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`, (v) => patchCustom({ tronco: { alturaOmbros: v } }, 'tr-hy')),
+          makeSlider('Profundidade', tr.profundidade, 0.55, 1.65, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { profundidade: v } }, 'tr-d')),
+          makeSlider('Inclinação da postura', tr.postura, -10, 45, 1, 0, (v) => `${Math.round(v)}°`, (v) => patchCustom({ tronco: { postura: v } }, 'tr-pos')),
+          makeSlider('Abertura dos quadris', tr.aberturaQuadris, 0.55, 1.45, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaQuadris: v } }, 'tr-hip')),
+        ],
+      ),
+      section(
+        'corpo-peca-tronco',
+        'Modelo 3D do tronco',
+        findModel(state.recipe.pecas.tronco.modelo)?.nome ?? state.recipe.pecas.tronco.modelo,
+        () => basePartPicker('tronco', 'Tronco'),
+      ),
       section(
         'corpo-locomocao',
         'Locomoção & Pés',
@@ -1181,92 +1126,14 @@ export function createPanel(
         locoContent,
       ),
       section(
-        'corpo-cauda',
-        'Cauda pélvica',
-        `${TAIL_TYPE_LABELS[custom.cauda.tipo]} · ${Math.round(custom.cauda.comprimento * 100)}%`,
-        () => [
-          visualCardGrid<TailType>(
-            'Tipo de cauda',
-            TAIL_TYPES.map((t) => ({ value: t, label: TAIL_TYPE_LABELS[t], art: tailArt(t) })),
-            custom.cauda.tipo,
-            (tipo) => patchCustom({ cauda: { tipo } }),
-          ),
-          makeSlider(
-            'Comprimento da cauda',
-            custom.cauda.comprimento,
-            0.5,
-            1.8,
-            0.05,
-            1,
-            (v) => `${Math.round(v * 100)}%`,
-            (v) => patchCustom({ cauda: { comprimento: v } }, 'tail-len'),
-          ),
-          makeSlider(
-            'Curvatura',
-            custom.cauda.curva,
-            -1,
-            1,
-            0.05,
-            0,
-            (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`,
-            (v) => patchCustom({ cauda: { curva: v } }, 'tail-cur'),
-          ),
-          makeSlider(
-            'Espessura da cauda',
-            custom.cauda.espessura,
-            0.7,
-            1.4,
-            0.05,
-            1,
-            (v) => `${Math.round(v * 100)}%`,
-            (v) => patchCustom({ cauda: { espessura: v } }, 'tail-thick'),
-            'tail-thickness',
-          ),
-        ],
+        'corpo-peca-pernas',
+        'Modelo 3D das pernas',
+        findModel(state.recipe.pecas.pernaDireita.modelo)?.nome ?? state.recipe.pecas.pernaDireita.modelo,
+        () => basePartPicker('pernaDireita', 'Pernas'),
       ),
-      section('corpo-asas', 'Asas dorsais', WING_TYPE_LABELS[custom.asas.tipo], () => [
-        visualCardGrid<WingType>(
-          'Tipo de asa',
-          WING_TYPES.map((w) => ({ value: w, label: WING_TYPE_LABELS[w], art: wingArt(w) })),
-          custom.asas.tipo,
-          (tipo) => patchCustom({ asas: { tipo } }),
-        ),
-        makeSlider(
-          'Envergadura',
-          custom.asas.envergadura,
-          0.6,
-          1.8,
-          0.05,
-          1,
-          (v) => `${Math.round(v * 100)}%`,
-          (v) => patchCustom({ asas: { envergadura: v } }, 'wing-span'),
-        ),
-        makeSlider(
-          'Altura das asas',
-          custom.asas.altura,
-          -0.1,
-          0.14,
-          0.01,
-          0,
-          (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
-          (v) => patchCustom({ asas: { altura: v } }, 'wing-height'),
-          'wing-height',
-        ),
-        makeSlider(
-          'Inclinação das asas',
-          custom.asas.inclinacao,
-          -25,
-          30,
-          1,
-          0,
-          (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`,
-          (v) => patchCustom({ asas: { inclinacao: v } }, 'wing-pitch'),
-          'wing-pitch',
-        ),
-      ]),
       section(
         'corpo-dorso',
-        'Mochila, Canhão & Dorso',
+        'Dorso, Mochila & Capa',
         `${BACK_POD_LABELS[custom.dorso.tipo]} · ${Math.round(custom.dorso.escala * 100)}%`,
         () => [
           visualCardGrid<BackPodType>(
@@ -1333,32 +1200,97 @@ export function createPanel(
           h(
             'p',
             { class: 'hint' },
-            'Limites proporcionais seguros mantêm canhões, propulsores e mochilas sempre acoplados ao chassi sem colidir com a cabeça.',
+            'Limites proporcionais seguros mantêm canhões, propulsores, capa física (Verlet) e mochilas sempre acoplados ao chassi.',
           ),
         ],
       ),
       section(
-        'corpo-tronco',
-        'Tronco, Ombros & Postura',
-        `Largura ${Math.round(tr.largura * 100)}% · Ombros ${Math.round(tr.aberturaOmbros * 100)}%`,
+        'corpo-peca-dorso',
+        'Modelo 3D do dorso',
+        findModel(state.recipe.pecas.acessorio.modelo)?.nome ?? state.recipe.pecas.acessorio.modelo,
+        () => basePartPicker('acessorio', 'Dorso'),
+      ),
+      section('corpo-asas', 'Asas dorsais', WING_TYPE_LABELS[custom.asas.tipo], () => [
+        visualCardGrid<WingType>(
+          'Tipo de asa',
+          WING_TYPES.map((w) => ({ value: w, label: WING_TYPE_LABELS[w], art: wingArt(w) })),
+          custom.asas.tipo,
+          (tipo) => patchCustom({ asas: { tipo } }),
+        ),
+        makeSlider(
+          'Envergadura',
+          custom.asas.envergadura,
+          0.6,
+          1.8,
+          0.05,
+          1,
+          (v) => `${Math.round(v * 100)}%`,
+          (v) => patchCustom({ asas: { envergadura: v } }, 'wing-span'),
+        ),
+        makeSlider(
+          'Altura das asas',
+          custom.asas.altura,
+          -0.1,
+          0.14,
+          0.01,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`,
+          (v) => patchCustom({ asas: { altura: v } }, 'wing-height'),
+          'wing-height',
+        ),
+        makeSlider(
+          'Inclinação das asas',
+          custom.asas.inclinacao,
+          -25,
+          30,
+          1,
+          0,
+          (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`,
+          (v) => patchCustom({ asas: { inclinacao: v } }, 'wing-pitch'),
+          'wing-pitch',
+        ),
+      ]),
+      section(
+        'corpo-cauda',
+        'Cauda pélvica',
+        `${TAIL_TYPE_LABELS[custom.cauda.tipo]} · ${Math.round(custom.cauda.comprimento * 100)}%`,
         () => [
-          makeSlider('Largura do tronco', tr.largura, 0.45, 1.6, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { largura: v } }, 'tr-w')),
-          makeSlider('Abertura dos ombros', tr.aberturaOmbros, 0.42, 1.5, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaOmbros: v } }, 'tr-sh')),
-          makeSlider('Ângulo dos ombros', tr.anguloOmbros, -20, 35, 1, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)}°`, (v) => patchCustom({ tronco: { anguloOmbros: v } }, 'tr-ang')),
-          makeSlider('Altura dos ombros', tr.alturaOmbros, -0.12, 0.12, 0.01, 0, (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}cm`, (v) => patchCustom({ tronco: { alturaOmbros: v } }, 'tr-hy')),
-          makeSlider('Profundidade', tr.profundidade, 0.55, 1.65, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { profundidade: v } }, 'tr-d')),
-          makeSlider('Inclinação da postura', tr.postura, -10, 45, 1, 0, (v) => `${Math.round(v)}°`, (v) => patchCustom({ tronco: { postura: v } }, 'tr-pos')),
-          makeSlider('Abertura dos quadris', tr.aberturaQuadris, 0.55, 1.45, 0.02, 1, (v) => `${Math.round(v * 100)}%`, (v) => patchCustom({ tronco: { aberturaQuadris: v } }, 'tr-hip')),
-          h(
-            'div',
-            { class: 'field' },
-            h('span', { class: 'label' }, 'Armação (Chassi)'),
-            segmented(
-              'Armação',
-              CHASSIS_IDS.map((id) => ({ value: id, label: CHASSIS[id].label.replace('Armação ', '') })),
-              state.recipe.chassi,
-              (chassi: ChassisId) => run({ type: 'robo.armacao', chassi }),
-            ),
+          visualCardGrid<TailType>(
+            'Tipo de cauda',
+            TAIL_TYPES.map((t) => ({ value: t, label: TAIL_TYPE_LABELS[t], art: tailArt(t) })),
+            custom.cauda.tipo,
+            (tipo) => patchCustom({ cauda: { tipo } }),
+          ),
+          makeSlider(
+            'Comprimento da cauda',
+            custom.cauda.comprimento,
+            0.5,
+            1.8,
+            0.05,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { comprimento: v } }, 'tail-len'),
+          ),
+          makeSlider(
+            'Curvatura',
+            custom.cauda.curva,
+            -1,
+            1,
+            0.05,
+            0,
+            (v) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { curva: v } }, 'tail-cur'),
+          ),
+          makeSlider(
+            'Espessura da cauda',
+            custom.cauda.espessura,
+            0.7,
+            1.4,
+            0.05,
+            1,
+            (v) => `${Math.round(v * 100)}%`,
+            (v) => patchCustom({ cauda: { espessura: v } }, 'tail-thick'),
+            'tail-thickness',
           ),
         ],
       ),
@@ -1366,24 +1298,6 @@ export function createPanel(
         ...propRows,
         h('div', { class: 'row' }, randomizeProps, resetProps),
       ]),
-      section(
-        'corpo-peca-tronco',
-        'Modelo 3D do tronco',
-        findModel(state.recipe.pecas.tronco.modelo)?.nome ?? state.recipe.pecas.tronco.modelo,
-        () => basePartPicker('tronco', 'Tronco'),
-      ),
-      section(
-        'corpo-peca-pernas',
-        'Modelo 3D das pernas',
-        findModel(state.recipe.pecas.pernaDireita.modelo)?.nome ?? state.recipe.pecas.pernaDireita.modelo,
-        () => basePartPicker('pernaDireita', 'Pernas'),
-      ),
-      section(
-        'corpo-peca-dorso',
-        'Modelo 3D do dorso & armas dorsais',
-        findModel(state.recipe.pecas.acessorio.modelo)?.nome ?? state.recipe.pecas.acessorio.modelo,
-        () => basePartPicker('acessorio', 'Dorso'),
-      ),
     ];
   }
 
@@ -1611,12 +1525,39 @@ export function createPanel(
       );
     }
 
+    const secSlotLabel = activeSecondaryWeaponSlot === 'acessorio' ? 'Dorso' : 'Cabeça';
+    const secModelName =
+      findModel(state.recipe.pecas[activeSecondaryWeaponSlot].modelo)?.nome ??
+      state.recipe.pecas[activeSecondaryWeaponSlot].modelo;
+
     sections.push(
       section(
         'armas-modelo',
         `Modelo 3D base (${slotLabel})`,
         findModel(state.recipe.pecas[activeArmSlot].modelo)?.nome ?? state.recipe.pecas[activeArmSlot].modelo,
         () => basePartPicker(activeArmSlot, slotLabel),
+      ),
+      section(
+        'armas-secundarias',
+        'Armamento Dorsal & Cefálico',
+        `${secSlotLabel} · ${secModelName}`,
+        () => [
+          segmented<'acessorio' | 'cabeca'>(
+            'Encaixe secundário',
+            [
+              { value: 'acessorio', label: 'Dorso (Mochila / Canhões)' },
+              { value: 'cabeca', label: 'Cabeça (Capacete / Mira)' },
+            ],
+            activeSecondaryWeaponSlot,
+            (next) => {
+              sound?.playUiClick();
+              activeSecondaryWeaponSlot = next;
+              animControls?.focusPart?.(next === 'acessorio' ? 'dorso' : 'cabeca');
+              render();
+            },
+          ),
+          ...basePartPicker(activeSecondaryWeaponSlot, secSlotLabel),
+        ],
       ),
     );
 
@@ -1981,6 +1922,84 @@ export function createPanel(
 
     const patternBadgeSummary = `${PAINT_PATTERN_LABELS[appearance.padraoPintura]} · ${DECAL_LABELS[appearance.decalque]}${appearance.numeroPeito ? ` #${appearance.numeroPeito}` : ''}`;
 
+    // ---------- Partículas & VFX customizáveis (Jatos, Armas, Passos) ----------
+    const vfx = appearance.vfx;
+    const vfxCards: HTMLElement[] = VFX_CHANNELS.map((canal: VfxChannelId) => {
+      const cfg = vfx[canal];
+      const meta = VFX_STYLE_META[cfg.estilo];
+      const chLabel = VFX_CHANNEL_LABELS[canal].label;
+      const styleRow = h('div', { class: 'chips vfx-style-chips', role: 'radiogroup', 'aria-label': `Estilo de ${chLabel}` });
+      for (const estilo of VFX_STYLES) {
+        const active = cfg.estilo === estilo;
+        const sMeta = VFX_STYLE_META[estilo];
+        const chip = h(
+          'button',
+          {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': String(active),
+            class: `chip${active ? ' on' : ''}`,
+            'data-vfx-channel': canal,
+            'data-vfx-style': estilo,
+          },
+          sMeta.label,
+        );
+        chip.addEventListener('click', () => run({ type: 'vfx.definir', canal, patch: { estilo } }));
+        styleRow.append(chip);
+      }
+
+      const colorInput = h('input', {
+        type: 'color',
+        class: 'vfx-color-input',
+        value: cfg.cor ?? meta.primaryHex,
+        'aria-label': `Cor personalizada de ${chLabel}`,
+        'data-vfx-color': canal,
+      });
+      colorInput.addEventListener('input', () => {
+        run({ type: 'vfx.definir', canal, patch: { cor: colorInput.value } }, { mergeKey: `vfx:${canal}:cor` });
+      });
+
+      const clearColorBtn = h('button', { type: 'button', class: 'btn sm ghost' }, 'Auto');
+      clearColorBtn.disabled = !cfg.cor;
+      clearColorBtn.addEventListener('click', () => {
+        run({ type: 'vfx.definir', canal, patch: { limparCor: true } });
+      });
+
+      return h(
+        'div',
+        { class: 'vfx-card', 'data-vfx-card': canal },
+        h(
+          'div',
+          { class: 'vfx-card-head' },
+          h('strong', {}, chLabel),
+          h('span', { class: 'mono hint' }, `${meta.label} · ${cfg.intensidade.toFixed(1)}×`),
+        ),
+        styleRow,
+        makeSlider(
+          `Intensidade (${chLabel})`,
+          cfg.intensidade,
+          VFX_INTENSITY_RANGE[0],
+          VFX_INTENSITY_RANGE[1],
+          0.1,
+          1,
+          (v) => `${v.toFixed(1)}×`,
+          (v) => run({ type: 'vfx.definir', canal, patch: { intensidade: v } }, { mergeKey: `vfx:${canal}:int` }),
+          `vfx-${canal}-int`,
+        ),
+        h(
+          'div',
+          { class: 'vfx-color-row' },
+          h('span', { class: 'label' }, 'Cor personalizada'),
+          h('div', { class: 'vfx-color-actions' }, colorInput, clearColorBtn),
+        ),
+      );
+    });
+    const resetVfxBtn = h('button', { type: 'button', class: 'btn sm ghost', 'data-act': 'reset-vfx' }, 'Restaurar VFX padrão');
+    resetVfxBtn.addEventListener('click', () => {
+      run({ type: 'vfx.padrao' });
+      toast('Partículas de jatos, armas e passos restauradas ao padrão.');
+    });
+
     return [
       section('pintura-cores', 'Cores & Acabamento', `${targetLabel} · ${FINISH_LABELS[appearance.acabamento]}`, () => [
         h('div', { class: 'field' }, h('span', { class: 'label' }, 'Onde aplicar'), buildTargetChips('Alvo de pintura')),
@@ -2008,6 +2027,12 @@ export function createPanel(
             (modo) => run({ type: 'cores.modo', modo }),
           ),
         ),
+      ]),
+      section('pintura-paletas', 'Paletas prontas & de fábrica', `${PRESET_PALETTES.length + VISUAL_FAMILIES.length} esquemas`, () => [
+        h('span', { class: 'label' }, 'Paletas prontas'),
+        h('div', { class: 'palette-grid' }, ...PRESET_PALETTES.map((p) => paletteCard(p.nome, p.paleta, () => run({ type: 'cores.paleta', paleta: p.paleta, ...slotArg })))),
+        h('span', { class: 'label' }, 'Paletas de fábrica'),
+        h('div', { class: 'palette-grid' }, ...VISUAL_FAMILIES.map((f) => paletteCard(MOTIFS[f].nome, MOTIFS[f].paleta, () => run({ type: 'cores.paleta', paleta: MOTIFS[f].paleta, ...slotArg })))),
       ]),
       section('pintura-padrao', 'Padrão, Decalque & Número', patternBadgeSummary, () => [
         h(
@@ -2079,25 +2104,23 @@ export function createPanel(
           h('div', { class: 'field' }, h('span', { class: 'label' }, 'Trocar mapas PBR por canal (PNG, JPG, WebP)'), mapGrid),
         ],
       ),
-      section('pintura-paletas', 'Paletas prontas & de fábrica', `${PRESET_PALETTES.length + VISUAL_FAMILIES.length} esquemas`, () => [
-        h('span', { class: 'label' }, 'Paletas prontas'),
-        h('div', { class: 'palette-grid' }, ...PRESET_PALETTES.map((p) => paletteCard(p.nome, p.paleta, () => run({ type: 'cores.paleta', paleta: p.paleta, ...slotArg })))),
-        h('span', { class: 'label' }, 'Paletas de fábrica'),
-        h('div', { class: 'palette-grid' }, ...VISUAL_FAMILIES.map((f) => paletteCard(MOTIFS[f].nome, MOTIFS[f].paleta, () => run({ type: 'cores.paleta', paleta: MOTIFS[f].paleta, ...slotArg })))),
-      ]),
+      section(
+        'pintura-vfx',
+        'Partículas & VFX',
+        `Jatos: ${VFX_STYLE_META[vfx.jatos.estilo].label} · Armas: ${VFX_STYLE_META[vfx.armas.estilo].label} · Passos: ${VFX_STYLE_META[vfx.passos.estilo].label}`,
+        () => [...vfxCards, h('div', { class: 'row' }, resetVfxBtn)],
+      ),
     ];
   }
 
-  // ---------- 6. ANIMAÇÃO, RIG & FÍSICA DE ANTICOLISÃO ----------
+  // ---------- 6. ANIMAÇÃO & FÍSICA DO RIG ----------
   function renderAnimacao(): HTMLElement[] {
     const activeAnim: AnimationId = animControls?.getAnimation() ?? 'parado';
     const activeEngine: AnimationEngine = animControls?.getAnimEngine?.() ?? 'fk';
     const speed = animControls?.getSpeed() ?? 1.0;
     const wind = animControls?.getWind() ?? 1.0;
     const showSkel = animControls?.getShowSkeleton() ?? false;
-    const selfCol = animControls?.getSelfCollision() ?? true;
-    const turntable = animControls?.getTurntable() ?? false;
-    const soundOn = animControls?.getSoundEnabled() ?? true;
+    const selfCol = animControls?.getSelfCollision() ?? false;
     const stats = animControls?.rigStats() ?? null;
     const profile = resolveRobotAnimationProfile(studio.robot());
     const available: readonly AnimationOption[] =
@@ -2182,7 +2205,6 @@ export function createPanel(
       actionGrid.append(card);
     }
 
-    const hasCape = stats?.hasCapePhysics ?? false;
     const activeAvoidances = stats?.activeAvoidances ?? 0;
     const deflectionDeg = stats?.totalDeflectionDeg ?? 0;
 
@@ -2210,7 +2232,8 @@ export function createPanel(
       h('div', { class: 'rig-stat' }, h('span', {}, 'Cauda (vértebras)'), h('strong', { class: 'mono' }, String(stats?.tailBoneCount ?? 0))),
     );
 
-    const peso = studio.robot().stats.peso;
+    const currentRobot = studio.robot();
+    const peso = currentRobot.stats.peso;
     const fis = peso.fisica;
     const weightAnimBanner = h(
       'div',
@@ -2233,8 +2256,258 @@ export function createPanel(
       ),
     );
 
+    const asmPhys = currentRobot.assemblyPhysics;
+    const asmPhysBanner = h(
+      'div',
+      { class: 'loco-profile-box', 'data-assembly-physics': 'summary' },
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, 'Adaptação espacial (Montagem)'),
+        h(
+          'strong',
+          { class: 'mono' },
+          asmPhys.adaptations.length > 0
+            ? `${asmPhys.resolvedPairs.length} par(es) · ${asmPhys.adaptations.length} ajuste(s)`
+            : 'Espaçamento livre',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'loco-profile-row' },
+        h('span', {}, 'Penetração OBB residual'),
+        h('strong', { class: 'mono' }, `${(asmPhys.maxPenetrationAfter * 1000).toFixed(1)} mm`),
+      ),
+    );
+
     const profileSummary = `${stats?.profileLabel ?? profile.profileLabel} · ${available.length} ações`;
-    const brokenSlots = studio.robot().appearance.pecasQuebradas;
+
+    return [
+      section(
+        'anim-acoes',
+        'Animações biomecânicas',
+        `${activeEngine === 'ik' ? 'IK' : 'FK'} · ${activeMeta.label} · ${profileSummary}`,
+        () => [
+          engineSelector,
+          engineInfoBox,
+          actionGrid,
+          weightAnimBanner,
+          makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
+          makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
+        ],
+      ),
+      section(
+        'anim-fisica',
+        'Física, Anticolisão & Esqueleto',
+        selfCol ? 'Anticolisão ativa · Solver de cápsulas' : 'Anticolisão desativada por padrão',
+        () => [
+          toggleRow(
+            'Anticolisão de membros',
+            'Impede braços, pernas, cauda e asas de atravessarem o corpo',
+            selfCol,
+            (next) => {
+              animControls?.setSelfCollision(next);
+              toast(next ? 'Anticolisão de membros ativada.' : 'Anticolisão de membros desativada.');
+            },
+            'self-collision',
+          ),
+          collisionBanner,
+          asmPhysBanner,
+          toggleRow(
+            'Mostrar esqueleto (Rig)',
+            'Exibe ossos, juntas, dedos, tentáculos e vértebras no 3D',
+            showSkel,
+            (next) => animControls?.setShowSkeleton(next),
+            'skeleton',
+          ),
+          statGrid,
+        ],
+      ),
+    ];
+  }
+
+  // ---------- 7. SISTEMA (Peso, Energia, Desmontagem & Combate) ----------
+  function renderSistema(): HTMLElement[] {
+    const currentRobot = studio.robot();
+    const peso = currentRobot.stats.peso;
+    const det = peso.detalhamento;
+    const attrs = peso.atributos;
+    const fis = peso.fisica;
+    const loadPct = Math.min(100, Math.round(det.razaoCarga * 100));
+
+    const attrItems: readonly [string, number][] = [
+      ['Agilidade', attrs.agilidade],
+      ['Velocidade', attrs.velocidade],
+      ['Força', attrs.forca],
+      ['Blindagem (Tank)', attrs.blindagem],
+      ['Evasão', attrs.evasao],
+      ['Estabilidade', attrs.estabilidade],
+    ];
+
+    const attrGrid = h(
+      'div',
+      { class: 'attr-grid' },
+      ...attrItems.map(([label, val]) =>
+        h(
+          'div',
+          { class: 'attr-item' },
+          h('div', { class: 'attr-top' }, h('span', {}, label), h('strong', { class: 'mono' }, String(val))),
+          h('div', { class: 'attr-track' }, h('div', { class: 'attr-fill', style: `width:${val}%` })),
+        ),
+      ),
+    );
+
+    const vulns = peso.locomocaoSpec.vulnerabilidades;
+    const vulnText = vulns.length > 0 ? vulns.map((v) => VULNERABILITY_LABELS[v]).join(', ') : 'Nenhuma';
+
+    const breakdownGrid = h(
+      'div',
+      { class: 'mass-grid mono' },
+      h('span', {}, `Tronco ${det.troncoKg}kg`),
+      h('span', {}, `Cabeça ${det.cabecaKg}kg`),
+      h('span', {}, `Braços ${(det.bracoDireitoKg + det.bracoEsquerdoKg).toFixed(1)}kg`),
+      h('span', {}, `Pernas ${det.pernasKg}kg`),
+      h('span', {}, `Módulos ${det.modulosKg}kg`),
+      h('span', {}, `Mat. ×${det.fatorMaterial.toFixed(2)}`),
+    );
+    const dmgPct = Math.round(fis.damageReduction * 100);
+
+    // ---------- Painel de Bateria & Consumo de Energia (HUD Técnico) ----------
+    const energy = currentRobot.energy;
+    const batteryStateClass = energy.sobrecarga ? ' danger' : energy.reservaPct < 25 ? ' warn' : '';
+    const energySubs = h('div', { class: 'energy-sub-list' });
+    for (const sub of energy.subsistemas) {
+      const pct = Math.min(100, Math.round(sub.percentual));
+      const fill = h('div', { class: 'energy-sub-fill' });
+      fill.style.width = `${pct}%`;
+      energySubs.append(
+        h(
+          'div',
+          { class: 'energy-sub-row', title: sub.detalhe },
+          h('span', {}, sub.nome),
+          h('div', { class: 'energy-sub-bar' }, fill),
+          h('strong', { class: 'mono' }, `${sub.consumoW}W`),
+        ),
+      );
+    }
+    const batteryFill = h('div', { class: `battery-fill${batteryStateClass}` });
+    batteryFill.style.width = `${Math.max(4, Math.min(100, energy.reservaPct))}%`;
+
+    const openHudBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'open-tech-hud' },
+      h('span', { html: icon('layers', 13) }),
+      'Abrir HUD Técnico completo',
+    );
+    openHudBtn.addEventListener('click', () => {
+      sound?.playUiClick();
+      animControls?.openTechHud?.();
+    });
+
+    const energyHudBox = h(
+      'div',
+      { class: 'energy-hud', 'data-energy-hud': 'panel' },
+      h(
+        'div',
+        { class: 'energy-hud-head' },
+        h('span', {}, `Reserva de bateria · ${energy.reservaPct}%`),
+        h('span', { class: `energy-badge${batteryStateClass}` }, energy.eficienciaLabel),
+      ),
+      h('div', { class: 'battery-bar', role: 'progressbar', 'aria-valuenow': String(energy.reservaPct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, batteryFill),
+      h(
+        'div',
+        { class: 'energy-kpi-grid' },
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Capacidade'), h('strong', { class: 'mono' }, `${energy.capacidadeWh} Wh`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Consumo / Máx'), h('strong', { class: `mono${energy.sobrecarga ? ' vuln-text' : ''}` }, `${energy.consumoTotalW}/${energy.potenciaMaxW} W`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Autonomia'), h('strong', { class: 'mono' }, `${energy.autonomiaMinutos} min`)),
+        h('div', { class: 'energy-kpi' }, h('span', {}, 'Temp. · Recarga'), h('strong', { class: 'mono' }, `${energy.temperaturaC}°C · +${energy.taxaRecargaW}W`)),
+      ),
+      energySubs,
+      h('div', { class: 'row' }, openHudBtn),
+    );
+
+    // ---------- Desmontagem & Drop (Esqueleto Tinpet) ----------
+    const disSnap = animControls?.getDismantleSnapshot?.() ?? null;
+    const disPickOn = animControls?.getDismantlePickMode?.() ?? false;
+    const exposurePct = disSnap?.skeletonExposurePct ?? 0;
+    const presentParts = disSnap?.presentIds ?? [];
+    const removedSet = new Set<DismantlePartId>(disSnap?.removedIds ?? []);
+    const busySet = new Set<DismantlePartId>(disSnap?.busyIds ?? []);
+
+    const disProgressBar = h(
+      'div',
+      { class: 'energy-hud', 'data-dismantle-hud': 'panel' },
+      h(
+        'div',
+        { class: 'energy-hud-head' },
+        h('strong', {}, disSnap?.isBareSkeleton ? 'Esqueleto Tinpet 100% exposto' : 'Exposição do Esqueleto'),
+        h('span', { class: `energy-badge${disSnap?.isBareSkeleton ? ' warn' : ''}` }, `${exposurePct}%`),
+      ),
+      h(
+        'div',
+        {
+          class: 'battery-bar',
+          role: 'progressbar',
+          'aria-label': 'Exposição do esqueleto',
+          'aria-valuenow': String(exposurePct),
+          'aria-valuemin': '0',
+          'aria-valuemax': '100',
+        },
+        h('div', {
+          class: `battery-fill${disSnap?.isBareSkeleton ? ' warn' : ''}`,
+          style: `width:${Math.max(0, Math.min(100, exposurePct))}%`,
+        }),
+      ),
+    );
+
+    const disPartChips = h('div', { class: 'chips', 'data-dismantle-chips': 'true' });
+    for (const partId of presentParts) {
+      const isRemoved = removedSet.has(partId);
+      const isBusy = busySet.has(partId);
+      const label = DISMANTLE_PART_LABELS[partId] ?? partId;
+      const chip = h(
+        'button',
+        {
+          type: 'button',
+          class: `chip${isRemoved ? ' on' : ''}`,
+          'data-dismantle-part': partId,
+          'aria-pressed': String(isRemoved),
+          title: isRemoved ? `Remontar ${label}` : `Desmontar ${label}`,
+        },
+        `${isRemoved ? '+ ' : '× '}${label}${isBusy ? '…' : ''}`,
+      );
+      chip.addEventListener('click', () => {
+        const res = animControls?.toggleDismantlePart?.(partId);
+        if (res === 'detaching') toast(`Desmontando ${label}…`);
+        else if (res === 'reattaching') toast(`Remontando ${label}…`);
+      });
+      disPartChips.append(chip);
+    }
+
+    const dismantleAllBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm primary', 'data-act': 'dismantle-all' },
+      'Desmontar tudo (Esqueleto)',
+    );
+    dismantleAllBtn.disabled = Boolean(disSnap?.isBareSkeleton);
+    dismantleAllBtn.addEventListener('click', () => {
+      const n = animControls?.dismantleAll?.() ?? 0;
+      if (n > 0) toast(`Desmontando ${n} peça(s) até o esqueleto Tinpet!`);
+    });
+
+    const reattachAllBtn = h(
+      'button',
+      { type: 'button', class: 'btn sm ghost', 'data-act': 'reattach-all' },
+      'Remontar tudo',
+    );
+    reattachAllBtn.disabled = (disSnap?.removedIds.length ?? 0) === 0 && (disSnap?.busyIds.length ?? 0) === 0;
+    reattachAllBtn.addEventListener('click', () => {
+      const n = animControls?.reattachAll?.() ?? 0;
+      if (n > 0) toast(`Remontando ${n} peça(s)…`);
+    });
+
+    // ---------- Dano em Combate & Drop ----------
+    const brokenSlots = currentRobot.appearance.pecasQuebradas;
     const brokenSet = new Set(brokenSlots);
 
     const brokenChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Peças quebradas em combate' });
@@ -2331,259 +2604,64 @@ export function createPanel(
       );
     }
 
-    // ---------- Partículas & VFX customizáveis (Jatos, Armas, Passos) ----------
-    const currentRobot = studio.robot();
-    const vfx = currentRobot.appearance.vfx;
-    const vfxCards: HTMLElement[] = VFX_CHANNELS.map((canal: VfxChannelId) => {
-      const cfg = vfx[canal];
-      const meta = VFX_STYLE_META[cfg.estilo];
-      const chLabel = VFX_CHANNEL_LABELS[canal].label;
-      const styleRow = h('div', { class: 'chips vfx-style-chips', role: 'radiogroup', 'aria-label': `Estilo de ${chLabel}` });
-      for (const estilo of VFX_STYLES) {
-        const active = cfg.estilo === estilo;
-        const sMeta = VFX_STYLE_META[estilo];
-        const chip = h(
-          'button',
-          {
-            type: 'button',
-            role: 'radio',
-            'aria-checked': String(active),
-            class: `chip${active ? ' on' : ''}`,
-            'data-vfx-channel': canal,
-            'data-vfx-style': estilo,
-          },
-          sMeta.label,
-        );
-        chip.addEventListener('click', () => run({ type: 'vfx.definir', canal, patch: { estilo } }));
-        styleRow.append(chip);
-      }
-
-      const colorInput = h('input', {
-        type: 'color',
-        class: 'vfx-color-input',
-        value: cfg.cor ?? meta.primaryHex,
-        'aria-label': `Cor personalizada de ${chLabel}`,
-        'data-vfx-color': canal,
-      });
-      colorInput.addEventListener('input', () => {
-        run({ type: 'vfx.definir', canal, patch: { cor: colorInput.value } }, { mergeKey: `vfx:${canal}:cor` });
-      });
-
-      const clearColorBtn = h('button', { type: 'button', class: 'btn sm ghost' }, 'Auto');
-      clearColorBtn.disabled = !cfg.cor;
-      clearColorBtn.addEventListener('click', () => {
-        run({ type: 'vfx.definir', canal, patch: { limparCor: true } });
-      });
-
-      return h(
-        'div',
-        { class: 'vfx-card', 'data-vfx-card': canal },
-        h(
-          'div',
-          { class: 'vfx-card-head' },
-          h('strong', {}, chLabel),
-          h('span', { class: 'mono hint' }, `${meta.label} · ${cfg.intensidade.toFixed(1)}×`),
-        ),
-        styleRow,
-        makeSlider(
-          `Intensidade (${chLabel})`,
-          cfg.intensidade,
-          VFX_INTENSITY_RANGE[0],
-          VFX_INTENSITY_RANGE[1],
-          0.1,
-          1,
-          (v) => `${v.toFixed(1)}×`,
-          (v) => run({ type: 'vfx.definir', canal, patch: { intensidade: v } }, { mergeKey: `vfx:${canal}:int` }),
-          `vfx-${canal}-int`,
-        ),
-        h(
-          'div',
-          { class: 'vfx-color-row' },
-          h('span', { class: 'label' }, 'Cor personalizada'),
-          h('div', { class: 'vfx-color-actions' }, colorInput, clearColorBtn),
-        ),
-      );
-    });
-    const resetVfxBtn = h('button', { type: 'button', class: 'btn sm ghost', 'data-act': 'reset-vfx' }, 'Restaurar VFX padrão');
-    resetVfxBtn.addEventListener('click', () => {
-      run({ type: 'vfx.padrao' });
-      toast('Partículas de jatos, armas e passos restauradas ao padrão.');
-    });
-
-    // ---------- Painel de Bateria & Consumo de Energia (HUD Técnico) ----------
-    const energy = currentRobot.energy;
-    const batteryStateClass = energy.sobrecarga ? ' danger' : energy.reservaPct < 25 ? ' warn' : '';
-    const energySubs = h('div', { class: 'energy-sub-list' });
-    for (const sub of energy.subsistemas) {
-      const pct = Math.min(100, Math.round(sub.percentual));
-      const fill = h('div', { class: 'energy-sub-fill' });
-      fill.style.width = `${pct}%`;
-      energySubs.append(
-        h(
-          'div',
-          { class: 'energy-sub-row', title: sub.detalhe },
-          h('span', {}, sub.nome),
-          h('div', { class: 'energy-sub-bar' }, fill),
-          h('strong', { class: 'mono' }, `${sub.consumoW}W`),
-        ),
-      );
-    }
-    const batteryFill = h('div', { class: `battery-fill${batteryStateClass}` });
-    batteryFill.style.width = `${Math.max(4, Math.min(100, energy.reservaPct))}%`;
-
-    const openHudBtn = h(
-      'button',
-      { type: 'button', class: 'btn sm primary', 'data-act': 'open-tech-hud' },
-      h('span', { html: icon('layers', 13) }),
-      'Abrir HUD Técnico completo',
-    );
-    openHudBtn.addEventListener('click', () => {
-      sound?.playUiClick();
-      animControls?.openTechHud?.();
-    });
-
-    const energyHudBox = h(
-      'div',
-      { class: 'energy-hud', 'data-energy-hud': 'panel' },
-      h(
-        'div',
-        { class: 'energy-hud-head' },
-        h('span', {}, `Reserva de bateria · ${energy.reservaPct}%`),
-        h('span', { class: `energy-badge${batteryStateClass}` }, energy.eficienciaLabel),
-      ),
-      h('div', { class: 'battery-bar', role: 'progressbar', 'aria-valuenow': String(energy.reservaPct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, batteryFill),
-      h(
-        'div',
-        { class: 'energy-kpi-grid' },
-        h('div', { class: 'energy-kpi' }, h('span', {}, 'Capacidade'), h('strong', { class: 'mono' }, `${energy.capacidadeWh} Wh`)),
-        h('div', { class: 'energy-kpi' }, h('span', {}, 'Consumo / Máx'), h('strong', { class: `mono${energy.sobrecarga ? ' vuln-text' : ''}` }, `${energy.consumoTotalW}/${energy.potenciaMaxW} W`)),
-        h('div', { class: 'energy-kpi' }, h('span', {}, 'Autonomia'), h('strong', { class: 'mono' }, `${energy.autonomiaMinutos} min`)),
-        h('div', { class: 'energy-kpi' }, h('span', {}, 'Temp. · Recarga'), h('strong', { class: 'mono' }, `${energy.temperaturaC}°C · +${energy.taxaRecargaW}W`)),
-      ),
-      energySubs,
-      h('div', { class: 'row' }, openHudBtn),
-    );
-
-    const asmPhys = currentRobot.assemblyPhysics;
-    const asmPhysBanner = h(
-      'div',
-      { class: 'loco-profile-box', 'data-assembly-physics': 'summary' },
-      h(
-        'div',
-        { class: 'loco-profile-row' },
-        h('span', {}, 'Adaptação espacial (Montagem)'),
-        h(
-          'strong',
-          { class: 'mono' },
-          asmPhys.adaptations.length > 0
-            ? `${asmPhys.resolvedPairs.length} par(es) · ${asmPhys.adaptations.length} ajuste(s)`
-            : 'Espaçamento livre',
-        ),
-      ),
-      h(
-        'div',
-        { class: 'loco-profile-row' },
-        h('span', {}, 'Penetração OBB residual'),
-        h('strong', { class: 'mono' }, `${(asmPhys.maxPenetrationAfter * 1000).toFixed(1)} mm`),
-      ),
-    );
-
-    // ---------- Desmontagem & Drop (Esqueleto Tinpet) ----------
-    const disSnap = animControls?.getDismantleSnapshot?.() ?? null;
-    const disPickOn = animControls?.getDismantlePickMode?.() ?? false;
-    const exposurePct = disSnap?.skeletonExposurePct ?? 0;
-    const presentParts = disSnap?.presentIds ?? [];
-    const removedSet = new Set<DismantlePartId>(disSnap?.removedIds ?? []);
-    const busySet = new Set<DismantlePartId>(disSnap?.busyIds ?? []);
-
-    const disProgressBar = h(
-      'div',
-      { class: 'energy-hud', 'data-dismantle-hud': 'panel' },
-      h(
-        'div',
-        { class: 'energy-hud-head' },
-        h('strong', {}, disSnap?.isBareSkeleton ? 'Esqueleto Tinpet 100% exposto' : 'Exposição do Esqueleto'),
-        h('span', { class: `energy-badge${disSnap?.isBareSkeleton ? ' warn' : ''}` }, `${exposurePct}%`),
-      ),
-      h(
-        'div',
-        {
-          class: 'battery-bar',
-          role: 'progressbar',
-          'aria-label': 'Exposição do esqueleto',
-          'aria-valuenow': String(exposurePct),
-          'aria-valuemin': '0',
-          'aria-valuemax': '100',
-        },
-        h('div', {
-          class: `battery-fill${disSnap?.isBareSkeleton ? ' warn' : ''}`,
-          style: `width:${Math.max(0, Math.min(100, exposurePct))}%`,
-        }),
-      ),
-    );
-
-    const disPartChips = h('div', { class: 'chips', 'data-dismantle-chips': 'true' });
-    for (const partId of presentParts) {
-      const isRemoved = removedSet.has(partId);
-      const isBusy = busySet.has(partId);
-      const label = DISMANTLE_PART_LABELS[partId] ?? partId;
-      const chip = h(
-        'button',
-        {
-          type: 'button',
-          class: `chip${isRemoved ? ' on' : ''}`,
-          'data-dismantle-part': partId,
-          'aria-pressed': String(isRemoved),
-          title: isRemoved ? `Remontar ${label}` : `Desmontar ${label}`,
-        },
-        `${isRemoved ? '+ ' : '× '}${label}${isBusy ? '…' : ''}`,
-      );
-      chip.addEventListener('click', () => {
-        const res = animControls?.toggleDismantlePart?.(partId);
-        if (res === 'detaching') toast(`Desmontando ${label}…`);
-        else if (res === 'reattaching') toast(`Remontando ${label}…`);
-      });
-      disPartChips.append(chip);
-    }
-
-    const dismantleAllBtn = h(
-      'button',
-      { type: 'button', class: 'btn sm primary', 'data-act': 'dismantle-all' },
-      'Desmontar tudo (Esqueleto)',
-    );
-    dismantleAllBtn.disabled = Boolean(disSnap?.isBareSkeleton);
-    dismantleAllBtn.addEventListener('click', () => {
-      const n = animControls?.dismantleAll?.() ?? 0;
-      if (n > 0) toast(`Desmontando ${n} peça(s) até o esqueleto Tinpet!`);
-    });
-
-    const reattachAllBtn = h(
-      'button',
-      { type: 'button', class: 'btn sm ghost', 'data-act': 'reattach-all' },
-      'Remontar tudo',
-    );
-    reattachAllBtn.disabled = (disSnap?.removedIds.length ?? 0) === 0 && (disSnap?.busyIds.length ?? 0) === 0;
-    reattachAllBtn.addEventListener('click', () => {
-      const n = animControls?.reattachAll?.() ?? 0;
-      if (n > 0) toast(`Remontando ${n} peça(s)…`);
-    });
-
     return [
       section(
-        'anim-acoes',
-        'Animações biomecânicas',
-        `${activeEngine === 'ik' ? 'IK' : 'FK'} · ${activeMeta.label} · ${profileSummary}`,
+        'sistema-peso',
+        'Peso, Carga & Desempenho',
+        `${peso.classePesoSpec.nome} · ${det.totalKg.toFixed(0)}/${det.capacidadeCargaKg} kg · ${peso.locomocaoSpec.nome}`,
         () => [
-          engineSelector,
-          engineInfoBox,
-          actionGrid,
-          weightAnimBanner,
-          makeSlider('Velocidade da animação', speed, 0.25, 2.0, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v) => animControls?.setSpeed(v)),
-          makeSlider('Vento (capa física)', wind, 0, 2.5, 0.1, 1.0, (v) => `${Math.round(v * 100)}%`, (v) => animControls?.setWind(v)),
+          h(
+            'div',
+            { class: 'weight-summary-row' },
+            h('span', { class: `weight-badge ${peso.classePeso}` }, `${peso.classePesoSpec.nome} · ${peso.classePesoSpec.papel}`),
+            h('span', { class: 'mono weight-kg' }, `${det.totalKg.toFixed(1)} / ${det.capacidadeCargaKg} kg`),
+          ),
+          h(
+            'div',
+            { class: `weight-gauge ${peso.classePeso}${peso.sobrecarga ? ' overload' : ''}` },
+            h('div', { class: 'weight-gauge-fill', style: `width:${loadPct}%` }),
+          ),
+          h('p', { class: 'hint' }, `${peso.classePesoSpec.resumo}`),
+          h(
+            'div',
+            { class: 'loco-profile-box' },
+            h('div', { class: 'loco-profile-row' }, h('span', {}, 'Classe locomotora'), h('strong', {}, `${peso.locomocaoSpec.nome} (${peso.locomocaoSpec.nomeEn})`)),
+            h('div', { class: 'loco-profile-row' }, h('span', {}, 'Terreno favorável'), h('strong', {}, peso.locomocaoSpec.terrenoFavoravel)),
+            h(
+              'div',
+              { class: 'loco-profile-row' },
+              h('span', {}, 'Vulnerabilidade'),
+              h('strong', { class: vulns.length > 0 ? 'vuln-text' : '' }, vulnText),
+            ),
+            h(
+              'div',
+              { class: 'loco-profile-row' },
+              h('span', {}, 'Física na animação'),
+              h(
+                'strong',
+                { class: `mono${peso.sobrecarga ? ' vuln-text' : ''}` },
+                `Vel\u00A0×${fis.animSpeedMultiplier.toFixed(2)} · Salto\u00A0×${fis.jumpHeightMultiplier.toFixed(2)} · Golpe\u00A0×${fis.meleeImpactMultiplier.toFixed(2)}`,
+              ),
+            ),
+            h(
+              'div',
+              { class: 'loco-profile-row' },
+              h('span', {}, 'Mitigação (Tank)'),
+              h('strong', { class: 'mono' }, `-${dmgPct}% dano recebido`),
+            ),
+          ),
+          attrGrid,
+          breakdownGrid,
         ],
       ),
       section(
-        'anim-desmontagem',
+        'sistema-energia',
+        'Bateria & Energia (HUD Técnico)',
+        `${energy.reservaPct}% reserva · ${energy.consumoTotalW}/${energy.potenciaMaxW}W · ${energy.autonomiaMinutos} min`,
+        () => [energyHudBox],
+      ),
+      section(
+        'sistema-desmontagem',
         'Desmontagem & Drop (Esqueleto)',
         disSnap?.isBareSkeleton
           ? '100% Esqueleto Tinpet exposto'
@@ -2608,76 +2686,13 @@ export function createPanel(
         ],
       ),
       section(
-        'anim-vfx',
-        'Partículas & VFX',
-        `Jatos: ${VFX_STYLE_META[vfx.jatos.estilo].label} · Armas: ${VFX_STYLE_META[vfx.armas.estilo].label} · Passos: ${VFX_STYLE_META[vfx.passos.estilo].label}`,
-        () => [...vfxCards, h('div', { class: 'row' }, resetVfxBtn)],
-      ),
-      section(
-        'anim-energia',
-        'Bateria & Energia (HUD Técnico)',
-        `${energy.reservaPct}% reserva · ${energy.consumoTotalW}/${energy.potenciaMaxW}W · ${energy.autonomiaMinutos} min`,
-        () => [energyHudBox],
-      ),
-      section(
-        'anim-combate',
+        'sistema-combate',
         'Dano em Combate & Drop',
         brokenSlots.length > 0 ? `${brokenSlots.length} peça(s) quebrada(s) · faíscas ativas` : 'Intacto · Simule dano e drop',
         () => [
           h('div', { class: 'field' }, h('span', { class: 'label' }, 'Quebrar peça (solta acento + faíscas contínuas)'), brokenChips),
           h('div', { class: 'row' }, repairAllBtn, simDropBtn),
           ...dropNodes,
-        ],
-      ),
-      section(
-        'anim-fisica',
-        'Física, Anticolisão & Rig',
-        selfCol ? 'Anticolisão ativa · Solver de cápsulas' : 'Anticolisão desligada',
-        () => [
-          toggleRow(
-            'Anticolisão de membros',
-            'Impede braços, pernas, cauda e asas de atravessarem o corpo',
-            selfCol,
-            (next) => {
-              animControls?.setSelfCollision(next);
-              toast(next ? 'Anticolisão de membros ativada.' : 'Anticolisão de membros desativada.');
-            },
-            'self-collision',
-          ),
-          collisionBanner,
-          asmPhysBanner,
-          toggleRow(
-            'Mostrar esqueleto (Rig)',
-            'Exibe ossos, juntas, dedos, tentáculos e vértebras',
-            showSkel,
-            (next) => animControls?.setShowSkeleton(next),
-            'skeleton',
-          ),
-          toggleRow(
-            'Capa física (Verlet)',
-            hasCape ? 'Simulação de tecido ativa nas costas' : 'Equipa uma capa com física de vento',
-            hasCape,
-            (next) => {
-              patchCustom({ dorso: { tipo: next ? 'capa' : 'nenhum' } });
-              toast(next ? 'Capa física Verlet equipada!' : 'Capa removida.');
-            },
-            'cape',
-          ),
-          toggleRow(
-            'Rotação automática',
-            'Gira a plataforma suavemente no viewport',
-            turntable,
-            (next) => animControls?.setTurntable(next),
-            'turntable',
-          ),
-          toggleRow(
-            'Som procedural (Web Audio)',
-            'Cliques, hover, encaixe magnético, passos e disparos',
-            soundOn,
-            (next) => animControls?.setSoundEnabled(next),
-            'sound',
-          ),
-          statGrid,
         ],
       ),
     ];
@@ -2693,6 +2708,7 @@ export function createPanel(
         const button = h('button', {
           type: 'button',
           role: 'tab',
+          id: `tab-${t.id}`,
           'aria-selected': String(selected),
           tabindex: selected ? '0' : '-1',
           class: selected ? 'on' : '',
@@ -2703,6 +2719,7 @@ export function createPanel(
         return button;
       }),
     );
+    body.setAttribute('aria-labelledby', `tab-${tab}`);
 
     const content =
       tab === 'modelos'
@@ -2715,7 +2732,9 @@ export function createPanel(
               ? renderArmas()
               : tab === 'pintura'
                 ? renderPintura()
-                : renderAnimacao();
+                : tab === 'animacao'
+                  ? renderAnimacao()
+                  : renderSistema();
     body.replaceChildren(...content);
     body.scrollTop = scroll;
   }
@@ -2750,6 +2769,7 @@ export function createPanel(
     paintTarget = 'robo';
     pbrRegion = 'todas';
     activeArmSlot = 'bracoDireito';
+    activeSecondaryWeaponSlot = 'acessorio';
     modelFilter = 'todos';
     open.clear();
     for (const id of DEFAULT_OPEN_SECTIONS) open.add(id);

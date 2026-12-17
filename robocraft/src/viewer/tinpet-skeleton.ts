@@ -977,8 +977,39 @@ export function buildTinpetEndoskeleton(params: BuildTinpetEndoskeletonParams): 
 
       syncedBones.push({ target: shinGrp, source: bones.shin });
       syncedBones.push({ target: wheelGrp, source: bones.foot });
+    } else if (bones.locomotion === 'esteira') {
+      // Endoesqueleto de lagarta de tanque: torre de suspensão + 4 roletes motrizes girando sincronizados com `bones.foot`!
+      const kneeVec: Vec3 = [bones.shin.position.x, bones.shin.position.y, bones.shin.position.z];
+      const axleVec: Vec3 = [bones.foot.position.x, bones.foot.position.y, bones.foot.position.z];
+
+      addStrut(hipGrp, [0, 0, 0], kneeVec, radius * 0.95, radius * 1.05, endoMetalMat);
+      const shinGrp = new THREE.Group();
+      shinGrp.position.set(kneeVec[0], kneeVec[1], kneeVec[2]);
+      hipGrp.add(shinGrp);
+      addMeshAt(shinGrp, new THREE.CylinderGeometry(radius * 1.32, radius * 1.32, radius * 2.1, 12), endoJointMat, [0, 0, 0], [0, 0, Math.PI / 2]);
+      addStrut(shinGrp, [0, 0, 0], axleVec, radius * 0.85, radius * 0.95, endoMetalMat);
+
+      const bogieFrame = new THREE.Group();
+      bogieFrame.position.set(axleVec[0], axleVec[1], axleVec[2]);
+      shinGrp.add(bogieFrame);
+      addMeshAt(bogieFrame, new THREE.BoxGeometry(0.056, 0.042, 0.22), endoMetalMat, [0, 0, 0]);
+
+      const rollerZs = [-0.088, -0.029, 0.029, 0.088];
+      for (const rz of rollerZs) {
+        const rollerGrp = new THREE.Group();
+        rollerGrp.position.set(0, 0, rz);
+        bogieFrame.add(rollerGrp);
+        addMeshAt(rollerGrp, new THREE.CylinderGeometry(0.046, 0.046, 0.078, 12), endoJointMat, [0, 0, 0], [0, 0, Math.PI / 2]);
+        addMeshAt(rollerGrp, new THREE.CylinderGeometry(0.022, 0.022, 0.086, 10), endoCoreMat, [0, 0, 0], [0, 0, Math.PI / 2]);
+        for (let s = 0; s < 3; s += 1) {
+          const a = (s / 3) * Math.PI * 2;
+          addStrut(rollerGrp, [0, 0, 0], [0, Math.cos(a) * 0.042, Math.sin(a) * 0.042], 0.008, 0.009, endoMetalMat, 6);
+        }
+        syncedBones.push({ target: rollerGrp, source: bones.foot });
+      }
+      syncedBones.push({ target: shinGrp, source: bones.shin });
     } else {
-      // Cadeia anatômica padrão (bípede, quadrúpede, ave reversa, foguete, molas, esteira, flutuante)
+      // Cadeia anatômica padrão (bípede, quadrúpede, ave reversa, foguete, molas, flutuante)
       const kneeVec: Vec3 = [bones.shin.position.x, bones.shin.position.y, bones.shin.position.z];
       const ankleVec: Vec3 = [bones.foot.position.x, bones.foot.position.y, bones.foot.position.z];
       const toesVec: Vec3 = [bones.toes.position.x, bones.toes.position.y, bones.toes.position.z];

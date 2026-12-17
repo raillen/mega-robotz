@@ -2016,30 +2016,31 @@ export function computeWheelSpinAngles(
   pose: RigPose,
 ): { readonly left: number; readonly right: number } {
   const isMono = ctx.locomotion === 'monoroda';
-  // Monorroda tem raio ~2.6x maior (0.40m vs 0.152m), logo gira proporcionalmente mais suave para mesma velocidade linear!
-  const radiusScale = isMono ? 0.48 : 1.0;
+  const isTread = ctx.locomotion === 'esteira';
+  // Monorroda tem raio ~2.6x maior (0.40m vs 0.152m); esteira usa roletes/lagarta de raio 0.13m
+  const radiusScale = isMono ? 0.48 : isTread ? 0.86 : 1.0;
   const heavyScale = ctx.weightPhysics ? clamp(1.12 - (ctx.weightPhysics.loadRatio - 0.7) * 0.32, 0.55, 1.25) : 1.0;
   const scale = radiusScale * heavyScale;
 
   if (animId === 'caminhar') {
-    const carve = Math.sin(effTime * 2.5);
-    const base = effTime * 6.8 * scale;
-    const diff = isMono ? 0 : carve * 0.28 * scale;
+    const carve = Math.sin(effTime * (isTread ? 1.8 : 2.5));
+    const base = effTime * (isTread ? 4.8 : 6.8) * scale;
+    const diff = isMono ? 0 : carve * (isTread ? 0.36 : 0.28) * scale;
     return { left: base + diff, right: base - diff };
   }
   if (animId === 'correr') {
-    const carve = Math.sin(effTime * 4.4);
-    const base = effTime * 13.8 * scale;
-    const diff = isMono ? 0 : carve * 0.45 * scale;
+    const carve = Math.sin(effTime * (isTread ? 3.2 : 4.4));
+    const base = effTime * (isTread ? 9.6 : 13.8) * scale;
+    const diff = isMono ? 0 : carve * (isTread ? 0.58 : 0.45) * scale;
     return { left: base + diff, right: base - diff };
   }
   if (animId === 'investida') {
-    const base = effTime * 15.2 * scale;
+    const base = effTime * (isTread ? 11.4 : 15.2) * scale;
     return { left: base, right: base };
   }
   if (animId === 'pular') {
     // Roda livre girando por inércia no ar e desacelerando na aterrissagem
-    const coast = effTime * 5.2 * scale;
+    const coast = effTime * (isTread ? 2.4 : 5.2) * scale;
     return { left: coast, right: coast };
   }
   if (animId === 'voo') {
@@ -2048,15 +2049,15 @@ export function computeWheelSpinAngles(
   }
   if (animId === 'combate' || animId === 'disparar' || animId === 'ataque_cauda') {
     const recoil = Math.max(pose.firePulseL, pose.firePulseR, pose.firePulseDorsal, pose.strikePulse);
-    const drift = Math.sin(effTime * 3.2) * 0.55 * scale - recoil * 0.42 * scale;
-    return { left: drift, right: -drift * 0.35 - recoil * 0.42 * scale };
+    const drift = Math.sin(effTime * (isTread ? 2.2 : 3.2)) * (isTread ? 0.32 : 0.55) * scale - recoil * (isTread ? 0.54 : 0.42) * scale;
+    return { left: drift, right: -drift * (isTread ? 0.65 : 0.35) - recoil * (isTread ? 0.54 : 0.42) * scale };
   }
   if (animId === 'defesa') {
     const brace = Math.sin(effTime * 2.2) * 0.08 * scale;
     return { left: brace, right: -brace };
   }
-  // Parado: micro-equilíbrio giroscópico (especialmente vivo na monorroda!)
-  const gyro = Math.sin(effTime * 1.65) * (isMono ? 0.22 : 0.12);
+  // Parado: micro-equilíbrio giroscópico / tensão das esteiras
+  const gyro = Math.sin(effTime * (isTread ? 1.2 : 1.65)) * (isMono ? 0.22 : isTread ? 0.05 : 0.12);
   return { left: gyro, right: -gyro * 0.6 };
 }
 
@@ -2076,7 +2077,7 @@ export function evaluateAnimationPose(
   const conditioned = applyElementConditioning(adapted, animId, effTime, ctx);
   const weighted = wp ? applyWeightPhysicsToPose(conditioned, animId, ctx) : conditioned;
 
-  if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda') {
+  if (ctx.locomotion === 'rodas' || ctx.locomotion === 'monoroda' || ctx.locomotion === 'esteira') {
     const spin = computeWheelSpinAngles(animId, effTime, ctx, weighted);
     return {
       ...weighted,
@@ -5207,6 +5208,11 @@ export function createLegBones(
     shin.position.set(sideSign * 0.015, -0.32, 0.115);
     foot.position.set(0, -0.52, -0.105);
     toes.position.set(0, -0.08, 0.09);
+  } else if (locomotion === 'esteira') {
+    shin.position.set(sideSign * 0.004, -0.43, 0);
+    foot.name = `tread_axle_${suffix}`;
+    foot.position.set(0, -0.39, 0.035);
+    toes.position.set(0, -0.13, 0);
   } else if (locomotion === 'flutuante' || locomotion === 'anel_orbital' || locomotion === 'pods_flutuantes') {
     shin.position.set(0, -0.36, 0);
     foot.position.set(0, -0.2, 0);
@@ -5669,7 +5675,14 @@ function applyLegPose(
     return;
   }
 
-  if (loc === 'esteira' || loc === 'flutuante' || loc === 'pods_flutuantes') {
+  if (loc === 'esteira') {
+    bones.hip.rotation.set(pose.hip.x * 0.22, 0, pose.hip.z * 0.2);
+    bones.shin.rotation.set(pose.ankle * 0.2, 0, 0);
+    bones.foot.rotation.set(pose.wheelSpin ?? 0, 0, 0);
+    bones.toes.rotation.set(0, 0, 0);
+    return;
+  }
+  if (loc === 'flutuante' || loc === 'pods_flutuantes') {
     bones.hip.rotation.set(pose.hip.x * 0.22, 0, pose.hip.z * 0.2);
     bones.shin.rotation.set(pose.ankle * 0.2, 0, 0);
     bones.foot.rotation.set(0, 0, 0);
